@@ -121,6 +121,18 @@
             }
         },
 
+        /**
+         * Clock housekeeping for the music deck.
+         *
+         * This used to run a drift correction against `state.lastUpdate`, which
+         * nothing ever set: the branch was dead, and its fallback forced
+         * playbackRate back to 1.0 once per second. That fought the DJ tempo
+         * nudge (crossfadeTo / _easeRateToNormal set it for the overlap), so a
+         * beat-matched transition was pulled to normal speed almost
+         * immediately. playbackRate now belongs to AudioEngine; this only
+         * resets a rate left behind on a *paused* deck (e.g. an aborted
+         * crossfade), where it cannot be heard.
+         */
         initSyncLoop: function() {
             if (this._syncLoopInterval) return;
             this._syncLoopInterval = setInterval(function() {
@@ -128,28 +140,9 @@
                     JMedia.MusicBarInit.clearIntervals();
                     return;
                 }
+                if (document.hidden) return;
                 const audio = JMedia.PlaybackApi.getAudioElement();
-                if (document.hidden) { if (audio) audio.playbackRate = 1.0; return; }
-                if (window.VideoModeCoordinator && window.VideoModeCoordinator.isVideoActive()) { if (audio) audio.playbackRate = 1.0; JMedia.MusicBarInit.clearIntervals(); return; }
-                if (!audio || audio.paused) { if (audio) audio.playbackRate = 1.0; return; }
-                if (window.StateManager && typeof window.StateManager.getState === 'function') {
-                    const state = window.StateManager.getState();
-                    if (state && state.currentTime !== undefined && state.lastUpdate) {
-                        const elapsed = (Date.now() - state.lastUpdate) / 1000;
-                        const estimatedServerNow = state.currentTime + elapsed;
-                        const drift = estimatedServerNow - audio.currentTime;
-                        if (Math.abs(drift) > 3.0) {
-                            audio.currentTime = estimatedServerNow;
-                            audio.playbackRate = 1.0;
-                        } else if (Math.abs(drift) > 0.3) {
-                            audio.playbackRate = drift > 0 ? 1.02 : 0.98;
-                        } else {
-                            audio.playbackRate = 1.0;
-                        }
-                    } else {
-                        audio.playbackRate = 1.0;
-                    }
-                } else {
+                if (audio && audio.paused && audio.playbackRate !== 1.0) {
                     audio.playbackRate = 1.0;
                 }
             }, 1000);
@@ -340,19 +333,17 @@
                 }
             };
 
-            const bind = () => {
-                [ae.audio, ae.audioNext].forEach(el => {
-                    if (el && !el.__truthSyncBound) {
-                        el.__truthSyncBound = true;
-                        el.addEventListener('play', reconcile);
-                        el.addEventListener('pause', reconcile);
-                    }
-                });
-            };
+            // Delegated to the document: AudioEngine replaces an idle <audio>
+            // node every few tracks (Firefox media-cache growth), and listeners
+            // attached to the old nodes went with them. `play`/`pause` do not
+            // bubble, but the capture phase still delivers them from either
+            // deck without holding a reference to the replaced elements.
+            if (!this.__truthSyncEventsBound) {
+                this.__truthSyncEventsBound = true;
+                document.addEventListener('play', reconcile, true);
+                document.addEventListener('pause', reconcile, true);
+            }
 
-            bind();
-            // The element may be created slightly after init (or re-created).
-            setTimeout(bind, 1000);
             this._reconcileTruth = reconcile;
             if (!this.__truthSyncTimer) {
                 this.__truthSyncTimer = setInterval(reconcile, 2000);

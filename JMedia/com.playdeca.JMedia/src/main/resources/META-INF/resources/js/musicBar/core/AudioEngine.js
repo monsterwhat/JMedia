@@ -59,6 +59,10 @@
         // fade cannot clear a newer one, and a timestamp for bounded deferrals.
         _fadeToken: 0,
         _deferStartedAt: 0,
+        // Recovery hook for the fade currently in flight, so a cancelled
+        // scheduled launch can revert to the audible deck instead of leaving
+        // the engine pointing at a silent (gain 0) incoming element.
+        _abortCurrentFade: null,
         
         // iOS autoplay-policy unlock state
         _iosUnlocked: false,
@@ -702,6 +706,12 @@
             const deckName = isPrimary ? 'audioPlayer' : 'audioPlayerNext';
             const nodes = this.nodes || {};
 
+            // The deck being dropped may be holding the DJ plan's preloaded next
+            // song. Remember it before the source is unloaded so the preload can
+            // be rebuilt on the replacement element instead of silently
+            // cancelling the planned transition.
+            const droppedSongId = idle._currentSongId != null ? String(idle._currentSongId) : null;
+
             // drop any pending DJ preload for this deck
             this._nextPreloadReady = false;
             this._nextPreloadFailed = false;
@@ -746,6 +756,20 @@
             }
 
             this.setupAudioEvents(el);
+
+            // Rebuild the DJ preload the dropped deck was holding, if a plan
+            // still targets it. Without this, DjTransitionManager waits on
+            // `_nextPreloadReady`/`_nextPreloadFailed` that can never change
+            // again (the canplay handler and its timer belonged to the removed
+            // element) and the planned mix degrades to a hard cut at the end of
+            // the track. preload() re-installs both on the new element.
+            const dj = window.DjTransitionManager;
+            if (droppedSongId && dj && dj.transitionPrepared && dj.transitionData
+                    && String(dj.transitionData.nextSongId) === droppedSongId) {
+                window.Helpers?.log?.('[AudioEngine] Restoring DJ preload for ' + droppedSongId + ' after deck recycle');
+                this.preload(droppedSongId, dj.transitionData.entryTime || 0);
+            }
+
             window.Helpers?.log?.('[AudioEngine] Recycled idle deck ' + deckName);
             return true;
         },
@@ -1243,33 +1267,135 @@
 
             // Save the previous active player so we can restore it on abort.
             const previousActivePlayer = this.activePlayer;
+            // Level the outgoing deck had before any fade automation ran. The
+            // abort paths restore it, so a refused fade can never leave the
+            // deck that is still playing at a reduced (or zero) level.
+            const previousGainLevel = currentGain && isFinite(currentGain.gain.value)
+                ? Math.max(0.0001, currentGain.gain.value)
+                : 0.8;
 
-            // Watchdog: a fade that never finalizes (for example play() pending
-            // on a stalled incoming element) would leave isCrossfading true
-            // forever, and every later setSource would defer on it.
-            const fadeToken = ++this._fadeToken;
-            setTimeout(() => {
-                if (this._fadeToken !== fadeToken || !this._isCrossfading) return;
-                console.warn('[AudioEngine] Crossfade watchdog: fade did not finalize, clearing flags');
+            // USE USER'S CURRENT VOLUME SETTING directly - not the gain node which might be stale
+            // CRITICAL: Use a LOW default to prevent volume spikes. If we can't read the user's
+            // actual volume setting, we should fade in quietly, not loudly!
+            let targetVolume = 0.3; // Safe low default - user can increase if needed
+            if (window.StateManager) {
+                const stateVol = window.StateManager.getProperty('volume');
+                window.Helpers?.log?.('[AudioEngine crossfade] StateManager.volume =', stateVol, 'type:', typeof stateVol);
+                if (typeof stateVol === 'number' && stateVol >= 0 && stateVol <= 1) {
+                    targetVolume = stateVol;
+                }
+            }
+            window.Helpers?.log?.('[AudioEngine crossfade] targetVolume from user setting:', targetVolume);
+
+            // Retire DjTransitionManager bookkeeping once playback has really
+            // moved to `songId`. A newer plan for the following song may have
+            // been prepared during the fade; that one must survive.
+            var clearDjAfterFade = function() {
+                const djData = window.DjTransitionManager && window.DjTransitionManager.transitionData;
+                const canClearDj = !djData || String(djData.nextSongId) === String(songId);
+                if (window.DjTransitionManager && djManaged && canClearDj) {
+                    window.DjTransitionManager.transitionPrepared = false;
+                    window.DjTransitionManager.isTransitioning = false;
+                    window.DjTransitionManager.transitionData = null;
+                    if (window.DjTransitionManager.stopMonitoring) {
+                        window.DjTransitionManager.stopMonitoring();
+                    }
+                    window.DjTransitionManager.updateDjIndicator('complete');
+                }
+            };
+
+            // Abort helper: a fade that never becomes audible must leave the
+            // engine in a state that matches what the UI and the server show.
+            //  - the pointer goes back to the deck that is actually audible,
+            //    otherwise pressing play starts the NEXT song while the UI
+            //    still shows the current one;
+            //  - the incoming deck must not stay pinned at gain 0 (it would be
+            //    "playing" silently);
+            //  - the outgoing deck must not stay marked `_djTransitioned`, or
+            //    its natural end no longer advances the queue.
+            var abortCrossfade = (reason) => {
+                if (this._scheduledLaunchTimer) {
+                    clearTimeout(this._scheduledLaunchTimer);
+                    this._scheduledLaunchTimer = null;
+                }
+                this._fadeToken++;                 // invalidate finalize + watchdog
+                this._abortCurrentFade = null;
                 this._isCrossfading = false;
                 this._pendingVolume = null;
                 if (window.SynchronizationManager) {
                     window.SynchronizationManager.setFlag('isCrossfading', false);
                 }
-                // Notify DjTransitionManager so isTransitioning cannot stay true forever
+
+                // Only commit to the incoming deck if it is the audible one.
+                const incomingAudible = !!nextPlayer && !nextPlayer.paused
+                    && this.activePlayer !== previousActivePlayer;
+
+                if (incomingAudible) {
+                    if (this.ctx && nextGain) {
+                        const now = this.ctx.currentTime;
+                        nextGain.gain.cancelScheduledValues(now);
+                        nextGain.gain.setValueAtTime(targetVolume, now);
+                    }
+                    this._pausePlayer(currentPlayer, 'crossfade abort: incoming owns playback');
+                    const hasNewerPreload = currentPlayer._currentSongId
+                        && outgoingSongId
+                        && currentPlayer._currentSongId !== outgoingSongId;
+                    if (!hasNewerPreload) {
+                        this._unloadPlayer(currentPlayer, 'crossfade abort');
+                    }
+                    if (window.StateManager) {
+                        window.StateManager.updateState({
+                            duration: nextPlayer.duration || 0,
+                            currentTime: nextPlayer.currentTime || seekTime
+                        }, 'audioEngine');
+                    }
+                } else {
+                    this.activePlayer = previousActivePlayer;
+                    if (this.ctx && currentGain) {
+                        const now = this.ctx.currentTime;
+                        currentGain.gain.cancelScheduledValues(now);
+                        currentGain.gain.setValueAtTime(previousGainLevel, now);
+                    }
+                    if (this.ctx && nextGain) {
+                        const now = this.ctx.currentTime;
+                        nextGain.gain.cancelScheduledValues(now);
+                        nextGain.gain.setValueAtTime(0, now);
+                    }
+                    currentPlayer._djTransitioned = false;
+                    // Drop the song we refused to fade into, unless a newer DJ
+                    // plan has preloaded a different one into that deck.
+                    if (nextPlayer && String(nextPlayer._currentSongId) === String(songId)) {
+                        this._unloadPlayer(nextPlayer, 'crossfade abort');
+                    }
+                }
+
+                if (this._userPaused) {
+                    this._pauseOthers(null, 'crossfade abort: user paused');
+                }
+                this._resetDeckFilters();
+                window.Helpers.log('AudioEngine: Crossfade aborted (' + reason + ')');
+                // Keep DjTransitionManager from staying isTransitioning forever.
                 window.DjTransitionManager?.onTransitionAborted?.();
-                this._pauseOthers(this.getActivePlayer(), 'crossfade watchdog');
+            };
+
+            // Watchdog: a fade that never finalizes (for example play() pending
+            // on a stalled incoming element) would leave isCrossfading true
+            // forever, and every later setSource would defer on it. Recover
+            // through abortCrossfade so the audio state stays consistent.
+            const fadeToken = ++this._fadeToken;
+            setTimeout(() => {
+                if (this._fadeToken !== fadeToken || !this._isCrossfading) return;
+                console.warn('[AudioEngine] Crossfade watchdog: fade did not finalize, recovering');
+                abortCrossfade('watchdog: fade never finalized');
             }, (fadeTime + 6) * 1000);
+            // A cancelled scheduled launch uses the same recovery path.
+            this._abortCurrentFade = abortCrossfade;
 
             // The fade is definitely starting: now the pointer may move so
             // getActivePlayer() returns the fading-in element.
             // (Flip is deferred to startPlayback success to avoid leaving the
             // pointer on the outgoing element if play() never resolves.)
-            
-            // Mark current player as DJ-transitioned so its onended doesn't trigger auto-next
-            // This prevents the old song's natural end from skipping to next after crossfade
-            currentPlayer._djTransitioned = true;
-            
+
             // ENSURE the next player has the correct source if not already preloaded
             if (songId) {
                 const url = `/api/music/stream/${profileId}/${songId}`;
@@ -1289,20 +1415,6 @@
                 window.Helpers.log('AudioEngine: tempo nudge ' + incomingRate.toFixed(3) + 'x');
             }
             nextPlayer._djRate = incomingRate;
-
-            // USE USER'S CURRENT VOLUME SETTING directly - not the gain node which might be stale
-            // CRITICAL: Use a LOW default to prevent volume spikes. If we can't read the user's
-            // actual volume setting, we should fade in quietly, not loudly!
-            let targetVolume = 0.3; // Safe low default - user can increase if needed
-            if (window.StateManager) {
-                const stateVol = window.StateManager.getProperty('volume');
-                window.Helpers?.log?.('[AudioEngine crossfade] StateManager.volume =', stateVol, 'type:', typeof stateVol);
-                if (typeof stateVol === 'number' && stateVol >= 0 && stateVol <= 1) {
-                    targetVolume = stateVol;
-                }
-            }
-            
-            window.Helpers?.log?.('[AudioEngine crossfade] targetVolume from user setting:', targetVolume);
 
             window.Helpers.log('AudioEngine: Starting crossfade (' + fadeTime + 's) to entry ' + entryTime + 's');
 
@@ -1407,18 +1519,7 @@
                         // freshly planned next transition must survive the fade.
                         // Even for a DJ-managed fade, a newer plan for the following
                         // song may have been prepared during the fade; keep it.
-                        const djData = window.DjTransitionManager && window.DjTransitionManager.transitionData;
-                        const canClearDj = !djData || String(djData.nextSongId) === String(songId);
-                        if (window.DjTransitionManager && djManaged && canClearDj) {
-                            window.DjTransitionManager.transitionPrepared = false;
-                            window.DjTransitionManager.isTransitioning = false;
-                            window.DjTransitionManager.transitionData = null;
-                            // Stop the rAF monitor loop and visibility catch-up
-                            if (window.DjTransitionManager.stopMonitoring) {
-                                window.DjTransitionManager.stopMonitoring();
-                            }
-                            window.DjTransitionManager.updateDjIndicator('complete');
-                        }
+                        clearDjAfterFade();
                         
                         // FINAL STATE UPDATE: use the incoming deck's real position
                         // for every fade. DJ-managed fades used the entry time, which
@@ -1481,6 +1582,7 @@
                         this._resetDeckFilters();
                         // The overlap is over: release the beat-matching nudge.
                         this._easeRateToNormal(nextPlayer);
+                        this._abortCurrentFade = null;
                         this._isCrossfading = false;
             };
 
@@ -1488,16 +1590,12 @@
             var beginFade = () => {
                 if (this._userPaused) {
                     window.Helpers.log('AudioEngine: Aborting crossfade — playback was paused');
-                    this._isCrossfading = false;
-                    this._pendingVolume = null;
-                    if (window.SynchronizationManager) {
-                        window.SynchronizationManager.setFlag('isCrossfading', false);
-                    }
-                    // Notify DjTransitionManager so isTransitioning cannot stay true forever
-                    window.DjTransitionManager?.onTransitionAborted?.();
-                    this._pauseOthers(null, 'crossfade aborted');
+                    abortCrossfade('paused before the fade started');
                     return;
                 }
+                // The fade is really starting now: the outgoing deck's natural
+                // end must not trigger a second advance once it fades out.
+                currentPlayer._djTransitioned = true;
                 if (self.ctx && self.ctx.state === 'suspended') {
                     self.ctx.resume().then(scheduleGainRamps).catch(function(err) {
                         console.warn('AudioEngine: AudioContext resume failed before crossfade ramps', err);
@@ -1513,16 +1611,11 @@
             // This prevents intermittent audio when the fade starts before the
             // audio element has buffered enough to play (Bug A fix).
             var startPlayback = () => {
+                // A newer fade (or an abort) owns the decks now.
+                if (this._fadeToken !== fadeToken) return;
                 if (this._userPaused) {
                     window.Helpers.log('AudioEngine: Aborting crossfade — playback was paused before the incoming element was ready');
-                    this._isCrossfading = false;
-                    this._pendingVolume = null;
-                    if (window.SynchronizationManager) {
-                        window.SynchronizationManager.setFlag('isCrossfading', false);
-                    }
-                    // Notify DjTransitionManager so isTransitioning cannot stay true forever
-                    window.DjTransitionManager?.onTransitionAborted?.();
-                    this._pauseOthers(null, 'crossfade aborted');
+                    abortCrossfade('paused before the incoming deck was ready');
                     return;
                 }
                 // Verify entry time is set correctly before playing
@@ -1586,6 +1679,13 @@
                                     self._unloadPlayer(nextPlayer, 'dual-audio probe failed');
                                     // Restore the previous active player since the fade never started
                                     self.activePlayer = previousActivePlayer;
+                                    if (self._userPaused) {
+                                        // The user paused while the probe was running.
+                                        // The single-deck fade would start the next
+                                        // song anyway, so respect the pause instead.
+                                        abortCrossfade('dual-audio probe: user paused');
+                                        return;
+                                    }
                                     self._singleDeckFadeSwap(currentPlayer, songId, seekTime, targetVolume);
                                     return;
                                 }
@@ -1614,19 +1714,39 @@
                     this.activePlayer = previousActivePlayer;
                     if (this._userPaused) {
                         console.error('AudioEngine: Crossfade failed while paused; not retrying playback');
-                        this._pauseOthers(null, 'crossfade failed paused');
+                        abortCrossfade('play rejected while paused');
                         return;
                     }
                     nextPlayer.play().then(() => {
                         // The incoming element started; stop the outgoing one so
                         // it cannot keep playing underneath it.
                         this._pauseOthers(nextPlayer, 'crossfade retry');
+                        // Hand playback to the incoming deck for real: leaving the
+                        // pointer on the outgoing element (and the incoming gain
+                        // at 0) made the next song play either silently or not at
+                        // all after a superseded play().
+                        this.activePlayer = previousActivePlayer === 1 ? 2 : 1;
+                        if (this.ctx && nextGain) {
+                            const now = this.ctx.currentTime;
+                            nextGain.gain.cancelScheduledValues(now);
+                            nextGain.gain.setValueAtTime(targetVolume, now);
+                        } else {
+                            nextPlayer.volume = targetVolume;
+                        }
+                        clearDjAfterFade();
+                        if (window.StateManager) {
+                            window.StateManager.updateState({
+                                duration: nextPlayer.duration || 0,
+                                currentTime: nextPlayer.currentTime || seekTime
+                            }, 'audioEngine');
+                        }
                     }).catch((err) => {
                         console.warn('AudioEngine: Retry play after crossfade failure failed', err);
                         // The incoming element cannot play: put the pointer back
                         // on the still-audible outgoing element instead of
                         // leaving the engine pointing at silence.
                         this.activePlayer = previousActivePlayer;
+                        currentPlayer._djTransitioned = false;
                         console.error('AudioEngine: Crossfade failed; reverted active player to ' + this.getActivePlayer().id);
                     });
                 });
@@ -1656,6 +1776,9 @@
                 let crossfadeReadyDone = false;
                 var crossfadeTimeout = setTimeout(() => {
                     if (crossfadeReadyDone) return;
+                    // The fade was aborted (pause, watchdog, cancelled launch):
+                    // never start the incoming deck after that.
+                    if (this._fadeToken !== fadeToken) return;
                     crossfadeReadyDone = true;
                     nextPlayer.removeEventListener('canplay', onReady);
                     console.error('[AudioEngine] Crossfade timeout: nextPlayer never fired canplay after 8s');
@@ -1666,27 +1789,47 @@
                     }
                     if (this._userPaused) {
                         window.Helpers.log('AudioEngine: Crossfade timeout while paused; leaving both players silent');
-                        this._pauseOthers(null, 'crossfade timeout paused');
+                        abortCrossfade('timeout while paused');
                         return;
                     }
                     // The incoming element never became ready. Try it anyway;
                     // if it still cannot play, put the pointer back on the
                     // outgoing element so playback continues instead of ending
                     // in silence.
-                    const fallbackGain = this.getActiveGain();
-                    if (this.ctx && fallbackGain) {
-                        fallbackGain.gain.cancelScheduledValues(this.ctx.currentTime);
-                        fallbackGain.gain.setValueAtTime(targetVolume, this.ctx.currentTime);
-                    }
                     this._resetDeckFilters();
                     this._lastLocalPlayAt = Date.now();
                     const attempt = nextPlayer.play();
                     if (attempt && typeof attempt.catch === 'function') {
                         attempt.then(() => {
+                            // It is audible now: hand playback to the incoming
+                            // deck at the user's level. Leaving the pointer (and
+                            // the gain) on the outgoing deck made this fallback
+                            // play silently.
+                            this.activePlayer = previousActivePlayer === 1 ? 2 : 1;
+                            if (this.ctx && nextGain) {
+                                const now = this.ctx.currentTime;
+                                nextGain.gain.cancelScheduledValues(now);
+                                nextGain.gain.setValueAtTime(targetVolume, now);
+                            } else {
+                                nextPlayer.volume = targetVolume;
+                            }
                             this._pauseOthers(nextPlayer, 'crossfade-timeout');
+                            clearDjAfterFade();
+                            if (window.StateManager) {
+                                window.StateManager.updateState({
+                                    duration: nextPlayer.duration || 0,
+                                    currentTime: nextPlayer.currentTime || seekTime
+                                }, 'audioEngine');
+                            }
                         }).catch((err) => {
                             console.warn('AudioEngine: Crossfade timeout fallback play failed', err);
-                            this.activePlayer = (this.activePlayer === 1 ? 2 : 1);
+                            this.activePlayer = previousActivePlayer;
+                            currentPlayer._djTransitioned = false;
+                            if (this.ctx && currentGain) {
+                                const now = this.ctx.currentTime;
+                                currentGain.gain.cancelScheduledValues(now);
+                                currentGain.gain.setValueAtTime(previousGainLevel, now);
+                            }
                             window.Helpers.log('AudioEngine: Crossfade timeout; kept outgoing player ' + this.getActivePlayer().id);
                         });
                     }
@@ -1694,6 +1837,8 @@
 
                 function onReady() {
                     if (crossfadeReadyDone) return;
+                    // `this` is the element here; use the captured engine.
+                    if (self._fadeToken !== fadeToken) return;
                     crossfadeReadyDone = true;
                     clearTimeout(crossfadeTimeout);
                     nextPlayer.removeEventListener('canplay', onReady);
@@ -1793,10 +1938,18 @@
             if (this._scheduledLaunchTimer) {
                 clearTimeout(this._scheduledLaunchTimer);
                 this._scheduledLaunchTimer = null;
-                this._isCrossfading = false;
-                this._pendingVolume = null;
-                if (window.SynchronizationManager) {
-                    window.SynchronizationManager.setFlag('isCrossfading', false);
+                // The scheduled launch never happened, so nothing is audible
+                // yet. Revert through the same abort path so activePlayer (and
+                // the gain of the deck that would have faded in) stay on the
+                // deck that is actually playing.
+                if (typeof this._abortCurrentFade === 'function') {
+                    this._abortCurrentFade('scheduled DJ launch cancelled');
+                } else {
+                    this._isCrossfading = false;
+                    this._pendingVolume = null;
+                    if (window.SynchronizationManager) {
+                        window.SynchronizationManager.setFlag('isCrossfading', false);
+                    }
                 }
             }
         },
@@ -1828,7 +1981,36 @@
             player._djRate = 1.0;
             player._currentSongId = currentSong.id;
             
-            if (player.src !== url) {
+            // Apply the resume position and publish the new source state. Run from
+            // loadedmetadata after a real load, or immediately when the element
+            // already holds this stream (loadedmetadata does not fire again, and
+            // waiting for it used to leave isUpdatingAudioSource latched true).
+            const finishSourceChange = () => {
+                const seekTime = backendTime > 0 ? backendTime : 0;
+                try {
+                    player.currentTime = seekTime;
+                } catch (err) {
+                    console.warn('AudioEngine: could not seek to ' + seekTime + 's after setSource', err);
+                }
+
+                window.dispatchEvent(new CustomEvent('requestStateUpdate', {
+                    detail: {
+                        changes: {
+                            currentSongId: currentSong.id,
+                            songName: currentSong.title,
+                            artist: currentSong.artist,
+                            duration: player.duration,
+                            currentTime: seekTime
+                        },
+                        source: 'audioEngine'
+                    }
+                }));
+
+                SynchronizationManager.clearActiveAudioOperation(operationId);
+                SynchronizationManager.setFlag('isUpdatingAudioSource', false);
+            };
+
+            if (!player.src.endsWith(url)) {
                 player.src = url;
                 player.load();
                 
@@ -1862,30 +2044,18 @@
                     // A fade owns the fader; the curve already ends at the
                     // user's target volume, so there is nothing to apply here.
                 }
-            } else if (play && player.paused) {
-                this._startPlayback(player, 'performSetSource:same-source');
-            }
 
-            player.onloadedmetadata = () => {
-                const seekTime = backendTime > 0 ? backendTime : 0;
-                player.currentTime = seekTime;
-                
-                window.dispatchEvent(new CustomEvent('requestStateUpdate', {
-                    detail: {
-                        changes: {
-                            currentSongId: currentSong.id,
-                            songName: currentSong.title,
-                            artist: currentSong.artist,
-                            duration: player.duration,
-                            currentTime: seekTime
-                        },
-                        source: 'audioEngine'
-                    }
-                }));
-                
-                SynchronizationManager.clearActiveAudioOperation(operationId);
-                SynchronizationManager.setFlag('isUpdatingAudioSource', false);
-            };
+                player.onloadedmetadata = finishSourceChange;
+            } else {
+                // Same stream already loaded (player.src is the resolved absolute
+                // URL): re-assigning it would refetch and restart the song. Keep
+                // the element and apply position/state right away.
+                if (player.readyState === 0) {
+                    player.onloadedmetadata = finishSourceChange;
+                } else {
+                    finishSourceChange();
+                }
+            }
 
             if (play) {
                 this._startPlayback(player, 'performSetSource');
@@ -1917,32 +2087,12 @@
         setupEventListeners: function() {
             window.addEventListener('statePropertyChanged', (e) => {
                 if (e.detail.property === 'volume') this.setVolume(e.detail.newValue, 'stateManager');
-                if (e.detail.property === 'positionVersion') {
-                    // Only explicit seeks / completed transitions bump this.
-                    // Timer ticks do not, so this cannot fight a local fade or
-                    // rewind a desktop crossfade whose server clock lags.
-                    if (this._isCrossfading || window.videoPlaying) return;
-                    const state = window.StateManager ? window.StateManager.getState() : null;
-                    const player = this.getActivePlayer();
-                    if (!state || !player) return;
-                    const base = window.Helpers && typeof window.Helpers.safeNumber === 'function'
-                        ? window.Helpers.safeNumber(state.currentTime, -1)
-                        : Number(state.currentTime);
-                    const stamp = window.Helpers && typeof window.Helpers.safeNumber === 'function'
-                        ? window.Helpers.safeNumber(state.serverTime, 0)
-                        : Number(state.serverTime);
-                    if (!Number.isFinite(base) || base < 0) return;
-                    const target = base + (stamp > 0 ? (Date.now() - stamp) / 1000 : 0);
-                    if (!Number.isFinite(target)) return;
-                    const current = window.Helpers && typeof window.Helpers.safeNumber === 'function'
-                        ? window.Helpers.safeNumber(player.currentTime, 0)
-                        : (Number(player.currentTime) || 0);
-                    if (Math.abs(current - target) > 1.5) {
-                        window.Helpers?.log?.('[AudioEngine] Remote position: ' + current.toFixed(1) +
-                            's -> ' + target.toFixed(1) + 's');
-                        this.setTime(target);
-                    }
-                }
+                // Remote position is deliberately NOT applied from state
+                // broadcasts: the element is the source of truth for the
+                // position (a server-seek frame used to yank the playhead mid
+                // playback). The old `positionVersion` branch here was dead code
+                // anyway - StateManager has no such property, the websocket
+                // handler never copies it, and the server never increments it.
                 if (e.detail.property === 'currentSongId' && e.detail.newValue && window.StateManager) {
                     if (window.videoPlaying) return;
                     const state = window.StateManager.getState();

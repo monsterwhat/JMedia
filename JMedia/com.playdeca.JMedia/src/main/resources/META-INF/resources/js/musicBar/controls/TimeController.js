@@ -22,42 +22,46 @@ init: function() {
         },
         
         /**
-         * Bind timeupdate to the currently active player (dynamically resolved)
+         * Bind timeupdate to whichever deck is active, at the document level.
+         *
+         * AudioEngine replaces an idle <audio> node every few tracks (Firefox
+         * keeps per-element decoder/media-cache state, so the element itself is
+         * thrown away). A handler attached with `element.ontimeupdate` is lost
+         * with that element: the clock, the progress slider and the saved
+         * position then freeze until reload. `timeupdate` does not bubble, but
+         * the capture phase still delivers it from either deck to a single
+         * document listener, which holds no reference to the replaced nodes and
+         * therefore cannot keep them alive (or break the recycling).
          */
         bindToActivePlayer: function() {
+            if (this._timeUpdateBound) return;
+            this._timeUpdateBound = true;
             const self = this;
-            
-            // Create a wrapped handler that always gets the active player
-            const handleTimeUpdate = function() {
-                const audio = window.AudioEngine ? window.AudioEngine.getActivePlayer() : document.getElementById('audioPlayer');
-                if (!audio) return;
-                
-                if (!SynchronizationManager.getFlag('draggingSeconds')) {
-                    const currentTime = audio.currentTime;
-                    const duration = audio.duration || 0;
-                    
-                    // Update state
-                    if (window.StateManager) {
-                        window.StateManager.updateState({ currentTime: currentTime }, 'audioTimeUpdate');
-                    }
-                    
-                    // Update slider
-                    self.updateSliderFromState(currentTime, duration);
+
+            document.addEventListener('timeupdate', function(e) {
+                const target = e.target;
+                if (!target || target.tagName !== 'AUDIO') return;
+
+                // The outgoing deck also fires timeupdate during a crossfade;
+                // only the active deck owns the clock.
+                const active = window.AudioEngine ? window.AudioEngine.getActivePlayer() : null;
+                if (!active || target !== active) return;
+
+                if (SynchronizationManager.getFlag('draggingSeconds')) return;
+
+                const currentTime = target.currentTime;
+                const duration = target.duration || 0;
+
+                // Update state
+                if (window.StateManager) {
+                    window.StateManager.updateState({ currentTime: currentTime }, 'audioTimeUpdate');
                 }
-            };
-            
-            // Add to both audio elements
-            const audio1 = document.getElementById('audioPlayer');
-            const audio2 = document.getElementById('audioPlayerNext');
-            
-            if (audio1) {
-                audio1.ontimeupdate = handleTimeUpdate;
-            }
-            if (audio2) {
-                audio2.ontimeupdate = handleTimeUpdate;
-            }
-            
-            window.Helpers.log('TimeController: Timeupdate bound to active player');
+
+                // Update slider
+                self.updateSliderFromState(currentTime, duration);
+            }, true);
+
+            window.Helpers.log('TimeController: Timeupdate bound to the active deck (delegated)');
         },
         
         /**
