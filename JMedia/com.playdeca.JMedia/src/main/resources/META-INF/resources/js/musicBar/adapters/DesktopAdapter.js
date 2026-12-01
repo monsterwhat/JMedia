@@ -238,7 +238,8 @@
                 if (e.ctrlKey || e.metaKey) {
                     e.preventDefault();
                     
-                    const currentVolume = window.StateManager?.getProperty('volume') || 0.8;
+                    const rawVolume = window.StateManager?.getProperty('volume');
+                    const currentVolume = (typeof rawVolume === 'number' && isFinite(rawVolume)) ? rawVolume : 0.8;
                     const delta = e.deltaY > 0 ? -0.05 : 0.05;
                     const newVolume = window.Helpers ? window.Helpers.clamp(currentVolume + delta, 0, 1) : Math.max(0, Math.min(1, currentVolume + delta));
                     
@@ -449,15 +450,28 @@
                             // Focus search
                             document.getElementById('mobileSearch')?.focus();
                             break;
-                        case 'm':
+                        case 'm': {
                             e.preventDefault();
-                            // Toggle mute
-                            const currentVolume = window.StateManager?.getProperty('volume') || 0.8;
-                            const newVolume = currentVolume > 0 ? 0 : currentVolume;
+                            // Toggle mute. `|| 0.8` used to treat a muted volume
+                            // (0) as "missing", so unmuting restored nothing: the
+                            // key just pushed 0 again. Remember the level to go
+                            // back to instead.
+                            const rawVolume = window.StateManager?.getProperty('volume');
+                            const currentVolume = (typeof rawVolume === 'number' && isFinite(rawVolume))
+                                ? rawVolume : 0.8;
+                            let newVolume;
+                            if (currentVolume > 0) {
+                                this._preMuteVolume = currentVolume;
+                                newVolume = 0;
+                            } else {
+                                newVolume = (typeof this._preMuteVolume === 'number' && this._preMuteVolume > 0)
+                                    ? this._preMuteVolume : 0.8;
+                            }
                             window.dispatchEvent(new CustomEvent('requestVolumeChange', {
                                 detail: { volume: newVolume, source: 'desktopAdapter' }
                             }));
                             break;
+                        }
                         case 'l':
                             e.preventDefault();
                             // Toggle playlist sidebar

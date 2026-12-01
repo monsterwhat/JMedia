@@ -321,10 +321,18 @@
             
             let previousVolume = 0.7;
             let sliderTimeout;
-            
+
+            // A muted volume (0) is a real value. `|| 0.7` turned it into 0.7,
+            // so muting made the icon show full volume and `syncSlider` jump the
+            // slider to ~84 % on the next volume state change.
+            const stateVolume = (fallback) => {
+                const v = window.StateManager?.getProperty('volume');
+                return (typeof v === 'number' && isFinite(v)) ? v : fallback;
+            };
+
             // Update icon based on volume
             const updateVolumeIcon = () => {
-                const currentVolume = window.StateManager?.getProperty('volume') || 0.7;
+                const currentVolume = stateVolume(0.7);
                 if (currentVolume === 0) {
                     volumeIcon.className = 'pi pi-volume-off';
                 } else if (currentVolume < 0.3) {
@@ -337,7 +345,7 @@
             // Sync slider with state
             const syncSlider = () => {
                 if (volumeSlider && !volumeSlider.matches(':active')) {
-                    const currentVolume = window.StateManager?.getProperty('volume') || 0.7;
+                    const currentVolume = stateVolume(0.7);
                     const linearValue = window.Helpers.volume.calculateLinearSliderValue(currentVolume);
                     volumeSlider.value = linearValue;
                 }
@@ -361,7 +369,7 @@
             let pressTimer;
             volumeBtn.addEventListener('mousedown', (e) => {
                 pressTimer = setTimeout(() => {
-                    const currentVolume = window.StateManager?.getProperty('volume') || 0.7;
+                    const currentVolume = stateVolume(previousVolume);
                     if (currentVolume > 0) {
                         previousVolume = currentVolume;
                         this.setVolume(0);
@@ -369,7 +377,7 @@
                             window.showToast('🔇 Muted', 'info', 2000);
                         }
                     } else {
-                        this.setVolume(previousVolume);
+                        this.setVolume(previousVolume > 0 ? previousVolume : 0.7);
                         if (window.showToast) {
                             window.showToast('🔊 Unmuted', 'info', 2000);
                         }
@@ -383,7 +391,7 @@
             // Touch long press support
             volumeBtn.addEventListener('touchstart', (e) => {
                 pressTimer = setTimeout(() => {
-                    const currentVolume = window.StateManager?.getProperty('volume') || 0.7;
+                    const currentVolume = stateVolume(previousVolume);
                     if (currentVolume > 0) {
                         previousVolume = currentVolume;
                         this.setVolume(0);
@@ -391,7 +399,7 @@
                             window.showToast('🔇 Muted', 'info', 2000);
                         }
                     } else {
-                        this.setVolume(previousVolume);
+                        this.setVolume(previousVolume > 0 ? previousVolume : 0.7);
                         if (window.showToast) {
                             window.showToast('🔊 Unmuted', 'info', 2000);
                         }
@@ -702,7 +710,8 @@
             // Visibility is owned by CSS (.mobile-volume-wrapper.volume-open);
             // a stale inline display kept the slider on screen after closing.
             volumeSlider.style.display = '';
-            const currentVolume = window.StateManager?.getProperty('volume') || 0.7;
+            const rawVolume = window.StateManager?.getProperty('volume');
+            const currentVolume = (typeof rawVolume === 'number' && isFinite(rawVolume)) ? rawVolume : 0.7;
             const linearValue = window.Helpers.volume.calculateLinearSliderValue(currentVolume);
             volumeSlider.value = linearValue;
         },
