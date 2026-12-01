@@ -41,7 +41,7 @@
 
         try {
             navigator.mediaSession.metadata = new MediaMetadata(metadata);
-            JMedia.MediaSession.updatePositionState();
+            JMedia.MediaSession.updatePositionState(true);
         } catch (error) {
             console.warn('[MediaSession.js] Failed to set MediaMetadata:', error);
             try {
@@ -58,23 +58,31 @@
 
     JMedia.MediaSession.updatePlaybackState = (isPlaying) => {
         navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+        JMedia.MediaSession.updatePositionState(true);
     };
 
-    JMedia.MediaSession.updatePositionState = () => {
+    JMedia.MediaSession._lastPositionAt = 0;
+
+    JMedia.MediaSession.updatePositionState = (force) => {
         const audioEl = JMedia.PlaybackApi.getAudioElement();
         if (!navigator.mediaSession.setPositionState || !audioEl) return;
 
+        // timeupdate fires ~4x/s; the hub only needs about one update per
+        // second (same throttle as the video session). Forced calls (metadata
+        // change, play/pause) always go through.
+        const now = Date.now();
+        if (!force && now - JMedia.MediaSession._lastPositionAt < 1000) return;
+
         try {
             const duration = audioEl.duration;
-            const currentTime = audioEl.currentTime;
-
-            if (isFinite(duration) && isFinite(currentTime) && duration > 0) {
-                navigator.mediaSession.setPositionState({
-                    duration: duration,
-                    playbackRate: audioEl.playbackRate || 1,
-                    position: currentTime
-                });
-            }
+            if (!isFinite(duration) || duration <= 0) return;
+            const position = Math.min(duration, Math.max(0, audioEl.currentTime || 0));
+            navigator.mediaSession.setPositionState({
+                duration: duration,
+                playbackRate: audioEl.playbackRate || 1,
+                position: position
+            });
+            JMedia.MediaSession._lastPositionAt = now;
         } catch (error) {
             console.debug('[MediaSession] setPositionState skipped', error && error.message);
         }
@@ -212,22 +220,18 @@
         console.log("[MediaSession.js] Media Session handlers initialized.");
     };
 
-    const getPlayerForPosition = () => {
-        return JMedia.PlaybackApi.getAudioElement();
-    };
-
-    const attachTimeUpdate = (el) => {
-        if (el) {
-            el.addEventListener('timeupdate', () => {
-                JMedia.MediaSession.updatePositionState();
-            });
-        }
-    };
-
-    const player = getPlayerForPosition();
-    if (player) {
-        attachTimeUpdate(player);
-    }
+    // AudioEngine owns two <audio> decks and replaces an idle one every few
+    // tracks (Firefox media-cache growth), so binding the element that happened
+    // to exist at load froze the hub's scrubber as soon as playback moved to the
+    // other deck - or never bound at all if the deck was not created yet.
+    // timeupdate does not bubble, but the capture phase delivers it from any
+    // deck; the active one is re-resolved on every event.
+    document.addEventListener('timeupdate', (e) => {
+        const target = e.target;
+        if (!target || target.tagName !== 'AUDIO') return;
+        if (target !== JMedia.PlaybackApi.getAudioElement()) return;
+        JMedia.MediaSession.updatePositionState();
+    }, true);
 
     window.updateMediaSessionMetadata = JMedia.MediaSession.updateMetadata;
     window.updateMediaSessionPlaybackState = JMedia.MediaSession.updatePlaybackState;
