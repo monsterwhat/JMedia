@@ -135,7 +135,7 @@
                             artist: state.artist,
                             duration: state.duration
                         };
-                        window.AudioEngine.setSource(currentSong, null, null, true, 0);
+                        window.AudioEngine.setSource(currentSong, null, null, true, state.currentTime || 0);
                     } else {
                         window.Helpers.log('PlaybackController: No current song to play');
                         if (window.showToast) {
