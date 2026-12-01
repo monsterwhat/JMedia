@@ -65,21 +65,28 @@ init: function() {
         },
         
         /**
-         * Bind time slider events
+         * Bind time slider events.
+         *
+         * Bound by DELEGATION on the document, not on the element. The music
+         * bundle is injected from <head> while #musicProgressBar sits near the
+         * bottom of <body> (the same trap VolumeController documents), so
+         * binding the element directly regularly ran before it existed and left
+         * drag-to-seek dead for the whole session. Delegation also survives the
+         * view being re-rendered.
          */
         bindTimeSlider: function() {
-            const slider = document.getElementById('musicProgressBar');
-            if (!slider) {
-                window.Helpers.log('TimeController: Time slider not found');
-                return;
-            }
-            
+            if (this._sliderEventsBound) return;
+            this._sliderEventsBound = true;
+
+            const sliderFrom = (node) => (node && typeof node.closest === 'function')
+                ? node.closest('#musicProgressBar') : null;
+
             // A drag is in progress while `dragging` is true. The slider's own
             // release event is not enough: releasing while the pointer is
             // outside the handle fires mouseup/touchend on the document only,
             // which used to clear the flag WITHOUT sending the seek. The local
-            // element had already moved via oninput, so playback was fine but
-            // the server (and every other device) kept the old position.
+            // element had already moved via input, so playback was fine but the
+            // server (and every other device) kept the old position.
             let dragging = false;
 
             const endDrag = (commit) => {
@@ -96,6 +103,9 @@ init: function() {
                 }
                 if (!commit) return;
 
+                // Resolve the element live: a re-rendered bar is a new node.
+                const slider = document.getElementById('musicProgressBar');
+                if (!slider) return;
                 const value = parseInt(slider.value, 10);
                 if (!isFinite(value)) {
                     console.warn('[TimeController] not committing seek: slider value is not a number', slider.value);
@@ -111,34 +121,40 @@ init: function() {
                 window.Helpers.log('TimeController: Time drag started');
             };
 
-            // Mouse down/touch start
-            slider.onmousedown = slider.ontouchstart = startDrag;
+            // Press on the handle (or anywhere on the track) starts a drag.
+            document.addEventListener('mousedown', (e) => {
+                if (sliderFrom(e.target)) startDrag();
+            }, true);
+            document.addEventListener('touchstart', (e) => {
+                if (sliderFrom(e.target)) startDrag();
+            }, { capture: true, passive: true });
 
-            // Mouse up/touch end - commit the seek from either the handle or the
-            // document (the latter covers releasing outside the handle). endDrag
-            // is idempotent, so the document listener right after the slider's
-            // own does not send a second seek.
-            slider.onmouseup = slider.ontouchend = () => endDrag(true);
+            // Any release commits, including one outside the handle; endDrag is
+            // idempotent, so the extra document listener cannot double-seek.
             document.addEventListener('mouseup', () => endDrag(true));
             document.addEventListener('touchend', () => endDrag(true));
 
             // Gesture abandoned (or page going away): clear the flag, no seek.
-            slider.onpointercancel = () => endDrag(false);
+            document.addEventListener('pointercancel', () => endDrag(false), true);
             window.addEventListener('blur', () => endDrag(false));
             window.addEventListener('pagehide', () => endDrag(false));
-            
-            // Input change - local only (no server spam)
-            slider.oninput = (e) => {
-                const newTime = parseInt(e.target.value);
+
+            // Input change - local only (no server spam). Catches the native
+            // slider and the synthetic `input` the mobile scrub area dispatches.
+            document.addEventListener('input', (e) => {
+                const slider = sliderFrom(e.target);
+                if (!slider) return;
+                const newTime = parseInt(slider.value, 10);
+                if (!isFinite(newTime)) return;
                 if (window.StateManager) {
                     window.StateManager.updateState({ currentTime: newTime }, 'timeController');
                 }
                 if (window.AudioEngine) {
                     window.AudioEngine.setTime(newTime);
                 }
-            };
-            
-            window.Helpers.log('TimeController: Time slider bound');
+            }, true);
+
+            window.Helpers.log('TimeController: Time slider bound (delegated)');
         },
         
         /**

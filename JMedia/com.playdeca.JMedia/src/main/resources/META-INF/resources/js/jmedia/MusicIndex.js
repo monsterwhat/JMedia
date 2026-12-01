@@ -809,42 +809,76 @@
     /* ------------------------------------------------------------------
      * Mobile scrub: the dock progress slider is only 4px tall, so the native
      * thumb is hard to grab. Treat the whole 16px container as the drag area
-     * and drive the same slider the TimeController already listens to.
+     * and drive the same slider TimeController listens to.
+     *
+     * Delegated on the document: the bundle is injected from <head> before the
+     * player markup near the bottom of <body> may exist, and the dock moves
+     * .mobile-progress-container into the dock row on phones.
      * ------------------------------------------------------------------ */
     (function installProgressScrub() {
-        const container = document.querySelector('.mobile-progress-container');
-        const slider = document.getElementById('musicProgressBar');
-        if (!container || !slider) return;
+        let scrub = null;   // { pointerId, container, slider, moved }
 
-        let dragging = false;
         const seekTo = (clientX) => {
-            const rect = container.getBoundingClientRect();
+            if (!scrub) return;
+            const el = window.AudioEngine ? window.AudioEngine.getAudioElement() : null;
+            const duration = el && isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+            // Before metadata there is no duration: the slider's placeholder
+            // max of 100 must not be mistaken for one (a drag would seek into
+            // the first 100 seconds of an unknown-length song).
+            if (!duration) return;
+            const rect = scrub.container.getBoundingClientRect();
             if (!rect.width) return;
             const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-            const duration = Number(slider.max) || 0;
-            if (!duration) return;
-            slider.value = String(Math.round(ratio * duration));
-            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            scrub.moved = true;
+            scrub.slider.value = String(Math.round(ratio * duration));
+            // TimeController's delegated input listener updates state + element.
+            scrub.slider.dispatchEvent(new Event('input', { bubbles: true }));
         };
 
-        container.addEventListener('pointerdown', (e) => {
-            dragging = true;
+        document.addEventListener('pointerdown', (e) => {
+            const container = (e.target && e.target.closest)
+                ? e.target.closest('.mobile-progress-container') : null;
+            if (!container) return;
+            const slider = document.getElementById('musicProgressBar');
+            if (!slider) return;
+            scrub = { pointerId: e.pointerId, container, slider, moved: false };
+            if (window.SynchronizationManager) {
+                window.SynchronizationManager.setFlag('draggingSeconds', true);
+            }
             container.setPointerCapture?.(e.pointerId);
             seekTo(e.clientX);
             e.preventDefault();
         });
-        container.addEventListener('pointermove', (e) => {
-            if (!dragging) return;
+
+        document.addEventListener('pointermove', (e) => {
+            if (!scrub || e.pointerId !== scrub.pointerId) return;
             seekTo(e.clientX);
             e.preventDefault();
         });
-        const finish = () => {
-            if (!dragging) return;
-            dragging = false;
-            if (typeof slider.onmouseup === 'function') slider.onmouseup();
+
+        const finish = (e) => {
+            if (!scrub) return;
+            if (e && typeof e.pointerId === 'number' && e.pointerId !== scrub.pointerId) return;
+            const slider = scrub.slider;
+            const moved = scrub.moved;
+            scrub = null;
+            if (window.SynchronizationManager) {
+                window.SynchronizationManager.setFlag('draggingSeconds', false);
+            }
+            if (!moved) return;
+            const value = parseInt(slider.value, 10);
+            if (!isFinite(value)) return;
+            // Commit through the controller (state + websocket seek). The old
+            // slider.onmouseup() call only worked while the slider had recorded
+            // its own mousedown, which a container-level scrub never does - the
+            // drag moved the audio locally and the server kept the old position.
+            if (window.TimeController && typeof window.TimeController.handleSeek === 'function') {
+                window.TimeController.handleSeek(value);
+            }
         };
-        container.addEventListener('pointerup', finish);
-        container.addEventListener('pointercancel', finish);
+
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
     })();
 
 })(window);
