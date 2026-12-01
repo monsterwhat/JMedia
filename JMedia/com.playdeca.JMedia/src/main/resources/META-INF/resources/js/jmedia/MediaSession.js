@@ -100,11 +100,22 @@
             if (window.videoPlaying) return true;
             return false;
         };
-        const handlePlayPause = () => {
-            if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked play/pause — video is active"); return; }
-            console.log("[MediaSession.js] Media Session: 'play/pause' action.");
+        const handlePlay = () => {
+            if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked play — video is active"); return; }
+            console.log("[MediaSession.js] Media Session: 'play' action.");
+            // Explicit direction, never a toggle: the OS can park the element
+            // (call, interruption, src cleared after video) while our state
+            // still says "playing", and a toggle then paused instead of
+            // resuming. PlaybackController.setPlaying() reconciles both.
             window.dispatchEvent(new CustomEvent('requestPlaybackControl', {
-                detail: { action: 'playPause', profileId: window.globalActiveProfileId }
+                detail: { action: 'play', profileId: window.globalActiveProfileId }
+            }));
+        };
+        const handlePause = () => {
+            if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked pause — video is active"); return; }
+            console.log("[MediaSession.js] Media Session: 'pause' action.");
+            window.dispatchEvent(new CustomEvent('requestPlaybackControl', {
+                detail: { action: 'pause', profileId: window.globalActiveProfileId }
             }));
         };
         const handlePrevious = () => {
@@ -189,8 +200,8 @@
             return;
         }
 
-        setMediaHandler('play', handlePlayPause);
-        setMediaHandler('pause', handlePlayPause);
+        setMediaHandler('play', handlePlay);
+        setMediaHandler('pause', handlePause);
         setMediaHandler('previoustrack', handlePrevious);
         setMediaHandler('nexttrack', handleNext);
         setMediaHandler('seekto', handleSeekTo);

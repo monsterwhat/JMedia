@@ -55,10 +55,15 @@
                 case 'playPause':
                     this.togglePlayPause(profileId);
                     break;
+                case 'play':
+                    // Media Session / OS "play" is an explicit resume, not a
+                    // toggle: it must resume a parked element even when our state
+                    // still says playing.
+                    this.setPlaying(true, profileId, 'media-session');
+                    break;
                 case 'pause':
-                    // Media Session "stop" maps to this. Idempotent so a stale
-                    // stop can never be turned into a "play".
-                    this.pauseIfPlaying(profileId);
+                    // Media Session "pause"/"stop": idempotent, never plays.
+                    this.setPlaying(false, profileId, 'media-session');
                     break;
                 case 'previous':
                     this.previousSong(profileId);
@@ -81,18 +86,26 @@
         },
         
         /**
-         * Toggle play/pause with optimistic updates
+         * Apply an explicit playback target.
+         *
+         * The old API only toggled. That is wrong for the OS/lock-screen
+         * buttons: when the element is parked (a call, an interruption, src
+         * cleared after video) our state can still say "playing", so a media-hub
+         * "play" toggled into "pause". Callers now state what they want.
+         *
+         * @param {boolean} target - true to play, false to pause
          * @param {string} profileId - Profile ID
+         * @param {string} reason - Log label for the caller
          */
-        togglePlayPause: function(profileId) {
+        setPlaying: function(target, profileId, reason) {
             if (window.VideoModeCoordinator && window.VideoModeCoordinator.isVideoActive && window.VideoModeCoordinator.isVideoActive()) {
-                window.Helpers?.log?.('[PlaybackController] Blocked togglePlayPause â€” video is active (coordinator)');
-                window.Helpers.log('PlaybackController: Blocked togglePlayPause â€” video is active (coordinator)');
+                window.Helpers?.log?.('[PlaybackController] Blocked setPlaying(' + target + ') - video is active (coordinator)');
+                window.Helpers.log('PlaybackController: Blocked setPlaying - video is active (coordinator)');
                 return false;
             }
             if (window.videoPlaying) {
-                window.Helpers?.log?.('[PlaybackController] Blocked togglePlayPause â€” video is active');
-                window.Helpers.log('PlaybackController: Blocked togglePlayPause â€” video is active');
+                window.Helpers?.log?.('[PlaybackController] Blocked setPlaying(' + target + ') - video is active');
+                window.Helpers.log('PlaybackController: Blocked setPlaying - video is active');
                 return false;
             }
             if (!window.ActionTracker || !window.StateManager || !window.AudioEngine) {
@@ -100,31 +113,42 @@
                 return false;
             }
             
+            target = target === true;
+
+            // Race condition mitigation: store previous state for rollback
+            const previousPlayingState = window.StateManager.getProperty('playing') === true;
+
+            // "Already playing/paused" must be judged from the element too: the
+            // OS can pause the element without touching our state, and a state
+            // that is ahead of the element is exactly the case this call fixes.
+            const currentEl = window.AudioEngine.getAudioElement();
+            const elementAudible = !!(currentEl && !currentEl.paused);
+            if (target === previousPlayingState && target === elementAudible) {
+                window.Helpers?.log?.('[PlaybackController] setPlaying(' + target + ') already applied (' + (reason || 'unknown') + ')');
+                return true;
+            }
+
             // Record local action BEFORE optimistic update
             window.ActionTracker.recordAction('playPause');
             
-            // Race condition mitigation: store previous state for rollback
-            const previousPlayingState = window.StateManager.getProperty('playing');
-
             // Monotonic per-action sequence for safe rollback
             this._playPauseSeq = (this._playPauseSeq || 0) + 1;
             const playPauseSeq = this._playPauseSeq;
 
-            // Optimistic UI update - toggle immediately
-            window.StateManager.updateState({ playing: !previousPlayingState }, 'playbackController');
+            // Optimistic UI update
+            window.StateManager.updateState({ playing: target }, 'playbackController');
             
             // Request UI update
             window.dispatchEvent(new CustomEvent('requestUIUpdate', { detail: { source: 'playbackController' } }));
             
             // Immediate local audio control for instant user feedback
-            if (previousPlayingState) {
-                // User clicked pause - pause audio immediately
+            if (!target) {
+                // User asked to pause - pause audio immediately
                 window.AudioEngine.pause();
                 this.pauseStartTime = Date.now();
             } else {
-                // User clicked play - load source if missing, then play
-                const audioEl = window.AudioEngine.getAudioElement();
-                if (!audioEl || !audioEl.src) {
+                // User asked to play - load source if missing, then play
+                if (!currentEl || !currentEl.src) {
                     // No audio source set - load from current state
                     const state = window.StateManager.getState();
                     if (state.currentSongId) {
@@ -144,7 +168,7 @@
                     }
                 } else {
                     const _songId = (window.StateManager && window.StateManager.getState) ? window.StateManager.getState().currentSongId : null;
-                    window.AudioEngine.play().catch((error) => console.error('[PlaybackController] AudioEngine.play() failed', { operation: 'togglePlayPause', songId: _songId }, error));
+                    window.AudioEngine.play().catch((error) => console.error('[PlaybackController] AudioEngine.play() failed', { operation: 'setPlaying', songId: _songId }, error));
                 }
             }
             
@@ -153,13 +177,13 @@
             // own value, so a client/server disagreement (or another device
             // changing playback while this request is in flight) ended with the
             // two sides inverted. play/pause are idempotent and converge.
-            this.apiCall(previousPlayingState ? 'pause' : 'play', profileId)
+            this.apiCall(target ? 'play' : 'pause', profileId)
                 .then(response => {
                     if (!response.ok) {
-                        throw new Error('Toggle request failed');
+                        throw new Error('Play/pause request failed');
                     }
                     if (window.showToast) {
-                        window.showToast(!previousPlayingState ? 'Playing' : 'Paused', 'success', 2000);
+                        window.showToast(target ? 'Playing' : 'Paused', 'success', 2000);
                     }
                 })
                 .catch(error => {
@@ -168,24 +192,24 @@
                         console.warn('[PlaybackController] play/pause rollback skipped: superseded by newer action', { playPauseSeq, latest: this._playPauseSeq });
                         return;
                     }
-                    console.error('PlaybackController: Play/pause toggle failed, rolling back:', error);
+                    console.error('PlaybackController: Play/pause change failed, rolling back:', error);
 
                     window.StateManager.updateState({ playing: previousPlayingState }, 'playbackController');
 
                     if (window.showToast) {
-                        window.showToast('Failed to toggle playback', 'error');
+                        window.showToast('Failed to change playback', 'error');
                     }
                 });
         },
         
         /**
-         * Pause only if something is playing. Used by Media Session "stop",
-         * which must never start playback as a side effect.
+         * Toggle play/pause. Used by the on-screen button, the keyboard and the
+         * generic play/pause control request. Media keys call setPlaying()
+         * directly because they know which direction they want.
          */
-        pauseIfPlaying: function(profileId) {
-            if (!window.StateManager) return false;
-            if (!window.StateManager.getProperty('playing')) return false;
-            return this.togglePlayPause(profileId);
+        togglePlayPause: function(profileId) {
+            const playing = !!(window.StateManager && window.StateManager.getProperty('playing'));
+            return this.setPlaying(!playing, profileId, 'toggle');
         },
 
         /**
