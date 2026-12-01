@@ -140,36 +140,56 @@
                 detail: { action: 'next', profileId: window.globalActiveProfileId }
             }));
         };
+        /**
+         * Seek through TimeController so the element, the shared state and the
+         * server seek (which bumps positionVersion for other devices) move
+         * together. requestAudioControl moved only the active element: the
+         * server and every other device kept the old position, and the seek was
+         * silently dropped during a crossfade.
+         */
+        const seekTo = (time) => {
+            if (typeof time !== 'number' || !isFinite(time)) {
+                console.warn('[MediaSession.js] Ignoring invalid seek target', time);
+                return;
+            }
+            const el = JMedia.PlaybackApi.getAudioElement();
+            const duration = el && isFinite(el.duration) && el.duration > 0 ? el.duration : null;
+            // Never land exactly on the end: the server treats that as the song
+            // ending and would advance on a scrub that stopped a pixel short.
+            const target = duration !== null
+                ? Math.max(0, Math.min(time, Math.max(0, duration - 0.25)))
+                : Math.max(0, time);
+
+            if (window.TimeController && typeof window.TimeController.handleSeek === 'function') {
+                window.TimeController.handleSeek(target);
+                return;
+            }
+            window.dispatchEvent(new CustomEvent('requestAudioControl', {
+                detail: { action: 'setTime', value: target, source: 'mediaSession' }
+            }));
+        };
         const handleSeekTo = (details) => {
             if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked seekto — video is active"); return; }
-            console.log("[MediaSession.js] Media Session: 'seekto' action to", details.seekTime);
-            window.dispatchEvent(new CustomEvent('requestAudioControl', {
-                detail: { action: 'setTime', value: details.seekTime, source: 'mediaSession' }
-            }));
+            console.log("[MediaSession.js] Media Session: 'seekto' action to", details && details.seekTime);
+            seekTo(details && details.seekTime);
         };
         const handleSeekBackward = (details) => {
             if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked seekbackward — video is active"); return; }
-            const skipTime = details.seekOffset || 10;
+            const skipTime = (details && typeof details.seekOffset === 'number' && isFinite(details.seekOffset))
+                ? details.seekOffset : 10;
             console.log("[MediaSession.js] Media Session: 'seekbackward' action by", skipTime, "seconds.");
             const audioEl = JMedia.PlaybackApi.getAudioElement();
-            if (audioEl) {
-                const newTime = Math.max(0, audioEl.currentTime - skipTime);
-                window.dispatchEvent(new CustomEvent('requestAudioControl', {
-                    detail: { action: 'setTime', value: newTime, source: 'mediaSession' }
-                }));
-            }
+            const now = audioEl && isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+            seekTo(now - skipTime);
         };
         const handleSeekForward = (details) => {
             if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked seekforward — video is active"); return; }
-            const skipTime = details.seekOffset || 10;
+            const skipTime = (details && typeof details.seekOffset === 'number' && isFinite(details.seekOffset))
+                ? details.seekOffset : 10;
             console.log("[MediaSession.js] Media Session: 'seekforward' action by", skipTime, "seconds.");
             const audioEl = JMedia.PlaybackApi.getAudioElement();
-            if (audioEl) {
-                const newTime = Math.min(audioEl.duration, audioEl.currentTime + skipTime);
-                window.dispatchEvent(new CustomEvent('requestAudioControl', {
-                    detail: { action: 'setTime', value: newTime, source: 'mediaSession' }
-                }));
-            }
+            const now = audioEl && isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+            seekTo(now + skipTime);
         };
         const handleStop = () => {
             if (_isVideoBlocked()) { console.log("[MediaSession.js] Blocked stop — video is active"); return; }
