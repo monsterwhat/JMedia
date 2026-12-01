@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerSkipController = class {
         constructor(player) {
@@ -121,7 +127,7 @@
 
             if (tail >= minTailSeconds) {
                 const target = Math.min(outroEnd + 1, Math.max(mediaEnd - 0.5, 0));
-                console.log('[SimplePlayer] Outro skipped, ' + Math.round(tail)
+                dbg('[SimplePlayer] Outro skipped, ' + Math.round(tail)
                         + 's of tail remains — resuming after the credits');
                 p.streamMgr.performServerSeek(target);
                 return;
@@ -172,13 +178,21 @@
                     clearTimeout(p._autoSkipTimer);
                     p._autoSkipTimer = null;
                 }
-                // Extend the timer to dismiss the guidance notice after 8 seconds
+                // Extend the timer to dismiss the guidance notice after 8 seconds.
+                // The undo-flag release is a separate timer: assigning both to
+                // _autoSkipTimer leaked the first handle (destroy() could not clear
+                // it) and left the notice up for the whole session.
                 p._autoSkipTimer = setTimeout(() => {
+                    p._autoSkipTimer = null;
                     if (p.autoSkipNotice) {
                         p.autoSkipNotice.style.display = 'none';
                     }
                 }, 8000);
-                p._autoSkipTimer = setTimeout(() => { p._isUndoing = false; }, 1000);
+                if (p._undoFlagTimer) clearTimeout(p._undoFlagTimer);
+                p._undoFlagTimer = setTimeout(() => {
+                    p._undoFlagTimer = null;
+                    p._isUndoing = false;
+                }, 1000);
             }
         }
 
@@ -205,6 +219,10 @@
             if (p && p._autoSkipTimer) {
                 clearTimeout(p._autoSkipTimer);
                 p._autoSkipTimer = null;
+            }
+            if (p && p._undoFlagTimer) {
+                clearTimeout(p._undoFlagTimer);
+                p._undoFlagTimer = null;
             }
         }
 

@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerNavigationManager = class {
         constructor(player) {
@@ -17,7 +23,7 @@
         }
 
         _navigateToVideo(videoId) {
-            console.log('[NavigationManager] Navigating to video:', videoId);
+            dbg('[NavigationManager] Navigating to video:', videoId);
             if (window.videoSPA) {
                 window.videoSPA.playVideo(videoId);
                 return;

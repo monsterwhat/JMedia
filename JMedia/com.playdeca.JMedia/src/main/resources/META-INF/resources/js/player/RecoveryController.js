@@ -250,7 +250,7 @@
             }
             if (p._hlsInstance && p.externalUrl) {
                 // External/live HLS: let hls.js reload from the playlist.
-                try { p._hlsInstance.startLoad(); } catch (e) { /* destroyed */ }
+                try { p._hlsInstance.startLoad(); } catch (e) { dbg('[Recovery] external hls startLoad failed (destroyed):', e); }
                 this.begin('reconnect-external');
                 return;
             }

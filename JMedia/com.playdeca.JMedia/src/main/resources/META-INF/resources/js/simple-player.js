@@ -186,7 +186,14 @@ if (typeof window.SimplePlayer === 'undefined') {
             window.currentPlayerInstance = this;
             window.player = this;
 
-            this._cleanupOnUnload = () => {
+            this._cleanupOnUnload = (event) => {
+                // pagehide also fires when the page is put into the back/forward
+                // cache. Tearing the stream down there left a restored page with a
+                // src-less <video> and nothing to re-open it (the fragment scripts
+                // do not re-run on a bfcache restore).
+                if (event && event.persisted) return;
+                if (this._unloaded) return;
+                this._unloaded = true;
                 this.progressReporter.saveNow();
                 this.progressReporter.stop();
                 if (this._hlsInstance) {
@@ -271,13 +278,13 @@ if (typeof window.SimplePlayer === 'undefined') {
          * transcode and HLS flags must not decide how the new one is opened, so
          * the server-rendered player page for the new video supplies its data
          * attributes, and the normal open path (_openStreamWhenAudioResolved ->
-         * _openStream) picks the route - HLS included, which the old in-place
-         * initDirectStream swap never used.
+         * _openStream) picks the route. The previous in-place source swap never
+         * took the HLS route.
          */
         async _reopenForVideo(newId, startAt) {
             // Stop the old video now; the new page data arrives asynchronously.
             if (this._hlsInstance) {
-                try { this._hlsInstance.destroy(); } catch (e) { /* already gone */ }
+                try { this._hlsInstance.destroy(); } catch (e) { window.__jmediaDbg('[SimplePlayer] hls.destroy() while re-opening failed:', e); }
                 this._hlsInstance = null;
             }
             this.streamMgr._teardownSource({ keepHlsSession: false });
@@ -313,8 +320,9 @@ if (typeof window.SimplePlayer === 'undefined') {
             this.container.dataset.startTime = String(start);
 
             // Per-video state the old swap kept from the previous episode.
+            // Same units as initState: data-duration is milliseconds.
             const rawDur = parseFloat(this.container.dataset.duration || 0);
-            this.totalDuration = rawDur > 5000 ? rawDur / 1000 : rawDur;
+            this.totalDuration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur / 1000 : 0;
             this.markers = {
                 introStart: parseFloat(this.container.dataset.introStart || 0),
                 introEnd: parseFloat(this.container.dataset.introEnd || 0),
@@ -325,6 +333,10 @@ if (typeof window.SimplePlayer === 'undefined') {
             };
             this.originalMarkers = { ...this.markers };
             this._autoSkippedSections = new Set();
+            // An "Undo" on the previous episode only meant "I want to watch THIS
+            // episode's intro". Carried over, it silently disabled auto-skip for
+            // every following episode until the page was reloaded.
+            this._manuallyUndoneSections = new Set();
             this._outroSkipDisabled = false;
             this.currentAudioTrackIndex = null;
             this.storyboard = { metadata: null, loaded: false };
@@ -539,8 +551,8 @@ if (typeof window.SimplePlayer === 'undefined') {
                     const probeVideoId = this.videoId;
                     const originGen = this._originGen = (this._originGen || 0) + 1;
                     this.video.src = streamUrl;
-                    this.streamMgr._preloadSubtitleTracks()
-                        .catch(e => console.warn('[SimplePlayer] Subtitle preload failed:', e));
+                    // One owner for the <track> elements: loadSubtitles() (the preload
+                    // path removed/re-added them in parallel with it).
                     this.subtitleController.loadSubtitles();
                     // Start check, stalls and errors: PlayerRecovery (a source that
                     // never starts is escalated to a forced H.264 transcode).
@@ -554,7 +566,7 @@ if (typeof window.SimplePlayer === 'undefined') {
                         if (this._destroyed || this.videoId !== probeVideoId || originGen !== this._originGen) return;
                         // A seek or track switch since then replaced the source.
                         let stillCurrent = false;
-                        try { stillCurrent = this.video.src === new URL(streamUrl, window.location.href).href; } catch (e) { /* keep false */ }
+                        try { stillCurrent = this.video.src === new URL(streamUrl, window.location.href).href; } catch (e) { window.__jmediaDbg('[SimplePlayer] Could not compare the current stream url:', e); }
                         if (!stillCurrent) return;
                         if (origin === null) return;
                         this._streamOriginAuthoritative = true;
@@ -633,11 +645,7 @@ if (typeof window.SimplePlayer === 'undefined') {
         forceRefreshShow() { this.stateMgr.forceRefreshShow(); }
         _triggerDebugRefresh(type, apiCall) { this.stateMgr._triggerDebugRefresh(type, apiCall); }
 
-        initDirectStream(savedTime) { this.streamMgr.initDirectStream(savedTime); }
-        initExternalStream() { this.streamMgr.initExternalStream(); }
         fallbackToDirectStream(savedTime) { this.streamMgr.fallbackToDirectStream(savedTime); }
-
-        loadAudioTrackSelector() { this.streamMgr.loadAudioTrackSelector(); }
         switchAudioTrack(trackIndex) { this.streamMgr.switchAudioTrack(trackIndex); }
         setAudioTrack(trackId) { this.streamMgr.setAudioTrack(trackId); }
         getAudioTracks() { return this.streamMgr.getAudioTracks(); }
@@ -688,14 +696,34 @@ if (typeof window.SimplePlayer === 'undefined') {
         playPreviousEpisode() { return this.navMgr.playPreviousEpisode(); }
 
         _doServerSeek(time) { this.streamMgr._doServerSeek(time); }
-        _showLoading(msg) { if (window.Toast) window.Toast.info(msg); }
+        _showLoading(msg) {
+            if (!window.Toast) return;
+            // Keep at most one player toast. Without this every state change
+            // stacked another info toast ("Loading…", "Preparing…", "Playback
+            // failed") and none of them could be dismissed individually.
+            if (this._loadingToastId) {
+                try { window.Toast.hideToast(this._loadingToastId); } catch (e) {
+                    console.warn('[SimplePlayer] Could not clear the previous loading toast:', e);
+                }
+                this._loadingToastId = null;
+            }
+            try {
+                this._loadingToastId = window.Toast.info(msg) || null;
+            } catch (e) {
+                console.warn('[SimplePlayer] Could not show the loading toast:', e);
+            }
+        }
         _hideLoading() {
-            const container = document.getElementById('toast-container');
-            if (container) container.querySelectorAll('.toast.info').forEach(t => t.remove());
+            // Remove only this player's toast. The old version deleted every
+            // .toast.info in the document, including unrelated app messages.
+            if (!this._loadingToastId || !window.Toast) return;
+            try { window.Toast.hideToast(this._loadingToastId); } catch (e) {
+                console.warn('[SimplePlayer] Could not hide the loading toast:', e);
+            }
+            this._loadingToastId = null;
         }
 
         clearStreamErrorHandlers() { this.streamMgr.clearStreamErrorHandlers(); }
-        _preloadSubtitleTracks() { return this.streamMgr._preloadSubtitleTracks(); }
         _syncSubtitleForNativeFullscreen() { this.subtitleController.syncForNativeFullscreen(); }
         _restoreSubtitlesAfterFullscreen() { this.subtitleController.restoreAfterFullscreen(); }
 
@@ -706,7 +734,7 @@ if (typeof window.SimplePlayer === 'undefined') {
             // A live channel has no Video row, so the server's "currentVideoId"
             // is whatever movie or episode was watched last. The source-swap in
             // onStateUpdate below treats that as "the server selected a new
-            // video" and calls initDirectStream(), which replaces the channel
+            // video" and re-opens the player (see _reopenForVideo), which replaces the channel
             // with that recording — exactly the "I clicked a channel and it
             // played the film I was watching" bug. Live also has no position to
             // restore and no progress to report, so it stays out of state sync.
@@ -742,7 +770,7 @@ if (typeof window.SimplePlayer === 'undefined') {
                             this._swapSafetyTimer = setTimeout(() => this._clearSwapInProgress(), 10000);
 
                             // Drop the old element's error/retry handlers so the new source gets a
-                            // fresh retry budget via the StreamManager machinery (initDirectStream).
+                            // fresh retry budget via the StreamManager machinery (_openStream).
                             this.streamMgr.clearStreamErrorHandlers();
                             if (this.recovery) this.recovery.reset();
 
@@ -827,7 +855,7 @@ if (typeof window.SimplePlayer === 'undefined') {
 
                             // Open the new video through the normal routing (HLS, transcode or
                             // direct) using ITS flags; resumes at newStateTime (selectVideo) or
-                            // 0 (advanceVideo). The old initDirectStream swap used the previous
+                            // 0 (advanceVideo). The previous in-place source swap used the previous
                             // video's needsTranscode/codec flags and never took the HLS route.
                             this._reopenForVideo(newId, newStateTime);
                             if (!this._swapInProgress && !state.playing) {
@@ -1055,8 +1083,19 @@ if (typeof window.SimplePlayer === 'undefined') {
             // native-HLS timers plus any HLS session, so nothing can fire later and
             // start audio on a detached element.
             this.streamMgr.destroy();
+            // Clears the auto-skip notice timers and the undo-flag timer; it was
+            // never called, so destroy() left them to fire on a dead player.
+            if (this.skipController && typeof this.skipController.destroy === 'function') {
+                this.skipController.destroy();
+            }
             this.progressReporter.stop();
             this.progressReporter.setMusicSuspended(false);
+            this._hideLoading();
+            // CSS fullscreen owns body.overflow: without this the page behind a
+            // closed player stays unscrollable (the SPA route has no other reset).
+            if (this.fullscreenMgr && typeof this.fullscreenMgr.teardown === 'function') {
+                this.fullscreenMgr.teardown();
+            }
             // The controls auto-hide timer calls a *global* subtitle lift reset, so
             // left running it would drop the next player's subtitles mid-episode.
             if (this.userActiveTimeout) {
@@ -1091,7 +1130,8 @@ if (typeof window.SimplePlayer === 'undefined') {
             // Clear every timer that can outlive teardown (double-clear is harmless).
             const _timerKeys = ['_waitingTimer', '_toastTimer', '_broadcastTimer', '_qualityResetTimer',
                 '_touchToggleTimer', '_fsBufferTimer', '_fsBufferTimeout', '_fsRestoreTimer',
-                '_storyboardRetryTimer', '_swapSafetyTimer', '_bigPlayGuardTimer', '_wsInitTimer'];
+                '_storyboardRetryTimer', '_swapSafetyTimer', '_bigPlayGuardTimer', '_wsInitTimer',
+                '_volumeSaveTimer', '_loadingToastTimer'];
             _timerKeys.forEach((k) => {
                 const h = this[k];
                 if (h) {
@@ -1104,6 +1144,13 @@ if (typeof window.SimplePlayer === 'undefined') {
             this.video.src = "";
             this.video.load();
             window.removeEventListener('keydown', this._boundKeydown);
+            // Drop the globals only while they still point at this instance: a
+            // player created during teardown must stay reachable by the next view.
+            if (window.player === this) window.player = null;
+            if (window.currentPlayerInstance === this) window.currentPlayerInstance = null;
+            if (window.__audioTrackSelectorInstance === this.audioTrackSelector) {
+                window.__audioTrackSelectorInstance = null;
+            }
         }
     };
 }

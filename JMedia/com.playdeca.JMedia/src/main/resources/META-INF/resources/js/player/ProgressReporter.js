@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerProgressReporter = class {
         constructor(player) {
@@ -78,18 +84,18 @@
             // inside the intro and re-triggers the auto-skip. The seek path saves the
             // target itself once the new session is playing.
             if (p._swapInProgress) {
-                console.log('[SimplePlayer] saveNow skipped: stream swap in progress');
+                dbg('[SimplePlayer] saveNow skipped: stream swap in progress');
                 return;
             }
             if (!force && p._lastProgressSave && now - p._lastProgressSave < 2000) {
                 if (isPaused) {
-                    console.log('[SimplePlayer] saveNow throttled but pause report forced through (playing=false)');
+                    dbg('[SimplePlayer] saveNow throttled but pause report forced through (playing=false)');
                 } else {
                     return;
                 }
             }
             if (force) {
-                console.log('[SimplePlayer] saveNow forced (playing=' + !isPaused + ')');
+                dbg('[SimplePlayer] saveNow forced (playing=' + !isPaused + ')');
             }
             var displayTime = (p.video.currentTime || 0) + (p.streamStartOffset || 0);
             // Nothing has played yet and the element sits at 0: the resume seek

@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerStoryboardManager = class {
         constructor(player) {
@@ -28,7 +34,7 @@
                     p.storyboard.loaded = p.storyboard.metadata.isReady;
 
                     if (p.storyboard.loaded && !wasReady) {
-                        console.log('[SimplePlayer] Storyboard generation complete, refreshing preview');
+                        dbg('[SimplePlayer] Storyboard generation complete, refreshing preview');
                         p._storyboardUrl = `/api/video/storyboard/${p.videoId}?t=${Date.now()}`;
                         p._storyboardRetryCount = 0;
                         if (p._storyboardRetryTimer) { clearTimeout(p._storyboardRetryTimer); p._storyboardRetryTimer = null; }
@@ -62,25 +68,46 @@
             }
         }
 
+        /**
+         * Hover preview. Coalesced to one update per animation frame: the handler
+         * reads layout (getBoundingClientRect) and writes four styles, and mousemove
+         * fires far more often than the screen refreshes.
+         */
         handleMouseMove(e) {
             const p = this.player;
+            if (p._destroyed) return;
+            this._pendingClientX = e.clientX;
+            if (this._moveRaf != null) return;
+            this._moveRaf = requestAnimationFrame(() => {
+                this._moveRaf = null;
+                const clientX = this._pendingClientX;
+                if (clientX == null || p._destroyed) return;
+                this._applyHover(clientX);
+            });
+        }
+
+        _applyHover(clientX) {
+            const p = this.player;
+            if (!p.progressContainer || !p.preview || !p.previewTime) return;
             const rect = p.progressContainer.getBoundingClientRect();
+            if (!(rect.width > 0)) return;
 
             let dur = p.totalDuration;
             if (!dur || dur === Infinity) {
                 dur = p.video.duration;
             }
-            if (!dur) return;
+            if (!dur || !Number.isFinite(dur)) return;
 
-            const pct = (e.clientX - rect.left) / rect.width;
+            const pct = (clientX - rect.left) / rect.width;
             const time = pct * dur;
 
             p.preview.classList.add('active');
-            p.preview.style.left = Math.max(0, Math.min(rect.width - 160, e.clientX - rect.left - 80)) + 'px';
+            p.preview.style.left = Math.max(0, Math.min(rect.width - 160, clientX - rect.left - 80)) + 'px';
             p.previewTime.innerText = p.utils.formatTime(time);
 
             if (p.storyboard.loaded && p.storyboard.metadata) {
                 const m = p.storyboard.metadata;
+                if (!(m.interval > 0) || !(m.columns > 0) || !(m.rows > 0)) return;
                 const tileIndex = Math.min(Math.floor(time / m.interval), m.totalTiles - 1);
                 const col = tileIndex % m.columns;
                 const row = Math.floor(tileIndex / m.columns);

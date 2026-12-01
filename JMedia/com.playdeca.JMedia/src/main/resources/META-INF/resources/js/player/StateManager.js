@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerStateManager = class {
         constructor(player) {
@@ -31,11 +37,14 @@
             p._previousQuality = 0;
             p._qualitySwitching = false;
             p._hasPlayedData = false;
-            p._stallTimer = null;
             p._destroyed = false;
 
+            // data-duration is Video.duration, which the entity documents as
+            // milliseconds. The old "> 5000" heuristic misread every clip shorter
+            // than 5 s (3000 ms became 50 minutes) for no recorded reason; the
+            // element's own duration corrects any bad value on loadedmetadata.
             const rawDur = parseFloat(p.container.dataset.duration || 0);
-            p.totalDuration = rawDur > 5000 ? rawDur / 1000 : rawDur;
+            p.totalDuration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur / 1000 : 0;
 
             p.state = {
                 playing: false,
@@ -105,23 +114,23 @@
 
             if (savedTrack === 'default') {
                 isDefault = true;
-                console.log('[SimplePlayer] Found saved track in localStorage:', savedTrack);
+                dbg('[SimplePlayer] Found saved track in localStorage:', savedTrack);
             } else if (!trackId && p.defaultAudioTrackId) {
                 trackId = p.defaultAudioTrackId;
-                console.log('[SimplePlayer] Using defaultAudioTrackId:', trackId);
+                dbg('[SimplePlayer] Using defaultAudioTrackId:', trackId);
             }
 
             if (!trackId) {
                 trackId = this._selectBestAudioTrackId();
                 if (!trackId) return;
-                console.log('[SimplePlayer] Using auto-selected audio track:', trackId);
+                dbg('[SimplePlayer] Using auto-selected audio track:', trackId);
             }
 
             // 'default' needs no track-list resolution — apply immediately.
             if (isDefault) {
                 if (p.setAudioTrack) p.setAudioTrack('default');
                 p.currentAudioTrackIndex = null;
-                console.log('[SimplePlayer] Applied audio preference: default');
+                dbg('[SimplePlayer] Applied audio preference: default');
                 this._syncSelectorUI('default');
                 return;
             }
@@ -160,7 +169,7 @@
                     console.warn('[SimplePlayer] switchAudioTrack unavailable; cannot apply audio track', trackToApply);
                 }
                 p.currentAudioTrackIndex = trackToApply;
-                console.log('[SimplePlayer] Applied audio preference:', trackToApply);
+                dbg('[SimplePlayer] Applied audio preference:', trackToApply);
                 this._syncSelectorUI(trackId);
             } else {
                 console.warn('[SimplePlayer] Could not resolve audio track to ffprobe index:', trackId);
@@ -252,7 +261,7 @@
             // Pin the video: the fetch can outlive a switch, and applying episode A's
             // markers to episode B produced wrong intro/outro skips.
             const markerVideoId = p.videoId;
-            console.log('[SimplePlayer] Refreshing markers for episode...');
+            dbg('[SimplePlayer] Refreshing markers for episode...');
             try {
                 const res = await fetch(`/api/video/${markerVideoId}`);
                 if (p._destroyed || p.videoId !== markerVideoId) return;
@@ -278,13 +287,13 @@
                             recapStart: data.recapStart || 0,
                             recapEnd: data.recapEnd || 0
                         };
-                        console.log('[SimplePlayer] Markers refreshed:', p.markers);
+                        dbg('[SimplePlayer] Markers refreshed:', p.markers);
                         p.updateMarkers();
                         p.checkMarkers();
 
                         const allZeroNow = Object.values(p.markers).every(v => v === 0);
                         if (allZeroNow && retries > 0) {
-                            console.log(`[SimplePlayer] Markers still zero, retrying in 2s... (${retries} left)`);
+                            dbg(`[SimplePlayer] Markers still zero, retrying in 2s... (${retries} left)`);
                             setTimeout(() => this.refreshMarkers(retries - 1), 2000);
                         }
                     }
@@ -318,7 +327,7 @@
 
         _triggerDebugRefresh(type, apiCall) {
             const p = this.player;
-            console.log(`[SimplePlayer] Manual ${type} refresh:`,
+            dbg(`[SimplePlayer] Manual ${type} refresh:`,
                 p.container.dataset.title,
                 `S${p.debugInfo.seasonNumber}E${p.debugInfo.episodeNumber}`,
                 `IMDb ID: ${p.debugInfo.seriesImdbId}`
@@ -333,7 +342,7 @@
             apiCall()
                 .then(res => {
                     if (res.ok) {
-                        console.log(`[SimplePlayer] ${type} refresh initiated`);
+                        dbg(`[SimplePlayer] ${type} refresh initiated`);
                         p.refreshStatus = `${type.charAt(0).toUpperCase() + type.slice(1)} refresh started`;
                         p.refreshError = null;
                         if (window.Toast) window.Toast.success(`${type.charAt(0).toUpperCase() + type.slice(1)} metadata refresh started`);
@@ -358,7 +367,14 @@
 
         _postAutoSkipSetting(section, enabled) {
             const p = this.player;
-            const profileId = localStorage.getItem('activeProfileId');
+            // Use the profile this player resolved (dataset -> global -> storage)
+            // instead of re-reading one source: a stale localStorage value wrote the
+            // setting to a different profile than the one playing.
+            const profileId = p.profileId || window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (!profileId) {
+                console.warn('[SimplePlayer] Cannot save auto-skip setting: no active profile');
+                return;
+            }
             const key = 'autoSkip' + section.charAt(0).toUpperCase() + section.slice(1);
             const body = {};
             body[key] = enabled;

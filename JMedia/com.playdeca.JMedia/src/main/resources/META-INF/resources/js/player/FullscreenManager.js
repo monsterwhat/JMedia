@@ -1,5 +1,11 @@
 (function(window) {
     'use strict';
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     window.PlayerFullscreenManager = class {
         constructor(player) {
@@ -16,10 +22,14 @@
                 p.isCssFullscreen = false;
 
                 if (screen.orientation && screen.orientation.unlock) {
-                    screen.orientation.unlock().catch((e) => { console.warn('[FullscreenManager] orientation unlock failed:', e); });
+                    // unlock() returns void (only lock() returns a Promise), so
+                    // chaining .catch() threw TypeError right here on every exit.
+                    try { screen.orientation.unlock(); } catch (e) {
+                        console.warn('[FullscreenManager] orientation unlock failed:', e);
+                    }
                 }
 
-                console.log('[SimplePlayer] CSS fullscreen exited');
+                dbg('[SimplePlayer] CSS fullscreen exited');
             } else {
                 p.container.classList.add('is-css-fullscreen');
                 document.body.style.overflow = 'hidden';
@@ -31,14 +41,34 @@
                     screen.orientation.lock('landscape').catch((e) => { console.warn('[FullscreenManager] orientation lock failed:', e); });
                 }
 
-                console.log('[SimplePlayer] CSS fullscreen entered');
+                dbg('[SimplePlayer] CSS fullscreen entered');
             }
 
             this.updateFullscreenButtonState(p.isCssFullscreen);
         }
 
-        updateFullscreenButtonState(isFullscreen) {
+        /**
+         * Idempotent teardown of the player's fullscreen state. Called from
+         * destroy(): closing the player while it was in CSS fullscreen left
+         * body.overflow='hidden', so the library behind it could not scroll.
+         */
+        teardown() {
             const p = this.player;
+            if (p.container) {
+                p.container.classList.remove('is-css-fullscreen');
+                p.container.classList.remove('is-fullscreen');
+            }
+            p.isCssFullscreen = false;
+            p.isIOSNativeFullscreen = false;
+            document.body.style.overflow = '';
+            if (screen.orientation && screen.orientation.unlock) {
+                try { screen.orientation.unlock(); } catch (e) {
+                    console.warn('[FullscreenManager] orientation unlock during teardown failed:', e);
+                }
+            }
+        }
+
+        updateFullscreenButtonState(isFullscreen) {            const p = this.player;
             const fsIcon = p.fullscreenBtn.querySelector('i');
             if (fsIcon) {
                 fsIcon.className = isFullscreen ? 'pi pi-compress' : 'pi pi-expand';
@@ -98,7 +128,7 @@
                             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] requestFullscreen succeeded');
                         } catch (err) {
                             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] requestFullscreen failed:', err.message);
-                            console.log('[SimplePlayer] requestFullscreen failed:', err);
+                            dbg('[SimplePlayer] requestFullscreen failed:', err);
                         }
                     }
 
@@ -110,13 +140,13 @@
                             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] webkitEnterFullscreen succeeded');
                         } catch (err) {
                             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] webkitEnterFullscreen failed:', err.message);
-                            console.log('[SimplePlayer] webkitEnterFullscreen failed:', err);
+                            dbg('[SimplePlayer] webkitEnterFullscreen failed:', err);
                         }
                     }
 
                     if (!nativeFullscreenAttempted) {
                         if (p.utils.isIOS()) console.debug('[iOS-DEBUG] Using CSS fullscreen fallback for iOS');
-                        console.log('[SimplePlayer] Using CSS fullscreen fallback for iOS');
+                        dbg('[SimplePlayer] Using CSS fullscreen fallback for iOS');
                         this.toggleCssFullscreen();
                     }
                 };
@@ -148,7 +178,7 @@
             } else {
                 if (p.container.requestFullscreen) {
                     p.container.requestFullscreen().catch(err => {
-                        console.log('[SimplePlayer] Fullscreen error, using CSS fallback:', err);
+                        dbg('[SimplePlayer] Fullscreen error, using CSS fallback:', err);
                         this.toggleCssFullscreen();
                     });
                 } else if (p.container.webkitRequestFullscreen) {
@@ -166,9 +196,9 @@
             if (!p.container.classList.contains('is-css-fullscreen')) {
                 p.container.classList.toggle('is-fullscreen', isNativeFullscreen);
                 this.updateFullscreenButtonState(isNativeFullscreen);
-                console.log('[SimplePlayer] Native fullscreen changed:', isNativeFullscreen);
+                dbg('[SimplePlayer] Native fullscreen changed:', isNativeFullscreen);
             } else {
-                console.log('[SimplePlayer] Native fullscreen changed, but CSS fullscreen is active');
+                dbg('[SimplePlayer] Native fullscreen changed, but CSS fullscreen is active');
             }
 
             if (isNativeFullscreen && p._preFullscreenTime != null && p._preFullscreenTime > 0) {
@@ -206,7 +236,7 @@
         onIOSVideoFullscreenStart() {
             const p = this.player;
             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] onIOSVideoFullscreenStart fired');
-            console.log('[SimplePlayer] iOS video fullscreen started (legacy event)');
+            dbg('[SimplePlayer] iOS video fullscreen started (legacy event)');
             p.isIOSNativeFullscreen = true;
             p._wasPlayingBeforeFullscreen = !p.video.paused;
             p.container.classList.add('is-fullscreen');
@@ -217,7 +247,7 @@
         onIOSVideoFullscreenEnd() {
             const p = this.player;
             if (p.utils.isIOS()) console.debug('[iOS-DEBUG] onIOSVideoFullscreenEnd fired, _wasPlayingBeforeFullscreen=' + p._wasPlayingBeforeFullscreen);
-            console.log('[SimplePlayer] iOS video fullscreen ended');
+            dbg('[SimplePlayer] iOS video fullscreen ended');
             p.isIOSNativeFullscreen = false;
             p.container.classList.remove('is-fullscreen');
             this.updateFullscreenButtonState(false);
@@ -226,13 +256,13 @@
             // iOS natively pauses on fullscreen exit; resume if it was playing
             if (p._wasPlayingBeforeFullscreen) {
                 if (p._userPaused) {
-                    console.log('[SimplePlayer] Blocked fullscreen-exit auto-play — user pause active');
+                    dbg('[SimplePlayer] Blocked fullscreen-exit auto-play — user pause active');
                 } else {
                     if (p.utils.isIOS()) console.debug('[iOS-DEBUG] Resuming playback after fullscreen exit');
-                    console.log('[SimplePlayer] Resuming playback after fullscreen exit');
+                    dbg('[SimplePlayer] Resuming playback after fullscreen exit');
                     setTimeout(function() {
                         if (p._userPaused) {
-                            console.log('[SimplePlayer] Blocked deferred fullscreen-exit play — user pause active');
+                            dbg('[SimplePlayer] Blocked deferred fullscreen-exit play — user pause active');
                             return;
                         }
                         p.video.play().catch(function(e) { console.error('[SimplePlayer] Fullscreen-exit play failed', e); });

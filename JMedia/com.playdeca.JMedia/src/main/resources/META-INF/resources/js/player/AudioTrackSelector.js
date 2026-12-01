@@ -1,6 +1,13 @@
 (function(window) {
     'use strict';
 
+    // Logging gate: verbose player tracing is off unless localStorage.jmedia_debug
+    // is "1". warn/error stay unconditional so real failures are never hidden.
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
+
     window.PlayerAudioTrackSelector = class {
         constructor(player) {
             this.player = player;
@@ -327,7 +334,7 @@
 
         selectTrack(trackId) {
             const p = this.player;
-            console.log('[AudioSelector] Selecting track:', trackId);
+            dbg('[AudioSelector] Selecting track:', trackId);
 
             if (trackId === 'default') {
                 if (p && p.setAudioTrack) {

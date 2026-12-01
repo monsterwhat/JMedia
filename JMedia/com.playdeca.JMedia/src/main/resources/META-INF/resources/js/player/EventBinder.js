@@ -33,6 +33,12 @@
             }
 
             p.video.addEventListener('error', function() {
+                // The report is one-shot and permanent server-side, so it must only
+                // fire for a live failure: not for teardown, and not for a torn-down
+                // player (a transient error that recovery repairs would otherwise
+                // mark the channel dead for good).
+                if (!p._isAlive()) return;
+                if (!p.video.getAttribute('src')) return;
                 var err = p.video.error;
                 if (err && err.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return;
                 _reportStreamStatus('dead');
@@ -85,6 +91,7 @@
 
             p.video.addEventListener('play', () => {
                 p.playIcon.className = 'pi pi-pause';
+                if (p.playBtn) p.playBtn.setAttribute('aria-label', 'Pause');
                 p.bigPlay.style.display = 'none';
                 if (p.tapToPlayOverlay) p.tapToPlayOverlay.classList.remove('visible');
                 p.container.classList.remove('paused');
@@ -96,6 +103,7 @@
             p.video.addEventListener('pause', () => {
                 if (!p._isAlive()) return;
                 p.playIcon.className = 'pi pi-play';
+                if (p.playBtn) p.playBtn.setAttribute('aria-label', 'Play');
                 p.bigPlay.style.display = 'flex';
                 if (p.tapToPlayOverlay) p.tapToPlayOverlay.classList.add('visible');
                 p.container.classList.add('paused');
@@ -122,6 +130,12 @@
                 const pct = (displayTime / dur) * 100;
                 p.progressBar.style.width = Math.min(100, pct) + '%';
                 p.timeCurrent.innerText = p.utils.formatTime(displayTime);
+                // Keep the slider semantics in sync for screen readers.
+                if (p.progressContainer) {
+                    p.progressContainer.setAttribute('aria-valuemax', String(Math.round(dur)));
+                    p.progressContainer.setAttribute('aria-valuenow', String(Math.round(displayTime)));
+                    p.progressContainer.setAttribute('aria-valuetext', p.utils.formatTime(displayTime));
+                }
 
                 p.skipController.checkAutoSkip(displayTime);
 
@@ -139,12 +153,25 @@
                 p._broadcastTimer = setTimeout(() => { p._broadcastTimer = null; p._broadcastState(); }, 150);
             });
 
+            // A local HLS session has a growing playlist: the element duration is
+            // "encoded so far", not the episode length, so it must never be judged
+            // by the truncated-stream rule below. This covers BOTH hls.js and the
+            // iOS native-HLS branch (which sets _hlsNative and has no _hlsInstance).
+            const isGrowingPlaylist = () => !!(p._hlsInstance || p._hlsNative || p._hlsSessionId || p._hlsSessionPending);
+
             p.video.addEventListener('loadedmetadata', () => {
                 if (!p._isAlive()) return;
                 const dur = p.video.duration;
                 dbg(`[SimplePlayer] Metadata loaded. Stream duration: ${dur}s, DB duration: ${p.totalDuration}s`);
 
-                if (dur && dur !== Infinity && dur > p.totalDuration && !p.streamStartOffset) {
+                // The element knows the real media length. When element time 0 is
+                // content time 0 (no ?start= offset) and the source is not a growing
+                // playlist, trust it in both directions: data-duration is
+                // milliseconds and a missing/stale value must not decide the
+                // truncation check below or the progress-bar scale.
+                if (!p.streamStartOffset && !isGrowingPlaylist() && isFinite(dur) && dur > 0
+                        && Math.abs(dur - (p.totalDuration || 0)) > 1) {
+                    dbg(`[SimplePlayer] Adopting element duration ${dur}s over data-duration ${p.totalDuration}s`);
                     p.totalDuration = dur;
                 }
 
@@ -159,7 +186,7 @@
                 // that then stalled (ERR_CONTENT_LENGTH_MISMATCH).
                 const dbDuration = p.totalDuration || 0;
                 const absoluteEnd = (p.streamStartOffset || 0) + (isFinite(dur) && dur > 0 ? dur : 0);
-                if (!p._hlsInstance && !p._truncatedStream && isFinite(dur) && dur > 0 && dbDuration > 0 && absoluteEnd < dbDuration * 0.9) {
+                if (!isGrowingPlaylist() && !p._truncatedStream && isFinite(dur) && dur > 0 && dbDuration > 0 && absoluteEnd < dbDuration * 0.9) {
                     console.warn('[SimplePlayer] Stream duration ' + Math.round(dur)
                         + 's is far shorter than the episode (' + Math.round(dbDuration)
                         + 's) — reloading as a direct stream');
@@ -216,6 +243,15 @@
                 const dbDuration = p.totalDuration || 0;
                 const absoluteEnd = (p.streamStartOffset || 0) + d;
                 if (dbDuration > 0 && absoluteEnd < dbDuration * 0.9) {
+                    if (isGrowingPlaylist()) {
+                        // A local HLS session that ends early is a dead encoder, not an
+                        // episode end. Advancing here jumped episodes and threw away the
+                        // stream the viewer asked for; let recovery reconnect/escalate.
+                        console.warn('[SimplePlayer] HLS session ended at ' + Math.round(absoluteEnd)
+                            + 's of a ' + Math.round(dbDuration) + 's episode — not advancing');
+                        if (p.recovery) p.recovery.fail('hls');
+                        return;
+                    }
                     console.warn('[SimplePlayer] Stream ended at ' + Math.round(absoluteEnd)
                         + 's of a ' + Math.round(dbDuration) + 's episode — truncated stream, not an episode end');
                     p._truncatedStream = true;
@@ -253,9 +289,18 @@
 
             p.volSlider.oninput = (e) => {
                 const val = parseFloat(e.target.value);
+                if (!Number.isFinite(val)) return;
                 p.state.volume = val;
                 p.video.volume = Math.pow(val, 2);
-                localStorage.setItem(p.volumeKey, val);
+                // localStorage.setItem is synchronous disk I/O; dragging fires
+                // ~60 input events per second. Persist once the drag settles.
+                if (p._volumeSaveTimer) clearTimeout(p._volumeSaveTimer);
+                p._volumeSaveTimer = setTimeout(() => {
+                    p._volumeSaveTimer = null;
+                    try { localStorage.setItem(p.volumeKey, p.state.volume); } catch (e2) {
+                        console.warn('[SimplePlayer] Could not persist volume:', e2);
+                    }
+                }, 300);
                 p.controlsManager.updateVolumeUI();
             };
 
@@ -272,19 +317,52 @@
             p.progressContainer.onclick = (e) => {
                 e.stopPropagation();
                 const rect = p.progressContainer.getBoundingClientRect();
+                if (!(rect.width > 0)) return;
 
                 let dur = p.totalDuration;
                 if (!dur || dur === Infinity) {
                     dur = p.video.duration;
                 }
+                // Before metadata (and on live/external where duration is unknown)
+                // this is NaN: a seek into an unknown timeline must be ignored, not
+                // converted into streamStartOffset = NaN (see performServerSeek).
+                if (!Number.isFinite(dur) || dur <= 0) {
+                    dbg('[SimplePlayer] Progress click ignored: duration unknown');
+                    return;
+                }
 
                 const seekTo = ((e.clientX - rect.left) / rect.width) * dur;
+                if (!Number.isFinite(seekTo)) return;
 
                 p.streamMgr.performServerSeek(seekTo);
                 p.controlsManager.showControls();
             };
 
             p.progressContainer.onmousemove = (e) => p.storyboardMgr.handleMouseMove(e);
+            // Keyboard support for the seek bar (it is a div-based slider).
+            // stopPropagation keeps the window-level shortcut handler from also
+            // seeking on the same key press.
+            p.progressContainer.addEventListener('keydown', (e) => {
+                let dur = p.totalDuration;
+                if (!dur || dur === Infinity) dur = p.video.duration;
+                if (!Number.isFinite(dur) || dur <= 0) return;
+                const current = (p.video.currentTime || 0) + (p.streamStartOffset || 0);
+                if (!Number.isFinite(current)) return;
+                let target = null;
+                switch (e.key) {
+                    case 'ArrowLeft': case 'ArrowDown': target = current - 5; break;
+                    case 'ArrowRight': case 'ArrowUp': target = current + 5; break;
+                    case 'PageDown': target = current - 30; break;
+                    case 'PageUp': target = current + 30; break;
+                    case 'Home': target = 0; break;
+                    case 'End': target = dur; break;
+                    default: return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                p.streamMgr.performServerSeek(Math.max(0, Math.min(dur, target)));
+                p.controlsManager.showControls();
+            });
             p.progressContainer.onmouseleave = () => p.preview.classList.remove('active');
 
             p.speedBtn.onclick = (e) => {
@@ -524,10 +602,11 @@
                 };
             });
 
-            p.autoSkipUndoBtn = document.getElementById('autoSkipUndoBtn');
-            p.autoSkipToggleBtn = document.getElementById('autoSkipToggleBtn');
-            p.autoSkipNotice = document.getElementById('autoSkipNotice');
-            p.autoSkipNoticeText = document.getElementById('autoSkipNoticeText');
+            const autoSkipRoot = p.container || document;
+            p.autoSkipUndoBtn = autoSkipRoot.querySelector('#autoSkipUndoBtn');
+            p.autoSkipToggleBtn = autoSkipRoot.querySelector('#autoSkipToggleBtn');
+            p.autoSkipNotice = autoSkipRoot.querySelector('#autoSkipNotice');
+            p.autoSkipNoticeText = autoSkipRoot.querySelector('#autoSkipNoticeText');
 
             if (p.autoSkipUndoBtn) {
                 p.autoSkipUndoBtn.onclick = () => p.skipController._undoAutoSkip();
@@ -542,6 +621,22 @@
 
             p.container.onmousemove = () => p.controlsManager.showControls();
             p.container.ontouchstart = () => p.controlsManager.showControls();
+
+            // The menus use div-based "buttons" (speed options, subtitle rows,
+            // settings rows). One delegated handler makes every role="button"
+            // element activatable from the keyboard, including the rows that are
+            // created later by the subtitle list.
+            p.container.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                const el = e.target;
+                if (!el || !el.tagName) return;
+                if (el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
+                if (el.getAttribute && el.getAttribute('role') === 'button') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    el.click();
+                }
+            });
 
             p.debugInfo = {
                 seriesTitle: p.container.dataset.seriesTitle || '',

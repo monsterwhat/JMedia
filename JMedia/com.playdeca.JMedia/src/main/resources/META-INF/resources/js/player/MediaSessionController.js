@@ -1,5 +1,9 @@
 (function (window) {
     'use strict';
+    const JMEDIA_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
 
     /**
      * Media Session for the video player: the browser's media hub, the
@@ -34,6 +38,7 @@
                 navigator.mediaSession.setActionHandler(action, handler);
             } catch (e) {
                 // Older browsers reject actions they do not know (e.g. seekto).
+                dbg('[PlayerMediaSession] setActionHandler rejected "' + action + '":', e);
             }
         }
 
@@ -99,7 +104,7 @@
             const p = this.player;
             try {
                 navigator.mediaSession.playbackState = p.video.paused ? 'paused' : 'playing';
-            } catch (e) { /* not supported */ }
+            } catch (e) { dbg('[PlayerMediaSession] playbackState is not supported:', e); }
             const now = Date.now();
             if (!force && now - this._lastPositionAt < 1000) return;
             this._lastPositionAt = now;
@@ -113,7 +118,7 @@
                     playbackRate: p.video.playbackRate || 1,
                     position: position
                 });
-            } catch (e) { /* invalid state while a source is being swapped */ }
+            } catch (e) { dbg('[PlayerMediaSession] setPositionState rejected (source swap?):', e); }
         }
 
         /** Gives the session back to the music player. Called from the player's destroy(). */
@@ -134,7 +139,7 @@
             try {
                 navigator.mediaSession.metadata = null;
                 navigator.mediaSession.playbackState = 'none';
-            } catch (e) { /* not supported */ }
+            } catch (e) { dbg('[PlayerMediaSession] Could not reset mediaSession on release:', e); }
             // Re-register the music player's handlers (they stay inert until music plays).
             if (typeof window.setupMediaSessionHandlers === 'function') {
                 try {

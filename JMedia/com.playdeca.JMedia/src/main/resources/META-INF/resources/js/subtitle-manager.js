@@ -80,14 +80,24 @@ class SubtitleManager {
             this.setupFirefoxSubtitlePositioning();
         } else if (document.body.classList.contains('firefox-subtitle-mode')) {
             document.body.classList.remove('firefox-subtitle-mode');
-            const stale = document.getElementById('firefox-subtitle-overlay');
+            const stale = (container || document).querySelector('#firefox-subtitle-overlay');
             if (stale) stale.remove();
             this.overlayElement = null;
         }
     }
 
     getStyle() {
-        const saved = JSON.parse(localStorage.getItem('jmedia_subtitle_style') || '{}');
+        let saved = {};
+        try {
+            const raw = localStorage.getItem('jmedia_subtitle_style');
+            if (raw) saved = JSON.parse(raw) || {};
+        } catch (e) {
+            // A single corrupt value used to throw out of the constructor
+            // (applySavedStyle -> getStyle), so window.subtitleManager was never
+            // assigned and every subtitle feature was dead until storage cleared.
+            console.warn('[SubtitleManager] Ignoring unreadable saved subtitle style:', e);
+            saved = {};
+        }
         const defaults = {
             font: "'Segoe UI', sans-serif",
             size: 20,
@@ -97,7 +107,7 @@ class SubtitleManager {
             bottom: 60,
             correction: 0
         };
-        return { ...defaults, ...saved };
+        return { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
     }
 
     applySavedStyle() {
@@ -525,7 +535,11 @@ class SubtitleManager {
 
     setupFirefoxSubtitlePositioning() {
         document.body.classList.add('firefox-subtitle-mode');
-        let overlay = document.getElementById('firefox-subtitle-overlay');
+        // Scope the lookup to this player's container: the overlay is appended
+        // there, and a second mounted fragment used to steal the first one's
+        // overlay (both carried the same id).
+        const scope = this.boundContainer || document;
+        let overlay = scope.querySelector('#firefox-subtitle-overlay');
         if (!overlay) {
             overlay = document.createElement('div');
             overlay.id = 'firefox-subtitle-overlay';
@@ -623,7 +637,10 @@ class SubtitleManager {
                 }
             }
             if (texts.length > 0) {
-                this.overlayElement.innerHTML = texts.join('\n');
+                // Cue payload is untrusted; textContent + tag stripping, never innerHTML.
+                this.overlayElement.textContent = texts
+                    .map(t => String(t).replace(/<[^>]*>/g, ''))
+                    .join('\n');
                 this.overlayElement.classList.add('active');
             } else {
                 this.overlayElement.classList.remove('active');

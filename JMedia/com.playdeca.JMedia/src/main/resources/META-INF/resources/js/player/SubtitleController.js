@@ -159,7 +159,7 @@
             const p = this.player;
             dbg('[SimplePlayer] Initializing ASS subtitle for track:', trackId);
             // Clear any stale Firefox overlay so a previous native-track cue can't linger.
-            try { const ov = document.getElementById('firefox-subtitle-overlay'); if (ov) { ov.innerHTML = ''; ov.classList.remove('active'); } } catch (e) { console.warn('[SimplePlayer] Firefox overlay clear failed:', e); }
+            try { const ov = (p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null); if (ov) { ov.innerHTML = ''; ov.classList.remove('active'); } } catch (e) { console.warn('[SimplePlayer] Firefox overlay clear failed:', e); }
             // Inline teardown: this already runs inside the serialized chain, so
             // awaiting the previous renderer here guarantees it is fully gone
             // (worker terminated, canvas released) before the new one starts.
@@ -193,7 +193,7 @@
 
                 // Drop any stale canvas so a previously rendered language can never linger
                 // under the new renderer (Firefox in particular kept the old frame).
-                const staleCanvas = document.getElementById('assCanvas');
+                const staleCanvas = (p.container ? p.container.querySelector('#assCanvas') : null);
                 if (staleCanvas) {
                     try { const ctx = staleCanvas.getContext('2d'); if (ctx) ctx.clearRect(0, 0, staleCanvas.width, staleCanvas.height); } catch (e) { console.warn('[SimplePlayer] Canvas clear failed:', e); }
                     staleCanvas.remove();
@@ -267,9 +267,21 @@
         }
 
         hexToAssColor(hex) {
-            const r = parseInt(hex.slice(1, 3), 16);
-            const g = parseInt(hex.slice(3, 5), 16);
-            const b = parseInt(hex.slice(5, 7), 16);
+            // Accept only #rgb/#rrggbb; anything else falls back to white instead of
+            // writing "&H00NANNANNAN" into every Style line (which libass then
+            // rejects, silently losing the whole style block).
+            const value = typeof hex === 'string' ? hex.trim() : '';
+            const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
+            if (!match) {
+                console.warn('[Subtitles] Ignoring invalid subtitle colour, using white:', hex);
+                return '&H00FFFFFF';
+            }
+            const digits = match[1].length === 3
+                ? match[1].split('').map(c => c + c).join('')
+                : match[1];
+            const r = parseInt(digits.slice(0, 2), 16);
+            const g = parseInt(digits.slice(2, 4), 16);
+            const b = parseInt(digits.slice(4, 6), 16);
             return '&H00' +
                 b.toString(16).padStart(2, '0').toUpperCase() +
                 g.toString(16).padStart(2, '0').toUpperCase() +
@@ -289,13 +301,16 @@
         }
 
         applyStyleToAssContent(content, style) {
-            const fontSize = style.size || 20;
-            const colorHex = style.color || '#ffffff';
+            // ASS style lines are comma-separated: a stray comma in size/font would
+            // shift every following field. Clamp and sanitise both before writing.
+            const rawSize = Number(style && style.size);
+            const fontSize = Number.isFinite(rawSize) ? Math.max(8, Math.min(200, Math.round(rawSize))) : 20;
+            const colorHex = style && style.color ? style.color : '#ffffff';
             const assColor = this.hexToAssColor(colorHex);
-            const fontName = this.assFontName(style);
+            const fontName = this.assFontName(style).replace(/[,\r\n]/g, '').trim() || 'arial';
 
             return content.replace(/^(Style:\s*[^,]*),([^,]*),([^,]*),([^,]*),/gm,
-                (match, prefix, oldFont, oldSize, oldColor) => {
+                (match, prefix) => {
                     return `${prefix},${fontName},${fontSize},${assColor},`;
                 }
             );
@@ -373,6 +388,10 @@
                 tracks.forEach(t => {
                     const opt = document.createElement('div');
                     opt.className = 'subtitle-option';
+                    // Focusable "button" for keyboard/screen-reader users; the
+                    // delegated handler in EventBinder turns Enter/Space into click().
+                    opt.setAttribute('role', 'button');
+                    opt.setAttribute('tabindex', '0');
                     opt.setAttribute('data-id', t.id);
                     opt.innerText = `${t.displayName || t.filename} (${t.isEmbedded ? 'Embedded' : 'External'})`;
                     opt.onclick = (e) => {
@@ -505,10 +524,14 @@
                                                 const updateFF = () => {
                                                     if (window.subtitleManager && /Firefox/i.test(navigator.userAgent)) {
                                                         const activeCues = textTrack.activeCues;
-                                                        const overlay = document.getElementById('firefox-subtitle-overlay');
+                                                        const overlay = (p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null);
                                                         if (overlay) {
                                                             if (activeCues && activeCues.length > 0) {
-                                                                overlay.innerHTML = Array.from(activeCues).map(c => c.text).join('\n');
+                                                                // Cue payload is untrusted (downloaded/AI subtitles).
+                                                                // textContent + tag stripping: never parse it as HTML.
+                                                                overlay.textContent = Array.from(activeCues)
+                                                                    .map(c => String(c.text || '').replace(/<[^>]*>/g, ''))
+                                                                    .join('\n');
                                                                 overlay.classList.add('active');
                                                             } else {
                                                                 overlay.classList.remove('active');
@@ -580,7 +603,7 @@
             const p = this.player;
             if (p.jassubRenderer) {
                 dbg('[SimplePlayer] Hiding ASS overlay for native fullscreen');
-                const canvas = document.getElementById('assCanvas');
+                const canvas = (p.container ? p.container.querySelector('#assCanvas') : null);
                 if (canvas) canvas.style.display = 'none';
             }
 
@@ -600,7 +623,7 @@
             const p = this.player;
             if (p.jassubRenderer) {
                 dbg('[SimplePlayer] Restoring ASS overlay after fullscreen');
-                const canvas = document.getElementById('assCanvas');
+                const canvas = (p.container ? p.container.querySelector('#assCanvas') : null);
                 if (canvas) {
                     canvas.style.display = '';
                     const parent = canvas.parentNode;

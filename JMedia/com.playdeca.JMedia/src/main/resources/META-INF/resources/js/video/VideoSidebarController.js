@@ -1,6 +1,9 @@
 (function() {
     'use strict';
-    const LOG = (...a) => console.log('[VSC]', ...a);
+    const VSC_DEBUG = (function () {
+        try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
+    })();
+    const LOG = VSC_DEBUG ? (...a) => console.log('[VSC]', ...a) : function () {};
     let _fetchFragmentFallbackWarned = false;
 
     const VideoSidebarController = class {

@@ -12,6 +12,8 @@
     const HEVC_FAILED_KEY = 'jmedia_hevc_direct_failed_at';
     const AV1_FAILED_KEY = 'jmedia_av1_direct_failed_at';
     const CODEC_FAILED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+    /** Repeated seek requests inside this window collapse into one (key auto-repeat). */
+    const SEEK_COALESCE_MS = 250;
 
     window.PlayerStreamManager = class {
         constructor(player) {
@@ -82,12 +84,12 @@
             const Cls = window.PlayerStreamManager;
             const advertised = this._clientCodecs || [];
             if (advertised.indexOf('hevc') !== -1) {
-                try { localStorage.setItem(HEVC_FAILED_KEY, String(Date.now())); } catch (e) { /* private mode */ }
+                try { localStorage.setItem(HEVC_FAILED_KEY, String(Date.now())); } catch (e) { dbg('[SimplePlayer] Could not persist the HEVC failure marker (private mode?):', e); }
                 if (Cls && Cls._decodeCaps) Cls._decodeCaps.hevcMain10Hw = false;
                 console.warn('[SimplePlayer] HEVC direct play failed here; transcoding HEVC in this browser from now on');
             }
             if (advertised.indexOf('av1') !== -1) {
-                try { localStorage.setItem(AV1_FAILED_KEY, String(Date.now())); } catch (e) { /* private mode */ }
+                try { localStorage.setItem(AV1_FAILED_KEY, String(Date.now())); } catch (e) { dbg('[SimplePlayer] Could not persist the AV1 failure marker (private mode?):', e); }
                 if (Cls && Cls._decodeCaps) Cls._decodeCaps.av1 = false;
                 console.warn('[SimplePlayer] AV1 direct play failed here; transcoding AV1 in this browser from now on');
             }
@@ -114,7 +116,7 @@
             const caps = { hevcMain10Hw: false, av1: null };
             const recentlyFailed = (key) => {
                 let at = 0;
-                try { at = parseInt(localStorage.getItem(key) || '0', 10) || 0; } catch (e) { /* private mode */ }
+                try { at = parseInt(localStorage.getItem(key) || '0', 10) || 0; } catch (e) { dbg('[SimplePlayer] Could not read the codec failure marker (private mode?):', e); }
                 return at > 0 && Date.now() - at < CODEC_FAILED_TTL_MS;
             };
             const probe = (contentType) => navigator.mediaCapabilities.decodingInfo({
@@ -243,16 +245,6 @@
             return codecs;
         }
 
-        /**
-         * Check if browser supports WebCodecs API (VideoDecoder + VideoEncoder)
-         * Required for hevc.js HEVC to H.264 transcoding
-         */
-        static hasWebCodecsSupport() {
-            return typeof VideoDecoder !== 'undefined' && 
-                   typeof VideoEncoder !== 'undefined' &&
-                   typeof VideoDecoder.isConfigSupported === 'function' &&
-                   typeof VideoEncoder.isConfigSupported === 'function';
-        }
 
         /**
          * Check if the browser has native HEVC Main 10 (10-bit) MSE playback.
@@ -332,61 +324,7 @@
                    video.canPlayType('video/mp4; codecs="av01.0.04M.08"') !== '';
         }
 
-        /**
-         * Check if browser has native Opus audio support.
-         *
-         * Opus is supported in all modern browsers for both WebM and MP4 containers.
-         * Chrome 33+, Firefox 22+, Edge 17+, Safari 17.1+.
-         * This is used by COPYABLE_AUDIO_CODECS on the backend to decide whether
-         * to copy the Opus stream or transcode to AAC.
-         */
-        static hasNativeOpusSupport() {
-            var ua = (navigator.userAgent || '').toLowerCase();
-            if (ua.indexOf('iphone') !== -1 || ua.indexOf('ipad') !== -1 || ua.indexOf('ipod') !== -1) {
-                return false;
-            }
-            return MediaSource.isTypeSupported('audio/webm; codecs="opus"') ||
-                   MediaSource.isTypeSupported('audio/mp4; codecs="opus"');
-        }
 
-
-        initDirectStream(savedTime) {
-            const p = this.player;
-            // A watchdog or retry that fires after the player was torn down must never
-            // start a stream: it would play audio on a detached element.
-            if (p._destroyed || !document.body.contains(p.container)) return;
-            // Defensive: a WS source-reload or fallback into the direct path must
-            // never leave a server-side HLS session running (encoder leak).
-            /* Clear any previously painted frame (e.g. the previous video's last
-             * frame) so a frozen frame from an old movie cannot linger while the
-             * new source loads. No-op on initial load (fresh element, no src). */
-            this._teardownSource({ keepHlsSession: false });
-            if (p.needsTranscode && savedTime > 0) {
-                dbg('[SimplePlayer] Resuming from ' + savedTime + 's via server-side seek');
-                p.video.src = this.buildStreamUrl(savedTime);
-            } else {
-                p.video.src = this.buildStreamUrl(null);
-            }
-
-            p._showLoading('Loading video...');
-
-            // Start check, stalls and errors: PlayerRecovery (a copy this browser
-            // cannot decode, which may never raise an error, is escalated).
-            if (p.recovery) p.recovery.begin('direct');
-
-            p.video.addEventListener('loadedmetadata', () => {
-                dbg('[SimplePlayer] Direct stream metadata loaded, duration:', p.video.duration);
-                p.applyInitialState();
-                p.loadSubtitles();
-            }, { once: true });
-
-            if (p._userPaused) {
-                dbg('[SimplePlayer] Initial auto-play suppressed — user pause active');
-            } else {
-                dbg('[SimplePlayer] Initial auto-play()');
-                p.video.play().catch(function(e) { dbg('[SimplePlayer] Play requires user gesture:', e); });
-            }
-        }
 
         async initExternalStream() {
             const p = this.player;
@@ -555,7 +493,7 @@
                         console.warn('[SimplePlayer] iOS native HLS produced no decodable video after 15s (rs=' +
                             (v && v.readyState) + ', vw=' + (v && v.videoWidth) + '); falling back to direct');
                         p._hlsNative = false;
-                        try { v.pause(); } catch (e) { /* element already torn down */ }
+                        try { v.pause(); } catch (e) { dbg('[SimplePlayer] pause() on the torn-down element failed:', e); }
                         if (p.recovery) p.recovery.fail('hls');
                         else this.fallbackToDirectStream(savedTime);
                     }, 15000);
@@ -574,7 +512,10 @@
                         markNativeHlsOk();
                     }, { once: true });
                     p.video.addEventListener('loadeddata', markNativeHlsOk, { once: true });
-                    p.video.addEventListener('playing', markNativeHlsOk);
+                    // Once: the <video> element outlives every HLS session (seek,
+                    // audio/quality switch), so a permanent listener accumulated one
+                    // closure per rebuild for the life of the player.
+                    p.video.addEventListener('playing', markNativeHlsOk, { once: true });
                     p.video.addEventListener('error', () => {
                         // PlayerRecovery handles the error itself (reconnect, then escalate).
                         console.error('[SimplePlayer] Native HLS error:', p.video.error);
@@ -664,8 +605,8 @@
         // dead-end. opts.loadingMessage overrides the toast text.
         _initHlsExternalStream(url, savedTime, opts) {
             const p = this.player;
-            // Same contract as initDirectStream: never start a session for a player that
-            // is gone or whose container has been detached.
+            // Never start a session for a player that is gone or whose container
+            // has been detached (a watchdog or retry can fire after teardown).
             if (p._destroyed || !document.body.contains(p.container)) return;
             const fallbackToDirect = !!(opts && opts.fallbackToDirect);
             const loadingMessage = (opts && opts.loadingMessage) || 'Loading live stream...';
@@ -772,7 +713,7 @@
                 // hls.js could not recover in place: PlayerRecovery escalates local
                 // sessions to a forced transcode; external/live streams show an error.
                 const giveUp = () => {
-                    try { hls.destroy(); } catch (e) { /* already gone */ }
+                    try { hls.destroy(); } catch (e) { dbg('[SimplePlayer] hls.destroy() after a fatal error failed (already gone):', e); }
                     if (p._hlsInstance === hls) p._hlsInstance = null;
                     if (p.recovery) {
                         p.recovery.fail('hls');
@@ -835,9 +776,14 @@
             // the live session id sent later seeks and stall recovery straight back
             // into the HLS path that had just failed.
             if (p._hlsInstance) {
-                try { p._hlsInstance.destroy(); } catch (e) { /* already gone */ }
+                try { p._hlsInstance.destroy(); } catch (e) {
+                    console.warn('[SimplePlayer] hls.js destroy during fallback failed (already gone?)', e);
+                }
                 p._hlsInstance = null;
             }
+            // Leaving the native-HLS route too: while this stays set, the player is
+            // treated as a growing playlist and the truncated-stream check is skipped.
+            p._hlsNative = false;
             this.destroyLocalHlsSession();
 
             const absTime = (typeof position === 'number' && position >= 0)
@@ -871,57 +817,10 @@
                 });
             };
 
-            if (p.utils.isIOS()) {
-                this._preloadSubtitleTracks().then(setupFallback);
-            } else {
-                setupFallback();
-            }
-        }
-
-        async loadAudioTrackSelector() {
-            const p = this.player;
-            const selector = document.getElementById('audioTrackSelector');
-            if (!selector) return;
-
-            const selectorVideoId = p.videoId;
-            try {
-                const resp = await fetch(`/api/video/${selectorVideoId}/audio-tracks`);
-                if (p._destroyed || p.videoId !== selectorVideoId) return;
-                const json = await resp.json();
-                const tracks = json.data || [];
-
-                if (tracks.length <= 1) {
-                    selector.style.display = 'none';
-                    return;
-                }
-
-                const select = selector.querySelector('select') || document.createElement('select');
-                if (!select.parentElement) {
-                    select.className = 'audio-track-select';
-                    select.style.cssText = 'background: #333; color: white; border: 1px solid #48c774; border-radius: 4px; padding: 4px 8px; font-size: 0.9rem;';
-                    selector.innerHTML = '';
-                    selector.appendChild(select);
-                }
-
-                select.innerHTML = '';
-                tracks.forEach((track, index) => {
-                    const option = document.createElement('option');
-                    option.value = track.trackIndex ?? index;
-                    option.textContent = track.displayName || `Audio ${index + 1}`;
-                    if (track.isDefault) option.selected = true;
-                    select.appendChild(option);
-                });
-
-                select.onchange = (e) => {
-                    const trackIndex = parseInt(e.target.value);
-                    this.switchAudioTrack(trackIndex);
-                };
-
-                selector.style.display = 'block';
-                dbg(`[SimplePlayer] Audio track selector loaded with ${tracks.length} tracks`);
-            } catch (e) {
-                console.error('[SimplePlayer] Failed to load audio tracks:', e);
-            }
+            // Subtitles are rebuilt by loadSubtitles() on the new stream's
+            // loadedmetadata (see setupFallback). There used to be a second,
+            // parallel <track> writer here for iOS.
+            setupFallback();
         }
 
         /**
@@ -993,10 +892,6 @@
             p._hasPlayedData = false;
             p.lastKnownGoodPosition = 0;
             if (p.recovery) p.recovery.reset();
-            if (p._stallTimer) {
-                clearTimeout(p._stallTimer);
-                p._stallTimer = null;
-            }
         }
 
         switchAudioTrack(trackIndex) {
@@ -1210,6 +1105,12 @@
         recreateLocalHlsSession(time) {
             const p = this.player;
             if (p._destroyed || !document.body.contains(p.container)) return;
+            // A rebuild at a non-finite position would re-create the session at NaN
+            // and poison every later absolute-time calculation.
+            if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+                console.warn('[SimplePlayer] Ignoring non-finite HLS session rebuild:', time);
+                return;
+            }
 
             // Remember the intent: a rebuild must not silently leave the player
             // paused (auto-skip intro used to do exactly that). The element's own
@@ -1256,19 +1157,22 @@
             const p = this.player;
             this.clearStreamErrorHandlers();
             if (p) {
-                ['_seekRetryTimer', '_swapSafetyTimer', '_stallTimer', '_midStallTimer',
+                ['_seekRetryTimer', '_swapSafetyTimer', '_midStallTimer',
                  '_nativeHlsWatchdog', '_autoSkipTimer', '_waitingTimer', '_toastTimer',
                  '_broadcastTimer', '_qualityResetTimer', '_touchToggleTimer',
                  '_fsBufferTimer', '_fsBufferTimeout', '_fsRestoreTimer',
-                 '_storyboardRetryTimer', '_setupTrackTimer'].forEach((key) => {
+                 '_storyboardRetryTimer', '_setupTrackTimer', '_seekCoalesceTimer'].forEach((key) => {
                     if (p[key]) {
                         clearTimeout(p[key]);
                         p[key] = null;
                     }
                 });
+                p._seekCoalesceTarget = null;
+                p._seekCoalesceVideoId = null;
+                p._lastSeekAt = 0;
                 p._swapInProgress = false;
                 if (p._hlsInstance) {
-                    try { p._hlsInstance.destroy(); } catch (e) { /* already gone */ }
+                    try { p._hlsInstance.destroy(); } catch (e) { dbg('[SimplePlayer] hls.destroy() during teardown failed (already gone):', e); }
                     p._hlsInstance = null;
                 }
             }
@@ -1326,6 +1230,56 @@
 
         performServerSeek(time) {
             const p = this.player;
+            // Every seek route funnels through here (click, keyboard, skip buttons,
+            // remote, auto-skip, media keys). A non-finite target used to be stored
+            // as streamStartOffset, which poisoned the clock, the subtitle offset,
+            // the progress bar and every broadcast for the rest of the session
+            // (and, on the element-seek routes, threw inside the click handler).
+            if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+                console.warn('[SimplePlayer] Ignoring non-finite seek target:', time);
+                return;
+            }
+
+            // Coalesce rapid repeated seeks. Holding an arrow key auto-repeats at
+            // ~30 Hz, and every seek past the buffer tears down the source and
+            // starts a new server transcode (the server then has to supersede its
+            // own writer). The first seek is immediate so skip buttons and clicks
+            // stay responsive; anything inside the window replaces the pending
+            // target and runs once, on the trailing edge.
+            const now = Date.now();
+            if (p._seekCoalesceTimer) {
+                p._seekCoalesceTarget = time;
+                return;
+            }
+            if (now - (p._lastSeekAt || 0) < SEEK_COALESCE_MS) {
+                p._seekCoalesceTarget = time;
+                // Pin the video: a trailing seek must not land on whatever episode
+                // the player was re-pointed at while the timer was pending.
+                p._seekCoalesceVideoId = p.videoId;
+                p._seekCoalesceTimer = setTimeout(() => {
+                    p._seekCoalesceTimer = null;
+                    const target = p._seekCoalesceTarget;
+                    const forVideo = p._seekCoalesceVideoId;
+                    p._seekCoalesceTarget = null;
+                    p._seekCoalesceVideoId = null;
+                    if (p._destroyed || target == null) return;
+                    if (forVideo != null && String(forVideo) !== String(p.videoId)) {
+                        dbg('[SimplePlayer] Dropping a queued seek from the previous video');
+                        return;
+                    }
+                    p._lastSeekAt = Date.now();
+                    this._performServerSeekNow(target);
+                }, SEEK_COALESCE_MS);
+                return;
+            }
+            p._lastSeekAt = now;
+            this._performServerSeekNow(time);
+        }
+
+        /** Applies one seek. Callers go through performServerSeek (which validates and coalesces). */
+        _performServerSeekNow(time) {
+            const p = this.player;
+            if (p._destroyed) return;
             dbg(`[SimplePlayer] Performing server-side seek to ${time}s`);
 
             // Raw file: the browser seeks it (Range requests), wherever the target is.
@@ -1377,11 +1331,14 @@
                 return;
             }
 
-            // F5: External/HLS streams — client-side seek only, never replace src with local transcode
+            // F5: External/HLS streams - client-side seek only, never replace src with local transcode
             if (p.externalUrl || p._hlsInstance) {
                 var relTime = Math.max(0, time - (p.streamStartOffset || 0));
                 if (p._hlsInstance) {
-                    p._hlsInstance.startLoad(time);
+                    // startLoad() takes a position on the *element* timeline (the
+                    // playlist is session-relative when a session started at an
+                    // origin), not absolute content time.
+                    p._hlsInstance.startLoad(relTime);
                 }
                 p.video.currentTime = relTime;
                 p.video.play().catch(function (e) {
@@ -1472,6 +1429,10 @@
 
         _doServerSeek(time) {
             const p = this.player;
+            if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+                console.warn('[SimplePlayer] Ignoring non-finite server-side seek:', time);
+                return;
+            }
             dbg(`[SimplePlayer] Server-side seek to ${time}s starting new transcode`);
 
             // Local HLS session: recreate the session at the target position.
@@ -1573,48 +1534,5 @@
             }, { once: true });
         }
 
-        async _preloadSubtitleTracks() {
-            const p = this.player;
-            try {
-                const tracksRes = await fetch(`/api/video/subtitles/${p.videoId}`);
-                if (!tracksRes.ok) return;
-                const tracksData = await tracksRes.json();
-                const tracks = tracksData.tracks || tracksData.data || [];
-                dbg('[SimplePlayer] Pre-loaded', tracks.length, 'subtitle tracks for direct stream');
-                p._subtitleTracksData = tracks;
-
-                p.video.querySelectorAll('track').forEach(el => el.remove());
-                let activeFound = false;
-                const userCorrection = localStorage.getItem('jmedia_subtitle_correction') || 0;
-                tracks.forEach(t => {
-                    const track = document.createElement('track');
-                    track.kind = 'subtitles';
-                    const startOffset = p.streamStartOffset || 0;
-                    let src = `/api/video/subtitles/track/${t.id}?start=${startOffset}`;
-                    if (p._streamOriginAuthoritative) {
-                        src += '&exact=1';
-                    }
-                    if (parseFloat(userCorrection) !== 0) {
-                        src += `&correction=${userCorrection}`;
-                    }
-                    track.src = src;
-                    track.srclang = t.language || 'en';
-                    track.label = t.displayName || 'Subtitle';
-                    track.id = 'subtitle-track-' + t.id;
-                    const isActive = p.lastSelectedTrackId == t.id;
-                    if (isActive) {
-                        track.default = true;
-                        activeFound = true;
-                    }
-                    p.video.appendChild(track);
-                });
-                if (!activeFound && tracks.length > 0) {
-                    const first = p.video.querySelector('track');
-                    if (first) first.default = true;
-                }
-            } catch (e) {
-                console.warn('[SimplePlayer] Failed to pre-load subtitles:', e);
-            }
-        }
     };
 })(window);

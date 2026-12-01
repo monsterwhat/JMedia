@@ -326,6 +326,41 @@ body[data-video-active="true"] .music-player {
     touch-action: manipulation !important;
 }
 
+/* Buffering spinner. UIBuilder creates this element and EventBinder toggles
+   display:block/none, but no rule existed, so it rendered as an unstyled block
+   in normal flow and was painted *under* the z-index:1 video wrapper (which is
+   opaque): the spinner was invisible and the player gave no feedback while a
+   cold transcode started. The icon is centred by absolute positioning so the
+   inline display:block the JS sets still works. */
+.buffering-overlay {
+    position: absolute !important;
+    inset: 0 !important;
+    display: none;
+    z-index: 3 !important;
+    pointer-events: none !important;
+    background: rgba(0, 0, 0, 0.18) !important;
+}
+
+.buffering-overlay > i {
+    position: absolute !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6) !important;
+}
+
+/* Wrappers the UI builds but never had layout rules for. */
+.skip-buttons-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 2px !important;
+}
+
+.speed-list {
+    display: flex !important;
+    flex-direction: column !important;
+}
+
 #videoElement {
     width: 100% !important;
     height: 100% !important;

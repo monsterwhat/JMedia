@@ -67,8 +67,11 @@
         checkMarkers() {
             const p = this.player;
             const t = p.video.currentTime + (p.streamStartOffset || 0);
+            // Scoped to this player: two playback fragments can be mounted at once
+            // (SPA view + cinema modal) and both build the same control ids, so
+            // document.getElementById() toggled the *other* player's buttons.
             const show = (id, visible) => {
-                const el = document.getElementById(id);
+                const el = p.container ? p.container.querySelector('#' + id) : null;
                 if (el) el.style.display = visible ? 'flex' : 'none';
             };
             show('skipIntroBtn', t >= p.markers.introStart && t < p.markers.introEnd);
@@ -135,7 +138,9 @@
             if (p.dialogImdbInput) p.dialogImdbInput.value = p.debugInfo.seriesImdbId;
 
             const updateElement = (id, value) => {
-                const el = document.getElementById(id);
+                // Debug fields are built per player; scope the lookup so a second
+                // mounted fragment cannot be updated instead of this one.
+                const el = p.container ? p.container.querySelector('#' + id) : null;
                 if (el) el.textContent = value;
             };
 

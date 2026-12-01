@@ -351,7 +351,7 @@ class VideoSPA {
         const alts = v.alternativeUrls && Array.isArray(v.alternativeUrls) && v.alternativeUrls.length > 0
             ? JSON.stringify(v.alternativeUrls).replace(/"/g, '&quot;') : '';
         return `
-            <link rel="stylesheet" href="/css/player.css?v=2"/>
+            <link rel="stylesheet" href="/css/player.css?v=3"/>
             <div class="player-container paused" id="customPlayer"
                  data-external-url="${this.escapeAttr(proxyUrl)}"
                  data-external-original-url="${this.escapeAttr(v.url)}"
@@ -366,24 +366,24 @@ class VideoSPA {
             </div>
 
             <script src="/js/player/Utils.js?v=3"><\/script>
-            <script src="/js/player/StateManager.js?v=2"><\/script>
-            <script src="/js/player/StreamManager.js?v=33"><\/script>
-            <script src="/js/player/UIBuilder.js?v=7"><\/script>
-            <script src="/js/player/ControlsManager.js?v=1"><\/script>
-            <script src="/js/player/FullscreenManager.js"><\/script>
-            <script src="/js/player/SubtitleController.js?v=8"><\/script>
-            <script src="/js/player/AudioTrackSelector.js?v=2"><\/script>
+            <script src="/js/player/StateManager.js?v=4"><\/script>
+            <script src="/js/player/StreamManager.js?v=34"><\/script>
+            <script src="/js/player/UIBuilder.js?v=10"><\/script>
+            <script src="/js/player/ControlsManager.js?v=2"><\/script>
+            <script src="/js/player/FullscreenManager.js?v=3"><\/script>
+            <script src="/js/player/SubtitleController.js?v=10"><\/script>
+            <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js"><\/script>
-            <script src="/js/player/StoryboardManager.js"><\/script>
-            <script src="/js/player/EventBinder.js?v=14"><\/script>
-            <script src="/js/player/KeyboardShortcuts.js?v=2"><\/script>
-            <script src="/js/player/SkipController.js?v=7"><\/script>
-            <script src="/js/player/ProgressReporter.js?v=4"><\/script>
-            <script src="/js/player/NavigationManager.js?v=6"><\/script>
+            <script src="/js/player/StoryboardManager.js?v=3"><\/script>
+            <script src="/js/player/EventBinder.js?v=16"><\/script>
+            <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
+            <script src="/js/player/SkipController.js?v=9"><\/script>
+            <script src="/js/player/ProgressReporter.js?v=5"><\/script>
+            <script src="/js/player/NavigationManager.js?v=7"><\/script>
             <script src="/js/hls-loader.js?v=2"><\/script>
-            <script src="/js/player/MediaSessionController.js?v=1"><\/script>
-            <script src="/js/player/RecoveryController.js?v=1"><\/script>
-            <script src="/js/simple-player.js?v=23"><\/script>
+            <script src="/js/player/MediaSessionController.js?v=2"><\/script>
+            <script src="/js/player/RecoveryController.js?v=2"><\/script>
+            <script src="/js/simple-player.js?v=25"><\/script>
             <script>
                 (function() {
                     var requiredModules = [
@@ -950,7 +950,7 @@ class VideoSPA {
         if (window.__npControllerScriptLoading) return;
         window.__npControllerScriptLoading = true;
         const s = document.createElement('script');
-        s.src = '/js/video/VideoSidebarController.js';
+        s.src = '/js/video/VideoSidebarController.js?v=2';
         document.head.appendChild(s);
         let attempts = 0;
         const pollId = setInterval(() => {

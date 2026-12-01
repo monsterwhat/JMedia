@@ -37,6 +37,9 @@
             this._initProgressDrag();
             this._startAnimationLoop();
 
+            // 1 s, not 300 ms: this endpoint is polled while the remote panel is
+            // open, and the position is interpolated locally by the frame loop, so
+            // 3.3 requests/second bought nothing but battery and server load.
             this._pollInterval = setInterval(async () => {
                 if (this._pollInFlight) return;
                 this._pollInFlight = true;
@@ -55,7 +58,7 @@
                 } finally {
                     if (seq === this._pollSeq) this._pollInFlight = false;
                 }
-            }, 300);
+            }, 1000);
         }
 
         buildUI() {
@@ -267,7 +270,12 @@
         }
 
         _startAnimationLoop() {
+            // Only while playing: the previous version re-armed requestAnimationFrame
+            // unconditionally, so this panel burned a 60 fps callback for as long as
+            // the view existed, even with nothing playing.
+            if (this._animFrameId != null) return;
             const tick = () => {
+                this._animFrameId = null;
                 if (this._playing && !this._dragging) {
                     const now = performance.now();
                     this._localTime = this._lastServerTime + (now - this._lastRenderTime) / 1000;
@@ -275,8 +283,8 @@
                         this._localTime = Math.min(this._localTime, this._duration);
                     }
                     this._updateProgressDisplay(this._localTime);
+                    this._animFrameId = requestAnimationFrame(tick);
                 }
-                this._animFrameId = requestAnimationFrame(tick);
             };
             this._animFrameId = requestAnimationFrame(tick);
         }
@@ -345,6 +353,9 @@
             this._lastRenderTime = performance.now();
             this._localTime = this._lastServerTime;
             this._playing = !!this.state.playing;
+            // The frame loop is demand-driven now (see _startAnimationLoop).
+            if (this._playing) this._startAnimationLoop();
+            else this._stopAnimationLoop();
             this._duration = this.state.duration || 0;
 
             this._updateHeader();
