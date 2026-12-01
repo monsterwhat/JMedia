@@ -20,6 +20,28 @@
         bindPlaybackButtons: function() {
             // Play/Pause button
             const playPauseBtn = document.getElementById('playPauseBtn');
+
+            // The bundle is injected from <head> while the player bar sits near
+            // the bottom of <body>, so this can run before the bar exists. On
+            // the music VIEW App.js re-binds after the view loads, but the dock
+            // page opts out of the router (window.__DOCK_PAGE__) and had no
+            // fallback: the transport buttons were silently left unbound.
+            if (!playPauseBtn) {
+                this._bindRetries = (this._bindRetries || 0) + 1;
+                if (this._bindRetries > 40) {
+                    console.warn('[EventBindings] transport buttons never appeared; play/pause/next/prev are unbound');
+                    return;
+                }
+                if (!this._bindTimer) {
+                    this._bindTimer = setTimeout(() => {
+                        this._bindTimer = null;
+                        this.bindPlaybackButtons();
+                    }, 250);
+                }
+                return;
+            }
+            this._bindRetries = 0;
+
             if (playPauseBtn) {
                 // Remove existing event listeners by cloning and replacing element
                 const newPlayPauseBtn = playPauseBtn.cloneNode(true);
