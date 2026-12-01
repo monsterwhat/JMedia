@@ -33,7 +33,6 @@
             this.detectMobileCapabilities();
             this.setupMobileOptimizations();
             this.setupSafeAreaHandling();
-            this.setupMobileGestures();
             this.setupMobileEventListeners();
             window.Helpers.log('MobileAdapter initialized');
         },
@@ -240,100 +239,6 @@
         },
         
         /**
-         * Setup mobile-specific gestures
-         */
-        setupMobileGestures: function() {
-            // Swipe to dismiss
-            this.setupSwipeToDismiss();
-            
-            // Double tap to like/favorite
-            this.setupDoubleTapGestures();
-        },
-        
-        /**
-         * Setup swipe to dismiss gesture
-         */
-        setupSwipeToDismiss: function(root) {
-            let dismissibleElements = [];
-            const selector = '.mobile-song-item, .mobile-playlist-item';
-            if (root && typeof root.matches === 'function' && root.matches(selector)) {
-                dismissibleElements.push(root);
-            }
-            if (root && typeof root.querySelectorAll === 'function') {
-                dismissibleElements = dismissibleElements.concat(Array.from(root.querySelectorAll(selector)));
-            }
-            if (!root) {
-                dismissibleElements = Array.from(document.querySelectorAll(selector));
-            }
-            
-            dismissibleElements.forEach(element => {
-                if (element.dataset.swipeBound === '1') return;
-                element.dataset.swipeBound = '1';
-                
-                let startX = 0;
-                let isSwiping = false;
-                
-                element.addEventListener('touchstart', (e) => {
-                    startX = e.touches[0].clientX;
-                    isSwiping = true;
-                });
-                
-                element.addEventListener('touchmove', (e) => {
-                    if (!isSwiping) return;
-                    
-                    const currentX = e.touches[0].clientX;
-                    const deltaX = currentX - startX;
-                    
-                    if (Math.abs(deltaX) > 10) {
-                        e.preventDefault();
-                        element.style.transform = `translateX(${deltaX}px)`;
-                    }
-                });
-                
-                element.addEventListener('touchend', (e) => {
-                    if (!isSwiping) return;
-                    
-                    isSwiping = false;
-                    
-                    const currentX = e.changedTouches[0].clientX;
-                    const deltaX = currentX - startX;
-                    
-                    // Reset transform
-                    element.style.transform = '';
-                    
-                    // Trigger dismiss if swiped far enough
-                    if (Math.abs(deltaX) > this.settings.swipeThreshold * 2) {
-                        this.triggerDismiss(element, deltaX < 0);
-                    }
-                });
-            });
-        },
-        
-        /**
-         * Setup double tap gestures
-         */
-        setupDoubleTapGestures: function() {
-            const tapTargets = document.querySelectorAll('.mobile-song-item, .mobile-player-artwork');
-            
-            tapTargets.forEach(target => {
-                let lastTap = 0;
-                
-                target.addEventListener('touchend', (e) => {
-                    const currentTime = Date.now();
-                    const tapLength = currentTime - lastTap;
-                    
-                    if (tapLength < 300 && tapLength > 0) {
-                        // Double tap detected
-                        e.preventDefault();
-                        this.handleDoubleTap(target);
-                    }
-                    
-                    lastTap = currentTime;
-                });
-            });
-        },
-        
-        /**
          * Setup mobile event listeners
          */
         setupMobileEventListeners: function() {
@@ -348,16 +253,6 @@
             window.addEventListener('screenCategoryChanged', (e) => {
                 if (e.detail.newCategory === 'small') {
                     this.setupMobileOptimizations();
-                }
-            });
-            
-            // Re-setup swipe handlers after HTMX swaps (for dynamically added content)
-            document.body.addEventListener('htmx:afterSwap', (e) => {
-                if (e.detail && e.detail.target) {
-                    const target = e.detail.target;
-                    if (target.querySelector('.mobile-playlist-item') || target.classList?.contains('mobile-playlist-item')) {
-                        this.setupSwipeToDismiss(target);
-                    }
                 }
             });
         },
@@ -440,60 +335,6 @@
                 
                 lazyImages.forEach(img => imageObserver.observe(img));
             }
-        },
-        
-        /**
-         * Trigger dismiss action
-         */
-        triggerDismiss: function(element, swipeLeft) {
-            const songId = element.dataset.songId;
-            const playlistId = element.dataset.playlistId;
-            
-            window.Helpers.log('MobileAdapter: Triggering dismiss', {
-                element: element.tagName,
-                songId: songId,
-                playlistId: playlistId,
-                swipeLeft: swipeLeft
-            });
-            
-            // Check if this is a playlist item - trigger delete instead
-            if (playlistId && !songId && playlistId !== '0') {
-                const playlistName = element.querySelector('.mobile-playlist-name')?.textContent || 'this playlist';
-                if (typeof window.deleteMobilePlaylist === 'function') {
-                    window.deleteMobilePlaylist(playlistId, playlistName);
-                } else {
-                    console.warn('[MobileAdapter] deleteMobilePlaylist not available');
-                }
-                return;
-            }
-            
-            // Emit dismiss event
-            window.dispatchEvent(new CustomEvent('requestDismiss', {
-                detail: {
-                    element: element,
-                    songId: songId,
-                    playlistId: playlistId,
-                    swipeLeft: swipeLeft
-                }
-            }));
-        },
-        
-        /**
-         * Handle double tap gesture
-         */
-        handleDoubleTap: function(target) {
-            window.Helpers.log('MobileAdapter: Double tap detected on', target.tagName);
-            
-            // Emit double tap event
-            window.dispatchEvent(new CustomEvent('doubleTap', {
-                detail: { target: target }
-            }));
-            
-            // Visual feedback
-            target.classList.add('double-tap-active');
-            setTimeout(() => {
-                target.classList.remove('double-tap-active');
-            }, 300);
         },
         
         /**

@@ -106,6 +106,16 @@
         updatePrevNextImages: function(prevSong, nextSong) {
             // Defer non-critical updates to prevent blocking
             requestAnimationFrame(() => {
+                // Re-resolve after an htmx swap replaced the player shell: the
+                // cover/favicon/title are re-queried in updateImages(), these
+                // two were not and went stale.
+                if (!this.elements.prevSongCoverImage || this.elements.prevSongCoverImage.isConnected === false) {
+                    this.elements.prevSongCoverImage = document.getElementById('prevSongCoverImage');
+                }
+                if (!this.elements.nextSongCoverImage || this.elements.nextSongCoverImage.isConnected === false) {
+                    this.elements.nextSongCoverImage = document.getElementById('nextSongCoverImage');
+                }
+
                 // Previous song image
                 if (this.elements.prevSongCoverImage) {
                     this.updateSongImage(this.elements.prevSongCoverImage, prevSong);

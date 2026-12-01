@@ -268,7 +268,6 @@
                             musicPlayer.style.removeProperty('display');
                             musicPlayer.classList.remove('video-playing', 'video-active');
                         }
-                        window.musicWasPlayingBeforeVideo = false;
                     }
                 }
 

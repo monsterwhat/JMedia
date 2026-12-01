@@ -420,15 +420,11 @@
         bindLegacyEvents: function() {
             window.addEventListener('songChanged', (e) => {
                 const state = e.detail.state;
-                if (state && state.currentSongId && window.AudioEngine) {
-                    window.AudioEngine.setSource({
-                        id: state.currentSongId,
-                        title: state.songName,
-                        artist: state.artistName,
-                        duration: state.duration
-                    }, null, null, state.playing, state.currentTime || 0);
-                }
-
+                // Loading the source is owned by AudioEngine's
+                // statePropertyChanged('currentSongId') handler. Calling
+                // setSource() here too made every remote song change load twice
+                // (the old relative/absolute src comparison then turned that into
+                // an audible restart). Only the OS metadata needs this hook.
                 if (window.updateMediaSessionMetadata && state && state.currentSongId) {
                     const artworkUrl = state.currentSongData && state.currentSongData.id
                         ? '/api/music/stream/artwork/' + state.currentSongData.id

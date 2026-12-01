@@ -433,50 +433,21 @@
         },
         
         /**
-         * Setup progress controls
+         * Progress bar feedback only.
+         *
+         * Seeking is owned by TimeController (input -> AudioEngine.setTime,
+         * release -> server seek). The old input/change listeners here computed
+         * values that went nowhere (they dispatched a `requestTimeUpdate` event
+         * with no listener) and the touch tracking was never read.
          */
         setupProgressControls: function() {
             const progressBar = this.elements.progressBar;
             if (!progressBar) return;
-            
-            let isDragging = false;
-            
-            progressBar.addEventListener('input', (e) => {
-                const value = parseFloat(e.target.value);
-                const max = parseFloat(e.target.max);
-                const percentage = value / max;
-                
-                // Update visual feedback
-                const progress = progressBar.value;
-                window.Helpers.log(`ResponsivePlayer: Progress changed to ${progress}%`);
-            });
-            
-            progressBar.addEventListener('change', (e) => {
-                const value = parseFloat(e.target.value);
-                const max = parseFloat(e.target.max);
-                const percentage = value / max;
-                
-                // Request time update
-                window.dispatchEvent(new CustomEvent('requestTimeUpdate', {
-                    detail: { percentage: percentage }
-                }));
-            });
-            
-            // Touch/drag handling
-            progressBar.addEventListener('touchstart', () => {
-                isDragging = true;
-                this.state.initialProgressValue = parseFloat(progressBar.value);
-            });
-            
-            progressBar.addEventListener('touchend', () => {
-                isDragging = false;
-            });
-            
-            // Visual feedback
+
             progressBar.addEventListener('mousedown', () => {
                 progressBar.style.cursor = 'grabbing';
             });
-            
+
             progressBar.addEventListener('mouseup', () => {
                 progressBar.style.cursor = 'grab';
             });

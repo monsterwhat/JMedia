@@ -136,7 +136,6 @@ init: function() {
                 if (window.AudioEngine) {
                     window.AudioEngine.setTime(newTime);
                 }
-                window.dispatchEvent(new CustomEvent('requestUIUpdate', { detail: { source: 'timeController' } }));
             };
             
             window.Helpers.log('TimeController: Time slider bound');
@@ -157,9 +156,6 @@ init: function() {
             if (window.AudioEngine) {
                 window.AudioEngine.setTime(newTime);
             }
-            
-            // Request UI update
-            window.dispatchEvent(new CustomEvent('requestUIUpdate', { detail: { source: 'timeController' } }));
             
             // Send to server with debounce
             if (timeout > 0) {

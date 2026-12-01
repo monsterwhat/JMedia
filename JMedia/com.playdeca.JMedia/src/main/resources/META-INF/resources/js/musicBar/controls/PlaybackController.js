@@ -138,9 +138,6 @@
             // Optimistic UI update
             window.StateManager.updateState({ playing: target }, 'playbackController');
             
-            // Request UI update
-            window.dispatchEvent(new CustomEvent('requestUIUpdate', { detail: { source: 'playbackController' } }));
-            
             // Immediate local audio control for instant user feedback
             if (!target) {
                 // User asked to pause - pause audio immediately

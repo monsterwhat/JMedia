@@ -285,7 +285,6 @@
             this._djLocked = false;
 
             window.videoPlaying = false;
-            window.musicWasPlayingBeforeVideo = false;
             try { document.body.classList.remove('video-active'); } catch (e) { console.error('[VideoModeCoordinator] body class remove failed', e); }
             try { document.body.setAttribute('data-video-active', 'false'); } catch (e) { console.error('[VideoModeCoordinator] setAttribute false failed', e); }
 

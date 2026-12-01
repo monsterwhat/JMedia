@@ -361,9 +361,6 @@
                                 source: 'websocket'
                             }
                         }));
-                    } else {
-                        // Just update UI for play/pause changes
-                        window.dispatchEvent(new CustomEvent('requestUIUpdate', { detail: { source: 'websocket' } }));
                     }
                     return;
                 }

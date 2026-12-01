@@ -567,15 +567,11 @@
     };
 
     window.playSongFromDetail = function(songId) {
-        if (window.PlaybackController && window.PlaybackController.playSong) {
-            window.PlaybackController.playSong(songId);
-        } else if (window.playSong) {
-            window.playSong(songId);
-        } else {
-            const profileId = JMedia.Helpers.getActiveProfileId();
-            fetch(`/api/music/playback/select/${profileId}/${songId}`, { method: 'POST' })
-                .then(res => { if (res.ok && window.Toast) window.Toast.success('Playing song'); });
-        }
+        // Select through the server; PlaybackController has no playSong() and
+        // window.playSong is never defined, so the old branches were dead.
+        const profileId = JMedia.Helpers.getActiveProfileId();
+        fetch(`/api/music/playback/select/${profileId}/${songId}`, { method: 'POST' })
+            .then(res => { if (res.ok && window.Toast) window.Toast.success('Playing song'); });
     };
 
     window.fetchSongMetadata = function(songId) {
