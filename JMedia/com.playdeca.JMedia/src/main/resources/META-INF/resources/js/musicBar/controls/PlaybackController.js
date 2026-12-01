@@ -330,6 +330,49 @@
                 });
         },
 
+        /**
+         * Set DJ Mode explicitly on the server.
+         *
+         * Same reasoning as setModeOnServer: `/dj-mode` toggles the server's own
+         * value, so a client/server disagreement (or a concurrent change from
+         * another device) flipped both sides apart. `/dj-mode-set` sends the
+         * target state and converges.
+         */
+        setDjModeOnServer: function(active, profileId) {
+            const send = (id) => fetch('/api/music/playback/dj-mode-set/' + id + '/' + (active ? 'true' : 'false'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' }
+            }).then((res) => {
+                // Callers roll the optimistic toggle back on rejection, so a
+                // non-2xx must reject rather than resolve.
+                if (!res.ok) throw new Error('dj-mode-set failed with status ' + res.status);
+                return res;
+            });
+
+            const id = profileId || window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (id && id !== 'undefined' && id !== 'null') {
+                return send(id);
+            }
+
+            // Same bounded profile bootstrap apiCall uses.
+            return new Promise((resolve, reject) => {
+                let attempts = 0;
+                const check = () => {
+                    const pid = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+                    if (pid && pid !== 'undefined' && pid !== 'null') {
+                        resolve(send(pid));
+                        return;
+                    }
+                    if (++attempts >= 25) {
+                        reject(new Error('PlaybackController: profile id never became available for dj-mode-set'));
+                        return;
+                    }
+                    setTimeout(check, 50);
+                };
+                check();
+            });
+        },
+
         cycleShuffleMode: function(profileId) {
             const currentState = window.StateManager.getState();
             let newMode;
@@ -397,8 +440,9 @@
                 window.showToast('Smart Shuffle: ' + (newMode ? 'ON' : 'OFF'), 'success', 2000);
             }
             
-            // Send to backend
-            this.apiCall('dj-mode', profileId)
+            // Send to backend. Explicit target state, not a toggle (see
+            // setDjModeOnServer): the echoed broadcast can then never invert it.
+            this.setDjModeOnServer(newMode, profileId)
                 .then(result => {
                     window.Helpers.log('PlaybackController: DJ Mode toggle result:', result);
                 })

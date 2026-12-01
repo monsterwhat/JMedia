@@ -605,6 +605,9 @@ public class PlaybackController {
             st.setCurrentTime(0);
             st.setPlaying(true);
             st.setDjEntryTime(null);
+            // Repeat ONE loops the same song id, so only the position version can
+            // tell other devices that the track restarted.
+            st.setPositionVersion(st.getPositionVersion() + 1);
             updateState(profileId, st, true);
             return;
         }
@@ -789,6 +792,9 @@ public class PlaybackController {
         // 1. If song has been playing for more than 3 seconds, restart it.
         if (st.getCurrentTime() > 3) {
             st.setCurrentTime(0);
+            // A restart is an explicit reposition that other devices must follow
+            // (same song id, so the song-change path cannot carry it).
+            st.setPositionVersion(st.getPositionVersion() + 1);
             updateState(profileId, st, true);
             return;
         }
@@ -801,6 +807,7 @@ public class PlaybackController {
 
         // 3. No previous track in the queue: restart the current track at 0.
         st.setCurrentTime(0);
+        st.setPositionVersion(st.getPositionVersion() + 1);
         updateState(profileId, st, true);
     }
 

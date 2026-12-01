@@ -460,6 +460,32 @@
                 window.Helpers.log('WebSocketManager: Video active — preserving local playing:' + (currentState ? currentState.playing : false));
             }
 
+            // The element is the source of truth for the position during normal
+            // playback, so broadcast currentTime is deliberately not applied on
+            // every tick. Two broadcasts do carry an authoritative position: an
+            // explicit server-side reposition (seek on another device, restart,
+            // transition — signalled by positionVersion) and a song change (the
+            // server resets currentTime to that song's start/entry point).
+            // Without this a reload or a cross-device seek resumed at 0:00.
+            if (!window.videoPlaying) {
+                const serverVersion = typeof state.positionVersion === 'number' ? state.positionVersion : null;
+                const localVersion = currentState && typeof currentState.positionVersion === 'number'
+                    ? currentState.positionVersion
+                    : null;
+                const songChanged = String(state.currentSongId) !== String(currentState ? currentState.currentSongId : null);
+
+                if (serverVersion !== null) {
+                    stateUpdates.positionVersion = serverVersion;
+                    if ((localVersion !== null && serverVersion !== localVersion) || songChanged) {
+                        stateUpdates.currentTime = typeof state.currentTime === 'number' ? state.currentTime : 0;
+                    }
+                } else if (songChanged) {
+                    // Server without positionVersion: still start a song change
+                    // from its own position instead of the previous song's.
+                    stateUpdates.currentTime = 0;
+                }
+            }
+
             window.dispatchEvent(new CustomEvent('requestStateUpdate', {
                 detail: {
                     changes: stateUpdates,
@@ -561,10 +587,15 @@
                             return r.json();
                         })
                         .then(data => {
-                            // Normalize to a state payload if possible
+                            // Normalize to a state payload if possible. The REST
+                            // endpoint wraps PlaybackState in ApiResponse
+                            // ({ success, data }); reading only payload/state
+                            // meant the wrapper itself was used as the state,
+                            // so every field (currentSongId, serverTime, ...)
+                            // was undefined.
                             let payload = null;
                             if (data !== null && data !== undefined) {
-                                payload = data.payload ?? data.state ?? data;
+                                payload = data.data ?? data.payload ?? data.state ?? data;
                             }
                             
                             if (!payload || typeof payload !== 'object') {

@@ -2186,24 +2186,62 @@
         setupEventListeners: function() {
             window.addEventListener('statePropertyChanged', (e) => {
                 if (e.detail.property === 'volume') this.setVolume(e.detail.newValue, 'stateManager');
-                // Remote position is deliberately NOT applied from state
-                // broadcasts: the element is the source of truth for the
-                // position (a server-seek frame used to yank the playhead mid
-                // playback). The old `positionVersion` branch here was dead code
-                // anyway - StateManager has no such property, the websocket
-                // handler never copies it, and the server never increments it.
+
+                // A song change is the other place the server's position is
+                // authoritative. websocket/restored carry the position of THAT
+                // song (the server resets currentTime on advance and
+                // WebSocketManager copies it together with the id), so forcing 0
+                // here is what made a reload resume at the top of the track even
+                // though the server knew the position.
                 if (e.detail.property === 'currentSongId' && e.detail.newValue && window.StateManager) {
                     if (window.videoPlaying) return;
                     const state = window.StateManager.getState();
                     if (String(e.detail.newValue) !== String(e.detail.oldValue)) {
                         const loadedSongId = this.getActivePlayer() ? this.getActivePlayer()._currentSongId : null;
-                        const startPosition = (String(e.detail.newValue) !== String(loadedSongId)) ? 0 : (state.currentTime || 0);
+                        const serverDriven = e.detail.source === 'websocket' || e.detail.source === 'restored';
+                        const startPosition = serverDriven
+                            ? (state.currentTime || 0)
+                            : ((String(e.detail.newValue) !== String(loadedSongId)) ? 0 : (state.currentTime || 0));
                         this.setSource({
                             id: e.detail.newValue,
                             title: state.songName,
                             artist: state.artist,
                             duration: state.duration
                         }, null, null, state.playing, startPosition);
+                    }
+                }
+
+                // Remote seek: positionVersion only changes on an explicit
+                // server-side reposition (slider on another device, restart on
+                // this track, repeat-one loop). Normal broadcasts and timer
+                // ticks never bump it, so this cannot fight local playback; the
+                // element stays the source of truth the rest of the time.
+                if (e.detail.property === 'positionVersion') {
+                    if (this._isCrossfading || window.videoPlaying) return;
+                    const state = window.StateManager ? window.StateManager.getState() : null;
+                    const player = this.getActivePlayer();
+                    if (!state || !player) return;
+                    // A deck that has not loaded any media yet is driven by its
+                    // own load (setSource carries the resume point); seeking now
+                    // would only set a default start position.
+                    if (player.readyState === 0) return;
+                    // Never move a deck that holds a different song: a
+                    // select+seek can reach us before that song's source swap.
+                    if (state.currentSongId != null && player._currentSongId != null
+                            && String(state.currentSongId) !== String(player._currentSongId)) return;
+
+                    const target = window.Helpers && typeof window.Helpers.safeNumber === 'function'
+                        ? window.Helpers.safeNumber(state.currentTime, -1)
+                        : Number(state.currentTime);
+                    if (!Number.isFinite(target) || target < 0) return;
+                    const current = player.currentTime || 0;
+                    if (Math.abs(current - target) <= 1.5) return;
+
+                    window.Helpers?.log?.('[AudioEngine] Remote seek: ' + current.toFixed(1) +
+                        's -> ' + target.toFixed(1) + 's');
+                    this.setTime(target);
+                    if (window.StateManager) {
+                        window.StateManager.updateState({ currentTime: target }, 'audioEngine');
                     }
                 }
             });

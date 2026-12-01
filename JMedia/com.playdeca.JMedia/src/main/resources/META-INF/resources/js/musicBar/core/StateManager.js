@@ -21,6 +21,11 @@
             cueSize: 0,
             hasLyrics: false,
             currentSongData: null,
+
+            // Bumped by the server on an explicit reposition (seek from another
+            // device, restart, transition). updateState only accepts keys that
+            // exist here, so a missing declaration silently dropped remote seeks.
+            positionVersion: 0,
             
             // Responsive/UI state properties
             playerExpanded: false,
@@ -344,6 +349,7 @@
                 cueSize: 0,
                 hasLyrics: false,
                 currentSongData: null,
+                positionVersion: 0,
                 
                 // Responsive/UI state properties
                 playerExpanded: false,
@@ -462,6 +468,7 @@
                     cueSize: 0,
                     hasLyrics: false,
                     currentSongData: null,
+                    positionVersion: 0,
                     
                     // Responsive/UI state defaults
                     playerExpanded: false,
