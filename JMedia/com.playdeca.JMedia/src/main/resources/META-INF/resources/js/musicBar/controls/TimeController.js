@@ -74,13 +74,17 @@ init: function() {
                 return;
             }
             
-            // Mouse down/touch start
-            slider.onmousedown = slider.ontouchstart = () => {
-                SynchronizationManager.setFlag('draggingSeconds', true);
-                window.Helpers.log('TimeController: Time drag started');
-            };
+            // A drag is in progress while `dragging` is true. The slider's own
+            // release event is not enough: releasing while the pointer is
+            // outside the handle fires mouseup/touchend on the document only,
+            // which used to clear the flag WITHOUT sending the seek. The local
+            // element had already moved via oninput, so playback was fine but
+            // the server (and every other device) kept the old position.
+            let dragging = false;
 
-            const clearDraggingState = () => {
+            const endDrag = (commit) => {
+                if (!dragging) return;
+                dragging = false;
                 try {
                     SynchronizationManager.setFlag('draggingSeconds', false);
                     if (this._seekDebounceTimer) {
@@ -90,27 +94,38 @@ init: function() {
                 } catch (error) {
                     console.error('[TimeController] failed to clear dragging state', error);
                 }
-            };
+                if (!commit) return;
 
-            // Mouse up/touch end
-            slider.onmouseup = slider.ontouchend = () => {
-                SynchronizationManager.setFlag('draggingSeconds', false);
-                if (this._seekDebounceTimer) {
-                    clearTimeout(this._seekDebounceTimer);
-                    this._seekDebounceTimer = null;
+                const value = parseInt(slider.value, 10);
+                if (!isFinite(value)) {
+                    console.warn('[TimeController] not committing seek: slider value is not a number', slider.value);
+                    return;
                 }
-                this.handleSeek(parseInt(slider.value, 10));
-                window.Helpers.log('TimeController: Time drag ended');
+                this.handleSeek(value);
+                window.Helpers.log('TimeController: Time drag ended at ' + value + 's');
             };
 
-            // Additional release/cancel paths
-            slider.onpointercancel = () => {
-                clearDraggingState();
+            const startDrag = () => {
+                dragging = true;
+                SynchronizationManager.setFlag('draggingSeconds', true);
+                window.Helpers.log('TimeController: Time drag started');
             };
-            window.addEventListener('blur', clearDraggingState.bind(this));
-            window.addEventListener('pagehide', clearDraggingState.bind(this));
-            document.addEventListener('mouseup', clearDraggingState.bind(this));
-            document.addEventListener('touchend', clearDraggingState.bind(this));
+
+            // Mouse down/touch start
+            slider.onmousedown = slider.ontouchstart = startDrag;
+
+            // Mouse up/touch end - commit the seek from either the handle or the
+            // document (the latter covers releasing outside the handle). endDrag
+            // is idempotent, so the document listener right after the slider's
+            // own does not send a second seek.
+            slider.onmouseup = slider.ontouchend = () => endDrag(true);
+            document.addEventListener('mouseup', () => endDrag(true));
+            document.addEventListener('touchend', () => endDrag(true));
+
+            // Gesture abandoned (or page going away): clear the flag, no seek.
+            slider.onpointercancel = () => endDrag(false);
+            window.addEventListener('blur', () => endDrag(false));
+            window.addEventListener('pagehide', () => endDrag(false));
             
             // Input change - local only (no server spam)
             slider.oninput = (e) => {

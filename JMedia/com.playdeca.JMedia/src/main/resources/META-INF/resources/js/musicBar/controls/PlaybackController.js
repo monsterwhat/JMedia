@@ -55,6 +55,11 @@
                 case 'playPause':
                     this.togglePlayPause(profileId);
                     break;
+                case 'pause':
+                    // Media Session "stop" maps to this. Idempotent so a stale
+                    // stop can never be turned into a "play".
+                    this.pauseIfPlaying(profileId);
+                    break;
                 case 'previous':
                     this.previousSong(profileId);
                     break;
@@ -143,8 +148,12 @@
                 }
             }
             
-            // Send to backend for synchronization
-            this.apiCall('toggle', profileId)
+            // Send to backend for synchronization. The explicit play/pause
+            // endpoint is used instead of `toggle`: toggle flips the server's
+            // own value, so a client/server disagreement (or another device
+            // changing playback while this request is in flight) ended with the
+            // two sides inverted. play/pause are idempotent and converge.
+            this.apiCall(previousPlayingState ? 'pause' : 'play', profileId)
                 .then(response => {
                     if (!response.ok) {
                         throw new Error('Toggle request failed');
@@ -169,6 +178,16 @@
                 });
         },
         
+        /**
+         * Pause only if something is playing. Used by Media Session "stop",
+         * which must never start playback as a side effect.
+         */
+        pauseIfPlaying: function(profileId) {
+            if (!window.StateManager) return false;
+            if (!window.StateManager.getProperty('playing')) return false;
+            return this.togglePlayPause(profileId);
+        },
+
         /**
          * Play previous song
          * @param {string} profileId - Profile ID

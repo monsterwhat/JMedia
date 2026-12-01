@@ -629,7 +629,87 @@
                 if (window.SynchronizationManager) {
                     window.SynchronizationManager.setFlag('isUpdatingAudioSource', false);
                 }
+                this._handleStreamError(el);
             };
+        },
+
+        /**
+         * Recovery for a media error on the audible deck.
+         *
+         * A failed stream used to be logged and nothing else: the player stayed
+         * silent while the UI and the server still said "playing", and only a
+         * manual skip got out of it (the video player has PlayerRecovery for
+         * this; the music engine had no equivalent). Advance the way a natural
+         * end does, but bounded — a dead server must not burn through the whole
+         * queue. Skips are limited to STREAM_ERROR_SKIP_LIMIT per
+         * STREAM_ERROR_WINDOW_MS, after which playback is parked (playing=false)
+         * and the failure is surfaced instead of silently skipping forever.
+         */
+        STREAM_ERROR_SKIP_LIMIT: 3,
+        STREAM_ERROR_WINDOW_MS: 30000,
+        _streamErrorCount: 0,
+        _streamErrorAt: 0,
+
+        _handleStreamError: function(el) {
+            if (window.videoPlaying) return;
+            // A preload (inactive deck) failing is covered by its own timeout and
+            // must not advance playback.
+            if (!el || el !== this.getActivePlayer()) return;
+            if (this._isCrossfading ||
+                    (window.SynchronizationManager && window.SynchronizationManager.getFlag('isCrossfading'))) return;
+
+            const mediaError = el.error;
+            // Loading is also aborted on purpose (unload, source swap, recycle):
+            // only a real decode/network failure is worth recovering from.
+            if (!mediaError || mediaError.code === 1) return;
+
+            const now = Date.now();
+            if (now - this._streamErrorAt > this.STREAM_ERROR_WINDOW_MS) {
+                this._streamErrorCount = 0;
+            }
+            this._streamErrorAt = now;
+            this._streamErrorCount++;
+
+            const failedSongId = el._currentSongId != null ? String(el._currentSongId) : null;
+            console.error('[AudioEngine] Stream failed for song ' + (failedSongId || '?') +
+                ' (MediaError ' + mediaError.code + '), consecutive: ' + this._streamErrorCount);
+
+            if (this._streamErrorCount > this.STREAM_ERROR_SKIP_LIMIT) {
+                console.error('[AudioEngine] Too many consecutive stream failures; stopping automatic skip');
+                if (window.showToast) {
+                    window.showToast('Playback failed — check the file or the server', 'error', 6000);
+                }
+                if (window.StateManager) {
+                    window.StateManager.updateState({ playing: false }, 'audioEngine');
+                }
+                return;
+            }
+
+            let profileId = null;
+            if (window.StateManager && window.StateManager.getProperty('profileId')) {
+                profileId = window.StateManager.getProperty('profileId');
+            } else if (window.globalActiveProfileId) {
+                profileId = window.globalActiveProfileId;
+            } else {
+                profileId = localStorage.getItem('activeProfileId');
+            }
+            if (!profileId || profileId === 'undefined') {
+                console.warn('[AudioEngine] Stream failed but no profileId is available; cannot advance');
+                return;
+            }
+
+            if (window.showToast) {
+                window.showToast('Could not play this song — skipping', 'warning', 4000);
+            }
+
+            // Same request the natural-end handler makes, carrying the failed
+            // song so the server can deduplicate against its own advance.
+            fetch(`/api/music/playback/next/${profileId}`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({endedSongId: failedSongId}),
+                credentials: 'include'
+            }).catch(err => console.error('[AudioEngine] error-recovery next request failed', err));
         },
 
         /**
@@ -1318,6 +1398,10 @@
                     clearTimeout(this._scheduledLaunchTimer);
                     this._scheduledLaunchTimer = null;
                 }
+                // The user may have moved the volume slider while the fade was
+                // pending; setVolume() held that value in _pendingVolume because
+                // the gain nodes had curves on them. Do not throw it away on abort.
+                const pendingVolume = this._pendingVolume;
                 this._fadeToken++;                 // invalidate finalize + watchdog
                 this._abortCurrentFade = null;
                 this._isCrossfading = false;
@@ -1366,6 +1450,21 @@
                     // plan has preloaded a different one into that deck.
                     if (nextPlayer && String(nextPlayer._currentSongId) === String(songId)) {
                         this._unloadPlayer(nextPlayer, 'crossfade abort');
+                    }
+                }
+
+                // Apply a volume change that was held back during the fade to
+                // whichever deck ended up audible.
+                if (pendingVolume !== null && pendingVolume !== undefined) {
+                    const level = window.Helpers.clamp(pendingVolume, 0, 1);
+                    const audibleGain = this.getActiveGain();
+                    if (this.ctx && audibleGain) {
+                        const now = this.ctx.currentTime;
+                        audibleGain.gain.cancelScheduledValues(now);
+                        audibleGain.gain.setValueAtTime(Math.max(0.0001, level), now);
+                    } else {
+                        const audible = this.getActivePlayer();
+                        if (audible) audible.volume = level;
                     }
                 }
 
