@@ -639,42 +639,40 @@
          * A failed stream used to be logged and nothing else: the player stayed
          * silent while the UI and the server still said "playing", and only a
          * manual skip got out of it (the video player has PlayerRecovery for
-         * this; the music engine had no equivalent). Advance the way a natural
-         * end does, but bounded — a dead server must not burn through the whole
-         * queue. Skips are limited to STREAM_ERROR_SKIP_LIMIT per
-         * STREAM_ERROR_WINDOW_MS, after which playback is parked (playing=false)
-         * and the failure is surfaced instead of silently skipping forever.
+         * this; the music engine had no equivalent). Now the same source is
+         * retried once (a transient stream failure must not cut the track) and
+         * only then is the song skipped, bounded — a dead server must not burn
+         * through the whole queue. Skips are limited to STREAM_ERROR_SKIP_LIMIT
+         * per STREAM_ERROR_WINDOW_MS, after which playback is parked
+         * (playing=false) and the failure is surfaced.
          */
         STREAM_ERROR_SKIP_LIMIT: 3,
         STREAM_ERROR_WINDOW_MS: 30000,
+        STREAM_ERROR_RETRY_MS: 6000,
         _streamErrorCount: 0,
         _streamErrorAt: 0,
 
-        _handleStreamError: function(el) {
-            if (window.videoPlaying) return;
-            // A preload (inactive deck) failing is covered by its own timeout and
-            // must not advance playback.
-            if (!el || el !== this.getActivePlayer()) return;
-            if (this._isCrossfading ||
-                    (window.SynchronizationManager && window.SynchronizationManager.getFlag('isCrossfading'))) return;
-
-            const mediaError = el.error;
-            // Loading is also aborted on purpose (unload, source swap, recycle):
-            // only a real decode/network failure is worth recovering from.
-            if (!mediaError || mediaError.code === 1) return;
-
+        _countStreamFailure: function() {
             const now = Date.now();
             if (now - this._streamErrorAt > this.STREAM_ERROR_WINDOW_MS) {
                 this._streamErrorCount = 0;
             }
             this._streamErrorAt = now;
             this._streamErrorCount++;
+            return this._streamErrorCount;
+        },
 
-            const failedSongId = el._currentSongId != null ? String(el._currentSongId) : null;
+        /** Advance past a song whose stream cannot be played. */
+        _skipFailedSong: function(el, failedSongId) {
+            if (el) {
+                el._streamRetriedFor = null;
+                el._streamRetryToken = (el._streamRetryToken || 0) + 1;
+            }
+            const count = this._countStreamFailure();
             console.error('[AudioEngine] Stream failed for song ' + (failedSongId || '?') +
-                ' (MediaError ' + mediaError.code + '), consecutive: ' + this._streamErrorCount);
+                ', consecutive: ' + count);
 
-            if (this._streamErrorCount > this.STREAM_ERROR_SKIP_LIMIT) {
+            if (count > this.STREAM_ERROR_SKIP_LIMIT) {
                 console.error('[AudioEngine] Too many consecutive stream failures; stopping automatic skip');
                 if (window.showToast) {
                     window.showToast('Playback failed — check the file or the server', 'error', 6000);
@@ -710,6 +708,66 @@
                 body: JSON.stringify({endedSongId: failedSongId}),
                 credentials: 'include'
             }).catch(err => console.error('[AudioEngine] error-recovery next request failed', err));
+        },
+
+        _handleStreamError: function(el) {
+            if (window.videoPlaying) return;
+            // A preload (inactive deck) failing is covered by its own timeout and
+            // must not advance playback.
+            if (!el || el !== this.getActivePlayer()) return;
+            if (this._isCrossfading ||
+                    (window.SynchronizationManager && window.SynchronizationManager.getFlag('isCrossfading'))) return;
+
+            // Loading is aborted on purpose on unload/recycle (no src) and by
+            // code 1 (MEDIA_ERR_ABORTED); a src-less play() after the video guard
+            // also lands here. None of those mean the stream is broken.
+            const mediaError = el.error;
+            if (!mediaError || mediaError.code === 1) return;
+            if (!el.src) return;
+
+            const failedSongId = el._currentSongId != null ? String(el._currentSongId) : null;
+
+            // One retry per song before cutting it. A successful start does not
+            // clear the flag, so a file that dies repeatedly cannot loop: the
+            // second failure for the same song always skips.
+            if (failedSongId && el._streamRetriedFor !== failedSongId) {
+                el._streamRetriedFor = failedSongId;
+                const resumeAt = isFinite(el.currentTime) ? el.currentTime : 0;
+                const retryUrl = el.src;
+                const token = (el._streamRetryToken = (el._streamRetryToken || 0) + 1);
+                console.warn('[AudioEngine] Stream error for song ' + failedSongId +
+                    ' (MediaError ' + mediaError.code + '); retrying once at ' + resumeAt.toFixed(1) + 's');
+
+                try {
+                    el.onloadedmetadata = () => {
+                        try {
+                            el.currentTime = resumeAt;
+                        } catch (err) {
+                            console.warn('[AudioEngine] retry seek failed', err);
+                        }
+                    };
+                    el.src = retryUrl;
+                    el.load();
+                } catch (err) {
+                    console.warn('[AudioEngine] retry reload failed', err);
+                }
+                this._startPlayback(el, 'stream-error-retry');
+
+                // A retry that never starts (stall, or a play() that rejects
+                // without firing error) must still end at the skip.
+                setTimeout(() => {
+                    if (el._streamRetryToken !== token) return;   // superseded by a new load
+                    if (el !== this.getActivePlayer()) return;
+                    if (this._isCrossfading ||
+                            (window.SynchronizationManager && window.SynchronizationManager.getFlag('isCrossfading'))) return;
+                    if (!el.paused) return;
+                    console.warn('[AudioEngine] Stream retry did not start for song ' + failedSongId + '; skipping');
+                    this._skipFailedSong(el, failedSongId);
+                }, this.STREAM_ERROR_RETRY_MS);
+                return;
+            }
+
+            this._skipFailedSong(el, failedSongId);
         },
 
         /**
@@ -909,6 +967,9 @@
                 player.removeAttribute('src');
                 player._currentSongId = null;
                 player._djTransitioned = false;
+                // Cancel any pending stream-error retry watchdog for this deck.
+                player._streamRetriedFor = null;
+                player._streamRetryToken = (player._streamRetryToken || 0) + 1;
                 player.load();
             } catch (err) {
                 console.warn('AudioEngine: unload failed for ' + (player.id || 'audio element') + ' (' + (reason || 'unknown') + ')', err);
@@ -2078,6 +2139,12 @@
             }
             player.playbackRate = 1.0;
             player._djRate = 1.0;
+            // New song: forget the one-shot stream-error retry budget and cancel
+            // any retry watchdog still armed for the previous song.
+            if (String(player._currentSongId) !== String(currentSong.id)) {
+                player._streamRetriedFor = null;
+                player._streamRetryToken = (player._streamRetryToken || 0) + 1;
+            }
             player._currentSongId = currentSong.id;
             
             // Apply the resume position and publish the new source state. Run from
