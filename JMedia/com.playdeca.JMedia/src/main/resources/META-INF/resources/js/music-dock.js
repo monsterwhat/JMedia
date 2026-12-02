@@ -952,7 +952,7 @@
         if (!settingsLoaded && !settingsLoading) {
             settingsLoading = true;
             ensureAdminVisibility()
-                .then(function() { return loadFragment('/views/settings.html?v=10', settingsContent, 'Loading settings…'); })
+                .then(function() { return loadFragment('/views/settings.html?v=11', settingsContent, 'Loading settings…'); })
                 .then(function(ok) {
                     settingsLoading = false;
                     if (!ok) return;

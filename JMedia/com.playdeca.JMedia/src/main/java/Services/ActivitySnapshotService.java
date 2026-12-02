@@ -44,6 +44,7 @@ public class ActivitySnapshotService {
     @Inject ProfileService profileService;
     @Inject VideoService videoService;
     @Inject SystemInfoService systemInfoService;
+    @Inject NetworkStatsService networkStatsService;
     @Inject ProgressivePlaybackRegistry progressivePlaybackRegistry;
     @Inject LivePlaybackRegistry livePlaybackRegistry;
     @Inject AdminAuditService adminAuditService;
@@ -103,6 +104,7 @@ public class ActivitySnapshotService {
         summary.put("sessions", sessions.size());
         summary.put("clients", clients.size());
         summary.put("transcodes", transcodingService.getActiveTranscodeCount());
+        summary.put("streamingKbps", streamingKbps(sessions));
         root.put("summary", summary);
 
         try {
@@ -117,6 +119,7 @@ public class ActivitySnapshotService {
         transcoding.put("active", activeTranscodes);
         root.put("transcoding", transcoding);
         root.put("audit", adminAuditService.recent());
+        root.put("network", networkStatsService.snapshot());
 
         return root;
     }
@@ -688,6 +691,35 @@ public class ActivitySnapshotService {
             LOG.debug("Activity: could not parse resolution {}", resolution, e);
             return null;
         }
+    }
+
+    private static long streamingKbps(List<Map<String, Object>> sessions) {
+        long total = 0;
+        for (Map<String, Object> session : sessions) {
+            boolean active = Boolean.TRUE.equals(session.get("playing"))
+                    || Boolean.TRUE.equals(session.get("transportActive"))
+                    || (session.get("encoders") instanceof Number n && n.intValue() > 0);
+            if (!active) continue;
+            if (!(session.get("quality") instanceof Map<?, ?> quality)) continue;
+            Long kbps = firstKbps(quality);
+            if (kbps != null) total += kbps;
+        }
+        return total;
+    }
+
+    private static Long firstKbps(Map<?, ?> quality) {
+        if (quality.get("output") instanceof Map<?, ?> output
+                && output.get("kbps") instanceof Number n) {
+            return n.longValue();
+        }
+        if (quality.get("kbps") instanceof Number n) {
+            return n.longValue();
+        }
+        if (quality.get("source") instanceof Map<?, ?> source
+                && source.get("kbps") instanceof Number n) {
+            return n.longValue();
+        }
+        return null;
     }
 
     private static Long asLong(Object value) {

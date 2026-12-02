@@ -72,6 +72,16 @@
         return (value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)) + ' ' + units[unit];
     }
 
+    function fmtRate(bps) {
+        if (bps === null || bps === undefined) return '\u2014';
+        const n = Number(bps);
+        if (!isFinite(n)) return '\u2014';
+        if (n >= 1e9) return (n / 1e9).toFixed(1) + ' Gbps';
+        if (n >= 1e6) return (n / 1e6).toFixed(1) + ' Mbps';
+        if (n >= 1e3) return Math.round(n / 1e3) + ' kbps';
+        return Math.round(n) + ' bps';
+    }
+
     function fmtGb(mb) {
         if (mb === null || mb === undefined) return '—';
         return (mb / 1024).toFixed(1);
@@ -275,11 +285,12 @@
             (note ? '<span class="act-stat-note">' + esc(note) + '</span>' : '') + '</div>';
     }
 
-    function renderSystem(system, transcoding) {
+    function renderSystem(system, transcoding, network) {
         const el = document.getElementById('activitySystem');
         if (!el) return;
         const s = system || {};
         const stats = (transcoding && transcoding.stats) || {};
+        const net = network || {};
         const ramNote = s.ramTotalMb
             ? (s.ramAvailableMb != null ? fmtGb(s.ramAvailableMb) + ' GB available \u00b7 ' : '') +
               (s.ramUsedPct != null ? s.ramUsedPct + '% used' : '')
@@ -302,9 +313,14 @@
                 ? fmtGb(s.ramUsedMb) + ' / ' + fmtGb(s.ramTotalMb) + ' GB' : '\u2014', ramNote),
             stat('App RAM', s.heapMaxMb ? fmtGb(s.heapUsedMb) + ' / ' + fmtGb(s.heapMaxMb) + ' GB' : '\u2014', appNote),
             stat('Transcodes', stats.activeTranscodes != null ? stats.activeTranscodes : 0,
-                (stats.activeProcesses || 0) + ' processes'),
-            stat('Failures', stats.failureCount != null ? stats.failureCount : 0,
-                (stats.oomCount || 0) + ' OOM \u00b7 ' + (stats.retryCount || 0) + ' retries'),
+                (stats.activeProcesses || 0) + ' processes \u00b7 ' + (stats.failureCount || 0) + ' failures'),
+            stat('Bandwidth',
+                net.uploadBps != null
+                    ? '\u2191 ' + fmtRate(net.uploadBps) + ' \u00b7 \u2193 ' + fmtRate(net.downloadBps)
+                    : '\u2014',
+                net.uploadTotalBytes != null
+                    ? fmtBytes(net.uploadTotalBytes) + ' up \u00b7 ' + fmtBytes(net.downloadTotalBytes) + ' down'
+                    : ''),
             stat('Databases', fmtBytes(dbTotal), dbCount + ' H2 file' + (dbCount === 1 ? '' : 's'))
         ].join('');
 
@@ -356,8 +372,10 @@
         const summary = document.getElementById('activityLiveSummary');
         if (summary) {
             const playing = sessions.filter(s => s.playing).length;
+            const kbps = (state.snapshot && state.snapshot.summary && state.snapshot.summary.streamingKbps) || 0;
             summary.textContent = sessions.length + ' session' + (sessions.length === 1 ? '' : 's') +
-                ' \u00b7 ' + playing + ' playing';
+                ' \u00b7 ' + playing + ' playing \u00b7 ' +
+                (kbps ? '\u2248 ' + fmtRate(kbps * 1000) : 'idle');
         }
     }
 
@@ -403,7 +421,7 @@
 
     function render(data) {
         state.snapshot = data || {};
-        renderSystem(data.system, data.transcoding);
+        renderSystem(data.system, data.transcoding, data.network);
         renderSessions();
         renderClients();
         renderAudit(data.audit || []);
