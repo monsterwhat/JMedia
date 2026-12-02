@@ -61,4 +61,18 @@ public class ProfileSessionStateService {
         fresh.profileId = profile.id;
         return fresh;
     }
+
+    /**
+     * Startup reconciliation: no video can still be playing when the process
+     * restarts, and no desktop player page is open. Clearing the persisted
+     * flags prevents the UI and the activity board from showing a phantom
+     * "playing" session until a client reports its real state again.
+     */
+    @Transactional
+    public int resetRuntimeFlags() {
+        return em.createQuery(
+                "UPDATE ProfileSessionState s SET s.playing = false, s.desktopPlayerOpen = false "
+                        + "WHERE s.playing = true OR s.desktopPlayerOpen = true")
+                .executeUpdate();
+    }
 }

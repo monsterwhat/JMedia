@@ -82,6 +82,23 @@ public class XtreamSessionService {
     }
 
     /**
+     * Startup reconciliation: a restart destroys every HLS session and its
+     * encoder, so rows left active belong to dead streams. Close them now
+     * instead of waiting for the stale reaper and showing them as live.
+     */
+    @Transactional
+    public int closeActiveOnStartup() {
+        List<XtreamSession> active = XtreamSession.find("active = true").list();
+        for (XtreamSession session : active) {
+            endSession(session, "server-restart");
+        }
+        if (!active.isEmpty()) {
+            LOG.info("Closed {} Xtream sessions left active by a server restart", active.size());
+        }
+        return active.size();
+    }
+
+    /**
      * Refresh the heartbeat of the caller's most recent active live session.
      *
      * <p>The positional parameter used to be declared but never bound, so
