@@ -568,6 +568,41 @@
                     </div>
                 </div>
 
+                <!-- Activity Tab -->
+                <div id="activity" class="tab-pane">
+                    <div class="glass-box p-6">
+                        <div class="level">
+                            <div class="level-left"><h6 class="title is-6">Live Activity</h6>
+                                <span class="tag is-success is-light ml-3" id="activityUpdated">Waiting…</span></div>
+                            <div class="level-right"><button id="activityRefreshBtn" class="button is-info is-small"
+                                onclick="window.ActivityDashboard && window.ActivityDashboard.load()">
+                                <i class="pi pi-refresh mr-1"></i> Refresh</button></div>
+                        </div>
+                        <div class="columns is-multiline" id="activitySummary"></div>
+                        <div id="activityError" style="display:none" class="notification is-danger is-light"></div>
+                        <div class="table-container">
+                            <table class="table is-fullwidth is-hoverable">
+                                <thead><tr><th>Kind</th><th>User</th><th>Item</th><th>Progress</th>
+                                    <th>Quality</th><th>Device</th><th>Activity</th><th>State</th></tr></thead>
+                                <tbody id="activitySessionsBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="glass-box p-6 mt-5">
+                        <h6 class="title is-6">Connected Logins</h6>
+                        <div class="table-container">
+                            <table class="table is-fullwidth is-hoverable">
+                                <thead><tr><th>User</th><th>IP</th><th>Created</th><th>Last Activity</th></tr></thead>
+                                <tbody id="activityClientsBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="glass-box p-6 mt-5">
+                        <h6 class="title is-6">Server &amp; Transcoding</h6>
+                        <div class="columns is-multiline" id="activitySystem"></div>
+                    </div>
+                </div>
+
                 <!-- Xtream Categories Tab -->
                 <div id="xtream-categories" class="tab-pane">
                     <div class="glass-box p-6">

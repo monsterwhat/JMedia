@@ -466,6 +466,7 @@
                             'library-management': 'Library', 'import-installation': 'Import Setup',
                             'playlist-creator': 'Playlists',
                             'user-management': 'Users', 'session-management': 'Sessions',
+                            'activity': 'Activity',
                             'xtream-categories': 'Xtream Categories',
                             'ai-subtitle-generator': 'AI Subtitles', 'sync-configuration': 'Sync'
                         };
@@ -490,6 +491,15 @@
                             });
                         } else {
                             console.error('[Settings] window.loadSessions is not defined!');
+                        }
+                    }
+                    if (target === 'activity') {
+                        if (window.ActivityDashboard) {
+                            requestAnimationFrame(() => {
+                                requestAnimationFrame(() => window.ActivityDashboard.load());
+                            });
+                        } else {
+                            console.error('[Settings] window.ActivityDashboard is not defined!');
                         }
                     }
                     if (target === 'sync-configuration') {
