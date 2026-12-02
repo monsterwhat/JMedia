@@ -6,6 +6,7 @@ import Models.DTOs.PlaybackNextRequest;
 import Models.Music.PlaybackState;
 import Models.Settings.Profile;
 import Controllers.PlaybackController;
+import Services.ListeningPresenceService;
 import Services.SettingsService;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
@@ -30,8 +31,18 @@ public class PlaybackAPI {
     @Inject
     private SettingsService settingsService;
 
+    @Inject
+    private ListeningPresenceService listeningPresenceService;
+
     private Profile getUserProfile(HttpHeaders headers) {
-        return settingsService.getActiveProfileFromHeaders(headers);
+        Profile profile = settingsService.getActiveProfileFromHeaders(headers);
+        // Every authenticated music API call proves a client is listening: the
+        // presence service uses this to avoid auto-pausing playback when the
+        // WebSocket cannot connect (it polls this API over HTTP instead).
+        if (profile != null) {
+            listeningPresenceService.markHttpActivity(profile.id);
+        }
+        return profile;
     }
 
     @GET

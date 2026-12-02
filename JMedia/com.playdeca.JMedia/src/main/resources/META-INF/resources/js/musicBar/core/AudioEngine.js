@@ -714,7 +714,7 @@
             }).catch(err => console.error('[AudioEngine] error-recovery next request failed', err));
         },
 
-        _handleStreamError: function(el) {
+        _handleStreamError: function(el, serverVerified) {
             if (window.videoPlaying) return;
             // A preload (inactive deck) failing is covered by its own timeout and
             // must not advance playback.
@@ -733,9 +733,18 @@
 
             // While the server is unreachable (restart, network drop) a stream
             // failure is expected; skipping would burn through the queue. Wait for
-            // the socket to come back and resume this song where it stopped.
-            if (this._isServerUnreachable()) {
-                this._waitForServerAndResume(el, failedSongId);
+            // the server to come back and resume this song where it stopped.
+            // A closed WebSocket is not proof on its own: a proxy can block
+            // upgrades while HTTP (the stream) still works, so confirm over HTTP
+            // before parking the track.
+            if (!serverVerified && this._isServerUnreachable()) {
+                this._probeServer().then((up) => {
+                    if (up) {
+                        this._handleStreamError(el, true);
+                    } else {
+                        this._waitForServerAndResume(el, failedSongId);
+                    }
+                });
                 return;
             }
 
@@ -787,24 +796,63 @@
         /** True when the music server cannot be reached right now. */
         _isServerUnreachable: function() {
             const ws = window.WebSocketManager;
-            if (ws && ws.connected === false) return true;
+            if (ws && ws.connected === true) return false;
             return !!(window.StateManager
                 && typeof window.StateManager.isCurrentlyOffline === 'function'
                 && window.StateManager.isCurrentlyOffline());
         },
 
+        /**
+         * Ask the server over HTTP whether it is up. The WebSocket is the usual
+         * signal, but a proxy can refuse upgrades (or a dev-mode restart loop can
+         * keep dropping them) while every HTTP request, including the music
+         * stream, still works. Treats 4xx as reachable (the server answered) and
+         * 5xx as down (the app behind the proxy is not serving).
+         */
+        _probeServer: function() {
+            const profileId = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (!profileId || profileId === 'undefined') return Promise.resolve(false);
+            const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => {
+                try {
+                    controller.abort();
+                } catch (err) {
+                    console.warn('[AudioEngine] server probe abort failed', err);
+                }
+            }, 4000) : null;
+            const done = () => {
+                if (timer) clearTimeout(timer);
+            };
+            return fetch('/api/music/playback/state/' + profileId + '?_=' + Date.now(), {
+                method: 'GET',
+                cache: 'no-store',
+                credentials: 'same-origin',
+                signal: controller ? controller.signal : undefined
+            }).then((res) => {
+                done();
+                return !!res && res.status > 0 && res.status < 500;
+            }).catch((err) => {
+                done();
+                window.Helpers?.log?.('[AudioEngine] Server probe failed: ' +
+                    (err && err.message ? err.message : err));
+                return false;
+            });
+        },
+
         _cancelOfflineResume: function() {
             if (!this._offlineResume) return;
             clearTimeout(this._offlineResume.timer);
+            if (this._offlineResume.probeTimer) clearInterval(this._offlineResume.probeTimer);
             window.removeEventListener('websocketConnected', this._offlineResume.onBack);
             this._offlineResume = null;
         },
 
         /**
-         * Wait for the music socket to come back, then reload the failed song at
+         * Wait for the music server to come back, then reload the failed song at
          * the position it stopped at. Bounded: after STREAM_ERROR_OFFLINE_WAIT_MS
          * the normal skip path runs, so a permanently dead server cannot hold the
-         * player forever.
+         * player forever. The socket event is the fast path; an HTTP probe every
+         * few seconds covers a client whose WebSocket never connects.
          */
         _waitForServerAndResume: function(el, songId) {
             if (!songId) return;
@@ -818,6 +866,7 @@
             const finish = () => {
                 if (!self._offlineResume) return;
                 clearTimeout(self._offlineResume.timer);
+                if (self._offlineResume.probeTimer) clearInterval(self._offlineResume.probeTimer);
                 window.removeEventListener('websocketConnected', self._offlineResume.onBack);
                 self._offlineResume = null;
             };
@@ -857,7 +906,13 @@
 
             console.warn('[AudioEngine] Stream failed while the server is unreachable; waiting to resume song ' +
                 songId + ' at ' + resumeAt.toFixed(1) + 's');
-            this._offlineResume = { onBack, timer };
+            const probeTimer = setInterval(() => {
+                if (!self._offlineResume) return;
+                self._probeServer().then((up) => {
+                    if (up) onBack();
+                });
+            }, 5000);
+            this._offlineResume = { onBack, timer, probeTimer };
             window.addEventListener('websocketConnected', onBack);
         },
 

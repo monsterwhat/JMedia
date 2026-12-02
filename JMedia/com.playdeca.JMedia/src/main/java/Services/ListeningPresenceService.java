@@ -31,6 +31,22 @@ public class ListeningPresenceService {
 
     private final Map<Long, Long> zeroSince = new ConcurrentHashMap<>();
 
+    // Last time any HTTP request for the profile reached the music API. A
+    // client whose WebSocket cannot connect (proxy blocking upgrades, a dev-mode
+    // restart loop, a middlebox) is still a live listener: its polls and its
+    // play/pause/seek calls prove someone is there, and the music stream is an
+    // ordinary HTTP response that keeps playing. Without this, the first 30 s
+    // with zero socket sessions paused playback under the client's feet.
+    private final Map<Long, Long> lastHttpActivity = new ConcurrentHashMap<>();
+
+    /** Record that a client for this profile just made a music API request. */
+    public void markHttpActivity(Long profileId) {
+        if (profileId == null) {
+            return;
+        }
+        lastHttpActivity.put(profileId, System.currentTimeMillis());
+    }
+
     @Scheduled(every = "5s")
     public void enforceListenerPresence() {
         long now = System.currentTimeMillis();
@@ -38,6 +54,12 @@ public class ListeningPresenceService {
         for (Long profileId : playing) {
             int listeners = webSocketManager.getMusicSessionCount(profileId);
             if (listeners > 0) {
+                zeroSince.remove(profileId);
+                continue;
+            }
+            Long lastHttp = lastHttpActivity.get(profileId);
+            if (lastHttp != null && now - lastHttp < GRACE_MS) {
+                // The socket is gone but the client is clearly alive.
                 zeroSince.remove(profileId);
                 continue;
             }

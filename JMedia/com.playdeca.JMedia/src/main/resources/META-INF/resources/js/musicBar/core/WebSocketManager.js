@@ -344,6 +344,11 @@
             }
             
             this.scheduleReconnect();
+
+            // Keep a slow HTTP sync (and presence) alive while the socket is
+            // down. The music stream is ordinary HTTP, so playback can continue
+            // even when WebSocket upgrades are blocked; onOpen stops this again.
+            this.startPolling();
             
             window.dispatchEvent(new CustomEvent('websocketDisconnected', {
                 detail: { timestamp: Date.now(), code, reason }
@@ -441,10 +446,17 @@
             // itself (/transition-started, /next both got the 502). A frame that
             // raced the recovery (resync, second broadcast of the same boot)
             // still carries the same forced pause and must not undo it either.
+            //
+            // An HTTP resync while the socket itself is down is also untrusted
+            // for pausing: the server may have reloaded a forced-paused snapshot
+            // and the client cannot receive the corrected state until the socket
+            // is back. Keeping the local deck is the safe direction there.
+            const fromResync = message._resync === true;
             const serverRestarted = this._isServerRestartedFrame(state);
             const localPlaying = this._localIntentWasPlaying();
             const restartReset = state.playing !== true && localPlaying
-                && (serverRestarted || this._suppressRestartPause());
+                && (serverRestarted || this._suppressRestartPause()
+                    || (fromResync && this.connected !== true));
             const deckSongId = restartReset ? this._getDeckSongId() : null;
             const staleSong = restartReset && deckSongId != null
                 && String(state.currentSongId) !== deckSongId;
@@ -751,19 +763,19 @@
                                     // Only use server state if it's newer than localStorage
                                     if (serverAge < localStorageAge) {
                                         window.Helpers.log('WebSocketManager: server state is newer - overriding localStorage');
-                                        this.processStateMessage({ type: 'state', payload: payload });
+                                        this.processStateMessage({ type: 'state', payload: payload, _resync: true });
                                     } else {
                                         window.Helpers.log('WebSocketManager: server state is older - using localStorage state');
                                     }
                                 } else {
                                     // No localStorage state - use server state
                                     window.Helpers.log('WebSocketManager: no localStorage state - applying server state');
-                                    this.processStateMessage({ type: 'state', payload: payload });
+                                    this.processStateMessage({ type: 'state', payload: payload, _resync: true });
                                 }
                             } else {
                                 // No timestamp available - apply state anyway (first load / fresh state)
                                 window.Helpers.log('WebSocketManager: no timestamp on payload - applying server state directly');
-                                this.processStateMessage({ type: 'state', payload: payload });
+                                this.processStateMessage({ type: 'state', payload: payload, _resync: true });
                             }
                         })
                         .catch((err) => {
