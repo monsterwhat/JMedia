@@ -44,6 +44,7 @@ public class ActivitySnapshotService {
     @Inject VideoService videoService;
     @Inject SystemInfoService systemInfoService;
     @Inject ProgressivePlaybackRegistry progressivePlaybackRegistry;
+    @Inject AdminAuditService adminAuditService;
 
     public Map<String, Object> snapshot() {
         Map<String, Object> root = new LinkedHashMap<>();
@@ -107,6 +108,7 @@ public class ActivitySnapshotService {
         transcoding.put("stats", transcodingService.getStats());
         transcoding.put("active", transcodingService.snapshotActive());
         root.put("transcoding", transcoding);
+        root.put("audit", adminAuditService.recent());
 
         return root;
     }
@@ -292,6 +294,7 @@ public class ActivitySnapshotService {
                     row.put("username", xs.username);
                     row.put("xtreamType", xs.type);
                     row.put("streamId", xs.streamId);
+                    row.put("xtreamSessionId", xs.sessionId);
                     row.put("title", xs.title != null && !xs.title.isBlank() ? xs.title : "#" + xs.streamId);
                     row.put("ip", xs.ipAddress);
                     row.put("userAgent", xs.userAgent);
@@ -405,6 +408,7 @@ public class ActivitySnapshotService {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("key", "login:" + session.sessionId);
                 row.put("kind", "login");
+                row.put("sessionId", session.sessionId);
                 row.put("username", session.username);
                 row.put("ip", session.ipAddress);
                 row.put("device", session.userAgent);

@@ -174,7 +174,7 @@
             container.innerHTML = this.getViewSkeleton(viewName);
 
             try {
-                const response = await fetch(`/views/${viewName}.html?v=2`);
+                const response = await fetch(`/views/${viewName}.html?v=3`);
                 if (navGen !== this._navGen) {
                     if (this._loadingView === viewName) this._loadingView = null;
                     return;

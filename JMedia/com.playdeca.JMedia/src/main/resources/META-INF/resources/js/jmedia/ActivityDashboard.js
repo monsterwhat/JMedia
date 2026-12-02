@@ -14,6 +14,15 @@
         return div.innerHTML;
     }
 
+    function escAttr(value) {
+        if (JMedia.Helpers && typeof JMedia.Helpers.escapeAttr === 'function') {
+            return JMedia.Helpers.escapeAttr(value);
+        }
+        if (value === null || value === undefined) return '';
+        return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
     function fmtTime(seconds) {
         if (seconds === null || seconds === undefined || !isFinite(seconds) || seconds < 0) return '—';
         const total = Math.floor(seconds);
@@ -86,6 +95,23 @@
         return bits.length ? bits.join(' · ') : '—';
     }
 
+    function stopButton(kind, id) {
+        if (!kind || !id) return '—';
+        return '<button class="button is-small is-danger is-light" data-stop="' + escAttr(kind) +
+            '" data-id="' + escAttr(id) + '">Stop</button>';
+    }
+
+    function stopTarget(s) {
+        // Only surface a control when the server can actually cut the playback:
+        // destroying an HLS session ends it, while an in-flight progressive
+        // download of the raw file would keep going.
+        if (s.kind === 'xtream') {
+            return s.sessionId && s.xtreamSessionId ? { kind: 'xtream', id: s.xtreamSessionId } : null;
+        }
+        if (s.transport === 'hls' && s.sessionId) return { kind: 'hls', id: s.sessionId };
+        return null;
+    }
+
     function sessionRow(s) {
         const kind = s.kind || 'stream';
         const icon = kind === 'music' ? 'pi-volume-up' : kind === 'xtream' ? 'pi-globe' : 'pi-video';
@@ -107,10 +133,11 @@
             : '<span class="tag is-light">Paused</span>';
         if (s.stale) status += ' <span class="tag is-warning">stale</span>';
         if (s.transport) status += ' <span class="tag is-light">' + esc(s.transport) + '</span>';
+        const target = stopTarget(s);
         return '<tr><td><span class="tag is-light"><i class="pi ' + icon + ' mr-1"></i>' + esc(kind) + '</span></td>' +
             '<td>' + user + '</td><td>' + title + subtitle + '</td><td>' + esc(progress) + '</td>' +
             '<td>' + esc(quality(s.quality)) + '</td><td>' + device + '</td><td>' + activity + '</td>' +
-            '<td>' + status + '</td></tr>';
+            '<td>' + status + '</td><td>' + (target ? stopButton(target.kind, target.id) : '—') + '</td></tr>';
     }
 
     function renderSystem(system, transcoding) {
@@ -145,7 +172,7 @@
         if (body) {
             body.innerHTML = sessions.length
                 ? sessions.map(sessionRow).join('')
-                : '<tr><td colspan="8" class="has-text-centered has-text-grey">Nothing is playing right now</td></tr>';
+                : '<tr><td colspan="9" class="has-text-centered has-text-grey">Nothing is playing right now</td></tr>';
         }
 
         const clients = data.clients || [];
@@ -154,13 +181,16 @@
             clientBody.innerHTML = clients.length
                 ? clients.map(c => {
                     const label = shortUa(c.device || c.userAgent);
+                    const action = c.kind === 'login' && c.sessionId ? stopButton('login', c.sessionId) : '—';
                     return '<tr><td>' + esc(c.username || 'Unknown') + '</td><td><code>' + esc(c.ip || '—') +
                         '</code></td><td>' + (label ? esc(label) : '—') + '</td><td>' +
-                        esc(fmtAgo(c.createdAt)) + '</td><td>' + esc(fmtAgo(c.lastActivity)) + '</td></tr>';
+                        esc(fmtAgo(c.createdAt)) + '</td><td>' + esc(fmtAgo(c.lastActivity)) + '</td><td>' +
+                        action + '</td></tr>';
                 }).join('')
-                : '<tr><td colspan="5" class="has-text-centered has-text-grey">No active logins</td></tr>';
+                : '<tr><td colspan="6" class="has-text-centered has-text-grey">No active logins</td></tr>';
         }
 
+        renderAudit(data.audit);
         renderSystem(data.system, data.transcoding);
 
         const stamp = document.getElementById('activityUpdated');
@@ -171,6 +201,55 @@
         const pane = document.getElementById('activity');
         return !!pane && pane.classList.contains('is-active') && pane.offsetParent !== null &&
             document.visibilityState === 'visible';
+    }
+
+    function renderAudit(entries) {
+        const el = document.getElementById('activityAuditBody');
+        if (!el) return;
+        const rows = entries || [];
+        el.innerHTML = rows.length
+            ? rows.map(e => '<tr><td>' + esc(new Date(e.at || Date.now()).toLocaleTimeString()) + '</td><td>' +
+                esc(e.admin || '—') + '</td><td><code>' + esc(e.action || '—') + '</code></td><td>' +
+                esc(e.target || '—') + '</td><td>' + esc(e.ip || '—') + '</td></tr>').join('')
+            : '<tr><td colspan="5" class="has-text-centered has-text-grey">No admin actions this run</td></tr>';
+    }
+
+    const STOP_LABEL = { hls: 'HLS playback', xtream: 'Xtream playback', login: 'login session' };
+
+    function stopAction(kind, id) {
+        if (!kind || !id) return;
+        if (!window.confirm('Stop this ' + (STOP_LABEL[kind] || kind) + '?')) return;
+        const error = document.getElementById('activityError');
+        fetch('/api/admin/activity/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id) + '/stop', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store'
+        })
+            .then(res => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json().catch(() => ({}));
+            })
+            .then(() => tick())
+            .catch(err => {
+                console.error('[Activity] stop failed:', err);
+                if (error) {
+                    error.textContent = 'Could not stop that session: ' + (err && err.message ? err.message : err);
+                    error.style.display = 'block';
+                }
+            });
+    }
+
+    function bindStopHandlers() {
+        ['activitySessionsBody', 'activityClientsBody'].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (!el || el.dataset.stopBound === '1') return;
+            el.dataset.stopBound = '1';
+            el.addEventListener('click', function (event) {
+                const button = event.target.closest ? event.target.closest('button[data-stop]') : null;
+                if (!button) return;
+                stopAction(button.getAttribute('data-stop'), button.getAttribute('data-id'));
+            });
+        });
     }
 
     function tick() {
@@ -198,6 +277,7 @@
 
     function start() {
         stop();
+        bindStopHandlers();
         tick();
         state.timer = setInterval(tick, 5000);
     }
@@ -209,5 +289,5 @@
         }
     }
 
-    window.ActivityDashboard = { load: start, start: start, stop: stop };
+    window.ActivityDashboard = { load: start, start: start, stop: stop, stopSession: stopAction };
 })(window);

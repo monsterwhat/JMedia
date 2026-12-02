@@ -231,6 +231,14 @@ public class XtreamSessionService {
     }
 
     @Transactional
+    public XtreamSession findBySessionId(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        return XtreamSession.findBySessionId(sessionId);
+    }
+
+    @Transactional
     public List<XtreamSession> listRecent(int limit) {
         return XtreamSession.find("order by startedAt desc").page(0, limit).list();
     }

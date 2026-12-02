@@ -583,7 +583,7 @@
                         <div class="table-container">
                             <table class="table is-fullwidth is-hoverable">
                                 <thead><tr><th>Kind</th><th>User</th><th>Item</th><th>Progress</th>
-                                    <th>Quality</th><th>Device</th><th>Activity</th><th>State</th></tr></thead>
+                                    <th>Quality</th><th>Device</th><th>Activity</th><th>State</th><th>Actions</th></tr></thead>
                                 <tbody id="activitySessionsBody"></tbody>
                             </table>
                         </div>
@@ -592,7 +592,7 @@
                         <h6 class="title is-6">Connected Logins</h6>
                         <div class="table-container">
                             <table class="table is-fullwidth is-hoverable">
-                                <thead><tr><th>User</th><th>IP</th><th>Device</th><th>Created</th><th>Last Activity</th></tr></thead>
+                                <thead><tr><th>User</th><th>IP</th><th>Device</th><th>Created</th><th>Last Activity</th><th>Actions</th></tr></thead>
                                 <tbody id="activityClientsBody"></tbody>
                             </table>
                         </div>
@@ -600,6 +600,18 @@
                     <div class="glass-box p-6 mt-5">
                         <h6 class="title is-6">Server &amp; Transcoding</h6>
                         <div class="columns is-multiline" id="activitySystem"></div>
+                    </div>
+                    <div class="glass-box p-6 mt-5">
+                        <div class="level">
+                            <div class="level-left"><h6 class="title is-6">Recent Admin Actions</h6></div>
+                            <div class="level-right"><span class="is-size-7 has-text-grey">Current server run only</span></div>
+                        </div>
+                        <div class="table-container">
+                            <table class="table is-fullwidth is-hoverable">
+                                <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>IP</th></tr></thead>
+                                <tbody id="activityAuditBody"></tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
 
