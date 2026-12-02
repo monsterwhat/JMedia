@@ -114,7 +114,11 @@
 
     function sessionRow(s) {
         const kind = s.kind || 'stream';
-        const icon = kind === 'music' ? 'pi-volume-up' : kind === 'xtream' ? 'pi-globe' : 'pi-video';
+        const icon = kind === 'music' ? 'pi-volume-up'
+            : kind === 'xtream' ? 'pi-globe'
+            : kind === 'live' ? 'pi-desktop'
+            : kind === 'external' ? 'pi-link'
+            : 'pi-video';
         const user = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '—'));
         const title = esc(s.title || '—');
         const subtitle = s.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(s.subtitle) + '</span>' : '';

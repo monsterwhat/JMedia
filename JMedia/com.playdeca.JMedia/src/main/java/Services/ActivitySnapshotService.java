@@ -4,6 +4,7 @@ import API.WS.WebSocketManager;
 import Controllers.PlaybackController;
 import Models.Settings.Profile;
 import Models.Settings.Session;
+import Models.Settings.User;
 import Models.Settings.XtreamSession;
 import Models.Music.Song;
 import Models.Video.Video;
@@ -44,6 +45,7 @@ public class ActivitySnapshotService {
     @Inject VideoService videoService;
     @Inject SystemInfoService systemInfoService;
     @Inject ProgressivePlaybackRegistry progressivePlaybackRegistry;
+    @Inject LivePlaybackRegistry livePlaybackRegistry;
     @Inject AdminAuditService adminAuditService;
 
     public Map<String, Object> snapshot() {
@@ -81,6 +83,9 @@ public class ActivitySnapshotService {
         appendHlsWithoutState(sessions, profileNames, hls, consumedHls);
         appendProgressiveWithoutState(sessions, profileNames, progressive, consumedProgressive);
         appendXtream(sessions, hlsByXtream);
+
+        List<Map<String, Object>> livePlaybacks = livePlaybackRegistry.snapshot();
+        appendLivePlayback(sessions, livePlaybacks, loadUserNames(livePlaybacks));
         root.put("sessions", sessions);
 
         List<Map<String, Object>> clients = loadClients(profileNames);
@@ -386,6 +391,58 @@ public class ActivitySnapshotService {
             row.put("quality", qualityFromProgressive(video, playback));
             sessions.add(row);
         }
+    }
+
+    /**
+     * Browser Live TV and external videos proxied by
+     * /api/video/external/proxy/stream. There is no persisted session for these,
+     * so the row comes entirely from the in-memory live registry.
+     */
+    private void appendLivePlayback(List<Map<String, Object>> sessions, List<Map<String, Object>> rows,
+                                    Map<Long, String> userNames) {
+        for (Map<String, Object> playback : rows) {
+            String kind = asString(playback.get("kind"));
+            Long userId = asLong(playback.get("userId"));
+            boolean active = Boolean.TRUE.equals(playback.get("active"));
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", "live:" + playback.get("key"));
+            row.put("kind", "live".equals(kind) ? "live" : "external");
+            row.put("transport", kind);
+            row.put("userId", userId);
+            row.put("username", userId != null ? userNames.get(userId) : null);
+            row.put("title", playback.get("title"));
+            row.put("ip", playback.get("ip"));
+            row.put("userAgent", playback.get("userAgent"));
+            row.put("positionSeconds", null);
+            row.put("durationSeconds", null);
+            row.put("playing", active);
+            row.put("transportActive", active);
+            row.put("stale", !active);
+            row.put("startedAt", playback.get("startedAt"));
+            row.put("lastActivity", playback.get("lastActivity"));
+            row.put("transportBytes", playback.get("bytes"));
+            row.put("transportRequests", playback.get("requests"));
+            row.put("quality", Map.of());
+            sessions.add(row);
+        }
+    }
+
+    /** Usernames for the distinct user ids in live rows (one lookup each, never per request). */
+    private Map<Long, String> loadUserNames(List<Map<String, Object>> rows) {
+        Map<Long, String> names = new HashMap<>();
+        for (Map<String, Object> row : rows) {
+            Long userId = asLong(row.get("userId"));
+            if (userId != null) names.putIfAbsent(userId, null);
+        }
+        for (Long userId : new ArrayList<>(names.keySet())) {
+            try {
+                User user = User.findById(userId);
+                if (user != null) names.put(userId, user.getUsername());
+            } catch (RuntimeException e) {
+                LOG.debug("Activity: could not load user {}: {}", userId, e.toString());
+            }
+        }
+        return names;
     }
 
     private static String progressiveKey(Long profileId, Long videoId) {

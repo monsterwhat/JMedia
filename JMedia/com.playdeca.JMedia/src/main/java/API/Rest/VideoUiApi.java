@@ -2225,7 +2225,10 @@ public class VideoUiApi {
         if (streamUrl == null || streamUrl.isBlank()) {
             return "<div class='notification is-danger'>Channel has no stream URL</div>";
         }
-        String proxyUrl = "/api/video/external/proxy/stream?url=" + java.net.URLEncoder.encode(streamUrl, java.nio.charset.StandardCharsets.UTF_8);
+        String proxyUrl = "/api/video/external/proxy/stream?url=" + java.net.URLEncoder.encode(streamUrl, java.nio.charset.StandardCharsets.UTF_8)
+                + "&channelId=" + channel.id
+                + "&title=" + java.net.URLEncoder.encode(
+                        channel.name != null ? channel.name : "Live Channel", java.nio.charset.StandardCharsets.UTF_8);
 
         String defaultPlayer = "simple";
         try {

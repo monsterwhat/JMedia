@@ -347,7 +347,9 @@ class VideoSPA {
 
     buildExternalPlayerHtml(v) {
         /* Default: proxy-stream via SimplePlayer */
-        const proxyUrl = '/api/video/external/proxy/stream?url=' + encodeURIComponent(v.url);
+        const proxyUrl = '/api/video/external/proxy/stream?url=' + encodeURIComponent(v.url)
+            + '&videoId=' + encodeURIComponent(v.id)
+            + '&title=' + encodeURIComponent(v.title || '');
         const alts = v.alternativeUrls && Array.isArray(v.alternativeUrls) && v.alternativeUrls.length > 0
             ? JSON.stringify(v.alternativeUrls).replace(/"/g, '&quot;') : '';
         return `

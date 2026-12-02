@@ -3,22 +3,42 @@ package API.Rest;
 import Models.ExistingVideo;
 import Models.Video.ExternalVideo;
 import Services.ExternalVideoService;
+import Services.LivePlaybackRegistry;
+import Services.SettingsService;
+import Utils.IpResolutionUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Path("/api/video/external")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class VideoExternalAPI {
 
+    private static final Logger LOG = LoggerFactory.getLogger(VideoExternalAPI.class);
+
     @Inject
     ExternalVideoService externalVideoService;
+
+    @Inject
+    LivePlaybackRegistry livePlaybackRegistry;
+
+    @Inject
+    HttpServerRequest vertxRequest;
+
+    @Context
+    HttpHeaders headers;
 
     @Inject @io.quarkus.qute.Location("externalVideoFragment.html")
     io.quarkus.qute.Template externalFragment;
@@ -152,9 +172,27 @@ public class VideoExternalAPI {
     @Produces(MediaType.APPLICATION_OCTET_STREAM)
     public Response proxyStream(@QueryParam("url") String url,
                                 @HeaderParam("Range") String range,
-                                @HeaderParam("User-Agent") String userAgent) {
+                                @HeaderParam("User-Agent") String userAgent,
+                                @QueryParam("channelId") Long channelId,
+                                @QueryParam("videoId") Long videoId,
+                                @QueryParam("title") String title,
+                                @Context ContainerRequestContext requestContext) {
         if (url == null || url.isBlank()) {
             return Response.status(Response.Status.BAD_REQUEST).build();
+        }
+
+        // Diagnostics only: group the playlist/segment/range requests of one
+        // browser playback so the activity board can show Live TV and external
+        // videos. Never used for access control.
+        String safeTitle = sanitizeTitle(title);
+        String trackKind = channelId != null ? "live" : (videoId != null ? "external" : null);
+        Long trackItem = channelId != null ? channelId : videoId;
+        String trackKey = null;
+        String trackQuery = "";
+        if (trackKind != null) {
+            trackKey = livePlaybackRegistry.begin(SettingsService.getCurrentUserId(), trackKind, trackItem,
+                    safeTitle, resolveClientIp(requestContext), userAgent);
+            trackQuery = trackingQuery(trackKind, trackItem, safeTitle);
         }
 
         try {
@@ -261,7 +299,7 @@ public class VideoExternalAPI {
                         rewritten.append(line).append("\n");
                     } else {
                         String absoluteUrl = trimmed.startsWith("http") ? trimmed : baseUrl + trimmed;
-                        rewritten.append(proxyBase).append(java.net.URLEncoder.encode(absoluteUrl, java.nio.charset.StandardCharsets.UTF_8)).append("\n");
+                        rewritten.append(proxyBase).append(java.net.URLEncoder.encode(absoluteUrl, java.nio.charset.StandardCharsets.UTF_8)).append(trackQuery).append("\n");
                     }
                 }
                 return Response.ok(rewritten.toString())
@@ -269,6 +307,9 @@ public class VideoExternalAPI {
                         .build();
             }
 
+            if (trackKey != null) {
+                inputStream = livePlaybackRegistry.countingStream(trackKey, inputStream);
+            }
             rb.entity(inputStream);
             return rb.build();
         } catch (java.net.SocketTimeoutException e) {
@@ -278,6 +319,33 @@ public class VideoExternalAPI {
             return Response.status(Response.Status.BAD_GATEWAY)
                     .entity("Proxy error: " + e.getMessage()).build();
         }
+    }
+
+    private String resolveClientIp(ContainerRequestContext requestContext) {
+        try {
+            return IpResolutionUtils.getClientIp(requestContext, vertxRequest);
+        } catch (RuntimeException e) {
+            LOG.debug("Live playback: could not resolve client IP: {}", e.toString());
+            return null;
+        }
+    }
+
+    private static String sanitizeTitle(String title) {
+        if (title == null) return null;
+        String trimmed = title.trim();
+        if (trimmed.isEmpty()) return null;
+        return trimmed.length() > 200 ? trimmed.substring(0, 200) : trimmed;
+    }
+
+    /** Query suffix appended to rewritten HLS URLs so segment requests keep their identity. */
+    private static String trackingQuery(String kind, Long itemId, String title) {
+        StringBuilder query = new StringBuilder();
+        if (title != null && !title.isBlank()) {
+            query.append("&title=").append(
+                    java.net.URLEncoder.encode(title, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        query.append("&").append("live".equals(kind) ? "channelId" : "videoId").append("=").append(itemId);
+        return query.toString();
     }
 
     // SSRF guard: returns true if hostname resolves to any non-public address
