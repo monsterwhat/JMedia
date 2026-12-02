@@ -69,6 +69,7 @@
                 opts.extraParams.forEach(ep => params.push(ep));
             }
             params.push(`trace=${this._traceId()}`);
+            if (p.profileId) params.push(`profileId=${encodeURIComponent(p.profileId)}`);
             return `/api/video/stream/${p.videoId}.mp4${params.length ? '?' + params.join('&') : ''}`;
         }
 

@@ -7,7 +7,7 @@
 
     <groupId>com.playdeca.jmedia</groupId>
     <artifactId>JMedia</artifactId>
-    <version>1.49.3</version>
+    <version>1.49.4</version>
     <packaging>jar</packaging>
 
     <properties>
