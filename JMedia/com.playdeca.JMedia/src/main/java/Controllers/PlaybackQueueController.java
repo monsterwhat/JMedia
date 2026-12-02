@@ -82,14 +82,22 @@ public void enforceQueueWindow(PlaybackState st) {
         if (st == null) return;
         List<Long> cue = st.getCue();
         if (cue == null || cue.isEmpty()) return;
-        // A playlist queue must keep its own order; refillCueFromPool rebuilds
-        // from the library pool and would replace it.
-        if (st.getCurrentPlaylistId() != null) return;
         int cueIndex = st.getCueIndex();
         if (cueIndex < 0) return;
         // Refill only when the window is truly exhausted (the current song is
         // the last one). Refilling 50 songs early discards the remaining ones.
         if (cue.size() - cueIndex > 1) return;
+
+        // Shuffle OFF: the cue is the source order, so the window can simply be
+        // extended from originalCue with no reordering. Without this, a queue
+        // longer than MAX_QUEUE_AHEAD ("play all" over a large library) drained
+        // its window after ~500 tracks and playback stopped even though the
+        // source still had unplayed songs.
+        if (st.getShuffleMode() == PlaybackState.ShuffleMode.OFF
+                && extendCueFromSource(st, st.getRepeatMode() == PlaybackState.RepeatMode.ALL)) {
+            return;
+        }
+
         boolean shouldRefill = st.getRepeatMode() == PlaybackState.RepeatMode.ALL
                 || st.getShuffleMode() == PlaybackState.ShuffleMode.SMART_SHUFFLE;
         if (!shouldRefill) return;
@@ -98,17 +106,44 @@ public void enforceQueueWindow(PlaybackState st) {
         refillCueFromPool(st, profileId, true);
     }
 
-    public void populateCue(PlaybackState state, List<Long> songIds, Long profileId) {
-        state.setCue(new ArrayList<>(songIds));
-        state.setOriginalCue(new ArrayList<>()); // Clear any previously saved original cue
-        state.setCueIndex(songIds.isEmpty() ? -1 : 0);
-        state.setCurrentSongId(songIds.isEmpty() ? null : songIds.get(0));
-        state.setPlaying(!songIds.isEmpty());
-        state.setCurrentTime(0);
-        enforceQueueWindow(state);
+    /**
+     * Append the next slice of the source list (originalCue) to the active cue.
+     *
+     * enforceQueueWindow() keeps only MAX_QUEUE_AHEAD entries ahead of the current
+     * song so the active cue (and the queue view built from it) stays small. For
+     * a source list longer than that window, the tail has to come back when the
+     * window runs out - in source order, without a refill from the library pool.
+     *
+     * @param wrapWhenExhausted true for Repeat ALL (start the source over at its
+     *        end); Repeat OFF must stop instead
+     * @return true when something was appended
+     */
+    private boolean extendCueFromSource(PlaybackState st, boolean wrapWhenExhausted) {
+        List<Long> orig = st.getOriginalCue();
+        List<Long> cue = st.getCue();
+        if (orig == null || orig.isEmpty() || cue == null || cue.isEmpty()) return false;
+
+        Long currentId = st.getCurrentSongId();
+        int sourceIndex = currentId != null ? orig.indexOf(currentId) : -1;
+        if (sourceIndex < 0) return false;   // current track is not from the source
+
+        List<Long> tail = new ArrayList<>(orig.subList(sourceIndex + 1, orig.size()));
+        if (tail.isEmpty()) {
+            if (!wrapWhenExhausted) return false;
+            tail = new ArrayList<>(orig);
+        }
+
+        java.util.Set<Long> present = new java.util.HashSet<>(cue);
+        int before = cue.size();
+        for (Long id : tail) {
+            if (id != null && present.add(id)) {
+                cue.add(id);
+            }
+        }
+        return cue.size() > before;
     }
 
-public Long advance(PlaybackState state, boolean forward, boolean skippedEarly, boolean manualAdvance, Long profileId) {
+    public Long advance(PlaybackState state, boolean forward, boolean skippedEarly, boolean manualAdvance, Long profileId) {
         return advance(state, forward, skippedEarly, manualAdvance, profileId, 0);
     }
 

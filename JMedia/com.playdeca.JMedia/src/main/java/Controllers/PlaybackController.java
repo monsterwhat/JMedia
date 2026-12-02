@@ -1358,48 +1358,6 @@ public class PlaybackController {
         return findSong(nextSongId);
     }
 
-    public synchronized void replaceQueueWithPlaylist(Playlist playlist, Long profileId) {
-        PlaybackState st = getState(profileId);
-        populateCueFromPlaylist(st, playlist, profileId);
-        updateState(profileId, st, true); // persist + broadcast
-    }
-
-    private void populateCueFromPlaylist(PlaybackState st, Playlist playlist, Long profileId) {
-        if (playlist == null) {
-            // Deselect any playlist
-            st.setCurrentPlaylistId(null);
-
-            List<Long> cue = st.getCue();
-            // If queue is empty, populate with all songs
-            if (cue == null || cue.isEmpty()) {
-                List<Song> allSongs = getSongs();
-                List<Long> allSongIds = allSongs.stream().map(s -> s.id).toList();
-                playbackQueueController.populateCue(st, allSongIds, profileId);
-            }
-
-        } else {
-            // Set the current playlist normally
-            st.setCurrentPlaylistId(playlist.id);
-
-            // Re-fetch playlist with songs to avoid LazyInitializationException
-            Playlist fullPlaylist = findPlaylistWithSongs(playlist.id);
-
-            if (fullPlaylist == null || fullPlaylist.getSongs() == null || fullPlaylist.getSongs().isEmpty()) {
-                playbackQueueController.clear(st, profileId); // clear queue if no songs
-                updateState(profileId, st, true);
-                return;
-            }
-
-            if (fullPlaylist != null) {
-                List<Long> cue = fullPlaylist.getSongs().stream().map(s -> s.id).toList();
-                playbackQueueController.populateCue(st, cue, profileId);
-            } else {
-                // empty playlist → stop playback
-                playbackQueueController.clear(st, profileId);
-            }
-        }
-    }
-
     // -----------------------------
 // Queue management helpers
 // -----------------------------
@@ -1444,16 +1402,6 @@ public class PlaybackController {
         PlaybackState st = getState(profileId);
         playbackQueueController.moveInQueue(st, fromIndex, toIndex, profileId);
         updateState(profileId, st, true);
-    }
-
-    /**
-     * Sets the currently selected playlist for UI purposes only. Does NOT alter
-     * the current queue or playback.
-     */
-    public synchronized void selectPlaylistForBrowsing(Playlist playlist, Long profileId) {
-        PlaybackState st = getState(profileId);
-        st.setCurrentPlaylistId(playlist != null ? playlist.id : null);
-        updateState(profileId, st, true); // only persists & broadcasts selection
     }
 
     /**
