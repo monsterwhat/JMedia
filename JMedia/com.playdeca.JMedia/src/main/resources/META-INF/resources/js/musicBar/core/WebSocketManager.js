@@ -12,6 +12,16 @@
         // Connection state
         connected: false,
         wasConnected: false,
+
+        // Set on every socket open: lets a reconnect be told apart from the
+        // first connect (a restart frame only matters on a reconnect).
+        _reconnect: false,
+        _connectedAt: 0,
+        // Boot id of the server that produced the last state frame. A restart
+        // changes it, which makes "the server reloaded persisted state and
+        // forced playing=false" recognisable without guessing.
+        _lastServerBootId: null,
+        _restartRecoveredAt: 0,
         
         // Reconnection timer
         reconnectTimer: null,
@@ -242,30 +252,73 @@
         },
 
         /**
-         * True when a state frame is the "server just restarted" snapshot: the
-         * socket reconnected moments ago and our deck is still audibly playing
-         * the same song, while the server (which lost its in-memory state and
-         * forced playing=false while loading persistence) says it is paused.
+         * True when this frame comes from a server that restarted since we last
+         * saw its state. A boot id is definitive once both sides have one; for an
+         * older server without it, a reconnect moments ago is the only signal.
          */
-        _isRestartResetFrame: function(state) {
-            if (!this._reconnect || !this._connectedAt) return false;
-            if (Date.now() - this._connectedAt > 15000) return false;
-            const ae = window.AudioEngine;
-            const player = (ae && typeof ae.getActivePlayer === 'function') ? ae.getActivePlayer() : null;
-            if (!player || player.paused) return false;
-            if (state && state.currentSongId != null && player._currentSongId != null
-                    && String(state.currentSongId) !== String(player._currentSongId)) return false;
-            return true;
+        _isServerRestartedFrame: function(state) {
+            const bootId = typeof state.serverBootId === 'string' && state.serverBootId
+                ? state.serverBootId
+                : null;
+            let restarted;
+            if (bootId && this._lastServerBootId) {
+                restarted = bootId !== this._lastServerBootId;
+            } else {
+                restarted = !!(this._reconnect && this._connectedAt
+                    && Date.now() - this._connectedAt <= 15000);
+            }
+            if (bootId) this._lastServerBootId = bootId;
+            return restarted;
         },
 
-        _scheduleRestartReassert: function() {
+        /**
+         * The last local intent was "play". AudioEngine._userPaused is set only
+         * by a real pause (button, media key, remote pause that reached pause());
+         * the element's own paused flag flips when an outage kills its stream and
+         * must not be mistaken for intent - StateManager.playing is flipping in
+         * that case too, which is why it is not the source here.
+         */
+        _localIntentWasPlaying: function() {
+            const ae = window.AudioEngine;
+            if (!ae) return false;
+            if (ae._userPaused === true) return false;
+            const player = typeof ae.getActivePlayer === 'function' ? ae.getActivePlayer() : null;
+            if (!player || player._currentSongId == null) return false;
+            const st = window.StateManager && typeof window.StateManager.getState === 'function'
+                ? window.StateManager.getState()
+                : null;
+            // A page that never played anything on this load (song loaded but
+            // paused because the persisted state was paused) must not be
+            // auto-started: it has no intent to preserve.
+            const playedHere = !!(ae._lastLocalPlayAt && ae._lastLocalPlayAt > 0);
+            return !!(st && st.playing === true) || playedHere;
+        },
+
+        /**
+         * Just after a restart recovery, a resync or a second frame from the
+         * same boot can still carry the forced playing=false. Do not let it
+         * undo a recovery that already resumed the deck.
+         */
+        _suppressRestartPause: function() {
+            return !!(this._restartRecoveredAt && Date.now() - this._restartRecoveredAt <= 5000);
+        },
+
+        /** Song id loaded on the audible deck, or null when it has none. */
+        _getDeckSongId: function() {
+            const ae = window.AudioEngine;
+            const player = (ae && typeof ae.getActivePlayer === 'function') ? ae.getActivePlayer() : null;
+            if (!player || player._currentSongId == null) return null;
+            return String(player._currentSongId);
+        },
+
+        _scheduleRestartReassert: function(serverSongId) {
             if (this._restartReassertTimer) return;
             // Run after this state frame has been applied, so the controller sees
-            // a consistent state before it re-asserts play/position.
+            // a consistent state before it re-asserts song/position/play.
             this._restartReassertTimer = setTimeout(() => {
                 this._restartReassertTimer = null;
                 if (window.PlaybackController && typeof window.PlaybackController.reassertAfterServerRestart === 'function') {
-                    window.PlaybackController.reassertAfterServerRestart();
+                    window.PlaybackController.reassertAfterServerRestart(serverSongId);
                 }
             }, 0);
         },
@@ -379,8 +432,24 @@
             // Check for play/pause conflicts with local actions
             const currentState = window.StateManager?.getState();
             const playChanged = state.playing !== currentState?.playing;
-            
-            if (playChanged && window.ActionTracker) {
+
+            // A restarted server reloads the persisted state and forces
+            // playing=false on first access. When its boot id changed and our
+            // own last intent was still "play", that frame is the restart
+            // snapshot, not a user pause. Its song can also be older than the
+            // deck: a DJ fade or a track end during the outage could not report
+            // itself (/transition-started, /next both got the 502). A frame that
+            // raced the recovery (resync, second broadcast of the same boot)
+            // still carries the same forced pause and must not undo it either.
+            const serverRestarted = this._isServerRestartedFrame(state);
+            const localPlaying = this._localIntentWasPlaying();
+            const restartReset = state.playing !== true && localPlaying
+                && (serverRestarted || this._suppressRestartPause());
+            const deckSongId = restartReset ? this._getDeckSongId() : null;
+            const staleSong = restartReset && deckSongId != null
+                && String(state.currentSongId) !== deckSongId;
+
+            if (!restartReset && playChanged && window.ActionTracker) {
                 if (window.ActionTracker.shouldSkipWebSocketMessage('playPause', state)) {
                     window.Helpers.log('WebSocketManager skipping WebSocket state update due to recent local play/pause action');
                     
@@ -488,13 +557,25 @@
             if (!window.videoPlaying) {
                 // A restarted server has no in-memory state and reloads the
                 // persisted one, forcing playing=false on first access. That frame
-                // is not a user pause: if our element is still playing the same
-                // song right after a reconnect, keep playing it and let the server
-                // be re-asserted below (play + real position).
-                const restartReset = state.playing !== true && this._isRestartResetFrame(state);
-                stateUpdates.playing = restartReset ? true : state.playing;
+                // is not a user pause: while our own intent is still "play",
+                // keep playing it and let the server be re-asserted below
+                // (play + real song + real position).
                 if (restartReset) {
-                    this._scheduleRestartReassert();
+                    stateUpdates.playing = true;
+                    if (serverRestarted) {
+                        this._restartRecoveredAt = Date.now();
+                    }
+                    if (staleSong) {
+                        window.Helpers?.log?.('[WebSocketManager] Server restart frame still names song ' +
+                            state.currentSongId + ' but the deck plays ' + deckSongId +
+                            '; keeping the deck and re-asserting it');
+                        stateUpdates.currentSongId = deckSongId;
+                    }
+                    if (serverRestarted) {
+                        this._scheduleRestartReassert(state.currentSongId);
+                    }
+                } else {
+                    stateUpdates.playing = state.playing;
                 }
             } else {
                 // While video is active, never let server override local playing:false
@@ -513,7 +594,8 @@
                 const localVersion = currentState && typeof currentState.positionVersion === 'number'
                     ? currentState.positionVersion
                     : null;
-                const songChanged = String(state.currentSongId) !== String(currentState ? currentState.currentSongId : null);
+                const songChanged = !restartReset
+                    && String(state.currentSongId) !== String(currentState ? currentState.currentSongId : null);
 
                 if (serverVersion !== null) {
                     stateUpdates.positionVersion = serverVersion;
@@ -554,8 +636,10 @@
                 }));
             }
             
-            // Handle song changes
-            if (state.currentSongId !== currentState?.currentSongId) {
+            // Handle song changes. A restart frame can still name the song the
+            // server persisted before the outage; the deck may already be on a
+            // later one, so that would report a backwards switch.
+            if (!restartReset && state.currentSongId !== currentState?.currentSongId) {
                 window.dispatchEvent(new CustomEvent('songChanged', {
                     detail: {
                         oldSongId: currentState?.currentSongId,
@@ -741,19 +825,21 @@
             if (this.reconnectTimer) {
                 clearTimeout(this.reconnectTimer);
             }
-            
-            if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-                console.warn(`[WebSocketManager] Max reconnect attempts (${this.maxReconnectAttempts}) reached. Giving up.`);
-                return;
+
+            // Never give up: a dev-mode restart or a deploy can outlast any
+            // fixed budget, and a page that abandoned the socket stayed silent
+            // and out of sync until it was reloaded by hand.
+            if (this.reconnectAttempts === this.maxReconnectAttempts) {
+                console.warn('[WebSocketManager] Reconnect attempts exhausted; continuing at the maximum interval');
             }
-            
+
             const delay = Math.min(
-                this.baseReconnectDelay * Math.pow(2, this.reconnectAttempts),
+                this.baseReconnectDelay * Math.pow(2, Math.min(this.reconnectAttempts, 10)),
                 this.maxReconnectDelay
             );
             this.reconnectAttempts++;
             
-            window.Helpers.log(`WebSocketManager reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+            window.Helpers.log(`WebSocketManager reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
             
             this.reconnectTimer = setTimeout(() => {
                 this.connect();

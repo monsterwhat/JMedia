@@ -547,35 +547,125 @@
         /**
          * The server restarted while this page kept playing. Its persisted state
          * comes back as playing=false and its clock restarted from the last saved
-         * position, so tell it to resume and hand it the element's real position.
-         * The element is the source of truth; the position POST bumps
+         * position, so tell it to resume and hand it the element's real song and
+         * position. The element is the source of truth; the position POST bumps
          * positionVersion, so other devices follow without a rewind here.
+         *
+         * serverSongId is the song in the restart frame. It can be older than the
+         * deck: a DJ fade or a track end during the outage could not report itself
+         * because the server was down, so its persisted song is one behind.
          */
-        reassertAfterServerRestart: function() {
+        reassertAfterServerRestart: function(serverSongId) {
             const ae = window.AudioEngine;
             const player = (ae && typeof ae.getActivePlayer === 'function') ? ae.getActivePlayer() : null;
-            if (!player || player.paused) return;
+            if (!player) {
+                console.warn('[PlaybackController] cannot re-assert playback after a server restart: no active deck');
+                return;
+            }
             if (this._restartReassertAt && Date.now() - this._restartReassertAt < 20000) return;
-            this._restartReassertAt = Date.now();
 
-            const position = isFinite(player.currentTime) ? Math.max(0, player.currentTime) : 0;
             const profileId = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
             if (!profileId || profileId === 'undefined') {
                 console.warn('[PlaybackController] cannot re-assert playback after a server restart without a profile id');
                 return;
             }
-            window.Helpers?.log?.('[PlaybackController] Server restarted while audio was playing; re-asserting play at ' + position.toFixed(1) + 's');
+            this._restartReassertAt = Date.now();
+
+            const deckSongId = player._currentSongId != null ? String(player._currentSongId) : null;
+            const position = isFinite(player.currentTime) ? Math.max(0, player.currentTime) : 0;
+            const duration = isFinite(player.duration) ? player.duration : 0;
+            const songDiffers = deckSongId != null
+                && (serverSongId == null || String(serverSongId) !== deckSongId);
+
+            if (player.paused) {
+                if (duration > 0 && position >= duration - 1.5) {
+                    // The track ran out while the server was down and the
+                    // natural end could not be reported. Ask for the next one.
+                    window.Helpers?.log?.('[PlaybackController] Server restarted after the track ended; requesting the next song');
+                    this.requestNextAfterRestart(deckSongId);
+                    return;
+                }
+                // The outage stopped the deck itself (its stream died with the
+                // server, or a DJ fade began into a deck that had errored).
+                window.Helpers?.log?.('[PlaybackController] Server restarted while the deck was stopped; resuming song ' +
+                    deckSongId + ' at ' + position.toFixed(1) + 's');
+                if (ae && typeof ae.resumeAfterServerRestart === 'function') {
+                    ae.resumeAfterServerRestart(deckSongId, position);
+                }
+            }
+
+            window.Helpers?.log?.('[PlaybackController] Server restarted while audio was playing; re-asserting ' +
+                (songDiffers ? 'song ' + deckSongId + ' at ' : 'play at ') + position.toFixed(1) + 's');
 
             if (window.StateManager) {
                 window.StateManager.updateState({ playing: true }, 'playbackController');
             }
-            this.apiCall('play', profileId).catch((err) => {
-                console.warn('[PlaybackController] Re-assert play after a server restart failed', err);
-            });
-            if (position > 0) {
-                fetch('/api/music/playback/position/' + profileId + '/' + position.toFixed(2), { method: 'POST' })
-                    .catch((err) => console.warn('[PlaybackController] Position resync after a server restart failed', err));
+
+            // Selecting first restores the cue index and the DJ plan on the
+            // server, and its broadcast carries the metadata of the song the
+            // deck is already playing. It runs before the position POST so the
+            // server's currentTime=0 from the selection is never the last word,
+            // and if it fails nothing else is sent: a position for a song the
+            // server still considers old would move the wrong playhead.
+            const ensureSong = songDiffers
+                ? this.apiCall('select', profileId + '/' + encodeURIComponent(deckSongId))
+                    .then((res) => {
+                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                    })
+                : Promise.resolve();
+
+            ensureSong
+                .then(() => {
+                    if (position <= 0) return null;
+                    const sendPosition = (attempt) => fetch(
+                        '/api/music/playback/position/' + profileId + '/' + position.toFixed(2),
+                        { method: 'POST' }
+                    ).then((res) => {
+                        // A position the server never receives leaves its clock at
+                        // the start of the restored song, so its timer advances
+                        // early. One retry covers a server still finishing boot.
+                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                    }).catch((err) => {
+                        if (attempt < 2) {
+                            return new Promise((resolve) => setTimeout(resolve, 1000))
+                                .then(() => sendPosition(attempt + 1));
+                        }
+                        console.warn('[PlaybackController] Position resync after a server restart failed', err);
+                    });
+                    return sendPosition(1);
+                })
+                .then(() => this.apiCall('play', profileId))
+                .catch((err) => {
+                    console.warn('[PlaybackController] Re-assert after a server restart failed; retrying once', err);
+                    this._restartReassertAt = 0;
+                    if (this._restartRetryTimer) return;
+                    this._restartRetryTimer = setTimeout(() => {
+                        this._restartRetryTimer = null;
+                        if (window.AudioEngine && window.AudioEngine._userPaused === true) return;
+                        this.reassertAfterServerRestart(serverSongId);
+                    }, 3000);
+                });
+        },
+
+        /**
+         * The track finished while the server was down, so its end never reached
+         * /next. The ended song id lets the server run its natural-end path
+         * (Repeat ONE, DJ planning) without the risk of a double advance.
+         */
+        requestNextAfterRestart: function(endedSongId) {
+            const profileId = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (!profileId || profileId === 'undefined') {
+                console.warn('[PlaybackController] cannot request the next song after a restart without a profile id');
+                return;
             }
+            fetch('/api/music/playback/next/' + profileId, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ endedSongId: endedSongId || null }),
+                credentials: 'include'
+            }).catch((err) => {
+                console.warn('[PlaybackController] Next-song request after a server restart failed', err);
+            });
         },
 
         /**

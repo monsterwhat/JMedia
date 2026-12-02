@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -42,6 +43,12 @@ public class PlaybackController {
     }
 
     private final Map<Long, PlaybackState> memoryStates = new ConcurrentHashMap<>();
+
+    // Identifies this application boot. Every state broadcast carries it, so a
+    // client that sees a different value knows the state it just received came
+    // from a restarted server that reloaded the persisted (and forced-paused)
+    // snapshot, not from a real pause.
+    private static final String SERVER_BOOT_ID = UUID.randomUUID().toString();
 
     // Safety net against a client-side DJ crossfade race: never accept DJ
     // transition-started calls closer than this. Normal tracks are minutes
@@ -310,6 +317,7 @@ public class PlaybackController {
             if (state.getCue() != null && state.getCue().size() > 502) {
                 playbackQueueController.enforceQueueWindow(state);
             }
+            state.setServerBootId(SERVER_BOOT_ID);
             System.out.println("[PlaybackController] Initial state loaded for profile " + profileId + ": " + safeSummary(state, profileId));
             return state;
         });
@@ -342,6 +350,7 @@ public class PlaybackController {
         // This was causing manual seeks to 0:00 to be ignored/overwritten.
         
         newState.setServerTime(System.currentTimeMillis());
+        newState.setServerBootId(SERVER_BOOT_ID);
         if (newState.getCue() == null) {
             newState.setCue(new ArrayList<>());
         }

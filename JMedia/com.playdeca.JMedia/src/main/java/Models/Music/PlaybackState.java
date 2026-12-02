@@ -114,6 +114,15 @@ public class PlaybackState extends PanacheEntity {
     @Transient
     private long positionVersion = 0;
 
+    /**
+     * Identifies the application boot that produced this state. It is not
+     * persisted, so a restart naturally produces a new value; clients compare it
+     * to tell "the server restarted and reloaded persisted state" apart from a
+     * real pause. Serialised to clients like positionVersion.
+     */
+    @Transient
+    private String serverBootId;
+
     // DJ Mode transition planning (beat-aligned cross-song transitions)
     private Long djNextSongId;           // The next song to transition into
     private Double djEntryTime;          // Where in the next song to start (seconds)

@@ -862,6 +862,42 @@
         },
 
         /**
+         * Reconnect recovery for a deck an outage left stopped: its stream died
+         * with the server, or a DJ fade began into a deck that had errored while
+         * the server was unreachable. Reloads the same song in place and starts
+         * it at the position it reached, so a restart does not end the session.
+         */
+        resumeAfterServerRestart: function(songId, position) {
+            const el = this.getActivePlayer();
+            if (!el || songId == null) return false;
+            if (String(el._currentSongId) !== String(songId)) return false;
+            this._cancelOfflineResume();
+            const resumeAt = isFinite(position) ? Math.max(0, position) : 0;
+            // A fresh start gets its own retry budget: the previous failure was
+            // the outage, not this stream.
+            el._streamRetriedFor = null;
+            el._streamRetryToken = (el._streamRetryToken || 0) + 1;
+            window.Helpers?.log?.('[AudioEngine] Reloading song ' + songId + ' at ' +
+                resumeAt.toFixed(1) + 's after a server restart');
+            try {
+                el.onloadedmetadata = () => {
+                    try {
+                        el.currentTime = resumeAt;
+                    } catch (err) {
+                        console.warn('[AudioEngine] restart resume seek failed', err);
+                    }
+                };
+                el.src = this.getStreamUrl(songId);
+                el.load();
+            } catch (err) {
+                console.warn('[AudioEngine] restart resume reload failed', err);
+                return false;
+            }
+            this._startPlayback(el, 'restart-resume');
+            return true;
+        },
+
+        /**
          * Firefox keeps per-element decoder/media-cache state for far longer than
          * Chrome: a long listening session grows to several GB even though the page
          * holds no song data (DOM count and JS heap stay flat, idle memory is flat,
