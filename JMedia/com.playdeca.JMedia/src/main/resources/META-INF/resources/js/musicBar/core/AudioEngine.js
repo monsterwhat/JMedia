@@ -754,13 +754,15 @@
                 this._startPlayback(el, 'stream-error-retry');
 
                 // A retry that never starts (stall, or a play() that rejects
-                // without firing error) must still end at the skip.
+                // without firing error) must still end at the skip. `paused` alone
+                // is not proof of progress: play() clears it before any data
+                // arrives, so also require buffered data at the current position.
                 setTimeout(() => {
                     if (el._streamRetryToken !== token) return;   // superseded by a new load
                     if (el !== this.getActivePlayer()) return;
                     if (this._isCrossfading ||
                             (window.SynchronizationManager && window.SynchronizationManager.getFlag('isCrossfading'))) return;
-                    if (!el.paused) return;
+                    if (!el.paused && el.readyState >= 2) return;
                     console.warn('[AudioEngine] Stream retry did not start for song ' + failedSongId + '; skipping');
                     this._skipFailedSong(el, failedSongId);
                 }, this.STREAM_ERROR_RETRY_MS);
