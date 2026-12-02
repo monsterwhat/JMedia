@@ -260,9 +260,14 @@
         const s = system || {};
         const stats = (transcoding && transcoding.stats) || {};
         const ramNote = s.ramTotalMb
-            ? (s.ramUsedPct != null ? s.ramUsedPct + '% of ' + fmtGb(s.ramTotalMb) + ' GB' : fmtGb(s.ramTotalMb) + ' GB')
+            ? (s.ramAvailableMb != null ? fmtGb(s.ramAvailableMb) + ' GB available \u00b7 ' : '') +
+              (s.ramUsedPct != null ? s.ramUsedPct + '% used' : '')
             : '';
         const heapPct = s.heapMaxMb ? Math.round((s.heapUsedMb / s.heapMaxMb) * 100) : null;
+        const appNote = [
+            s.processRssMb ? fmtGb(s.processRssMb) + ' GB RSS' : null,
+            heapPct != null ? heapPct + '% of heap' : null
+        ].filter(Boolean).join(' \u00b7 ');
         const db = s.dbBytes || {};
         const dbTotal = Object.values(db).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const dbCount = Object.keys(db).length;
@@ -272,10 +277,9 @@
             stat('Uptime', fmtTime((s.uptimeMs || 0) / 1000), 'since boot'),
             stat('CPU', s.cpuLoadPct != null ? s.cpuLoadPct + '%' : '\u2014',
                 (s.availableProcessors || '?') + ' cores'),
-            stat('RAM', s.ramUsedMb != null && s.ramTotalMb
+            stat('Host RAM', s.ramUsedMb != null && s.ramTotalMb
                 ? fmtGb(s.ramUsedMb) + ' / ' + fmtGb(s.ramTotalMb) + ' GB' : '\u2014', ramNote),
-            stat('Heap', s.heapMaxMb ? fmtGb(s.heapUsedMb) + ' / ' + fmtGb(s.heapMaxMb) + ' GB' : '\u2014',
-                heapPct != null ? heapPct + '% of max' : ''),
+            stat('App RAM', s.heapMaxMb ? fmtGb(s.heapUsedMb) + ' / ' + fmtGb(s.heapMaxMb) + ' GB' : '\u2014', appNote),
             stat('Transcodes', stats.activeTranscodes != null ? stats.activeTranscodes : 0,
                 (stats.activeProcesses || 0) + ' processes'),
             stat('Failures', stats.failureCount != null ? stats.failureCount : 0,

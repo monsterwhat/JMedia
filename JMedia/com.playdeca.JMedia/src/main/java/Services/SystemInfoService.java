@@ -48,10 +48,12 @@ public class SystemInfoService {
             long totalMb = mem[0] / 1024;
             long usedMb = (mem[0] - mem[1]) / 1024;
             m.put("ramTotalMb", totalMb);
+            m.put("ramAvailableMb", mem[1] / 1024);
             m.put("ramUsedMb", usedMb);
             m.put("ramUsedPct", totalMb > 0 ? Math.round(usedMb * 100.0 / totalMb) : null);
             memFromProc = true;
         }
+        m.put("processRssMb", readProcessRssMb());
 
         try {
             Class<?> sunOs = Class.forName("com.sun.management.OperatingSystemMXBean");
@@ -122,5 +124,22 @@ public class SystemInfoService {
             LOG.debug("Unparseable /proc/meminfo line: {}", line);
             return -1;
         }
+    }
+
+    /** Resident set size of this JVM in MB, or null when /proc is unavailable. */
+    private static Long readProcessRssMb() {
+        try {
+            for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
+                if (line.startsWith("VmRSS:")) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length >= 2) {
+                        return Long.parseLong(parts[1]) / 1024;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.debug("Could not read process RSS: {}", e.toString());
+        }
+        return null;
     }
 }
