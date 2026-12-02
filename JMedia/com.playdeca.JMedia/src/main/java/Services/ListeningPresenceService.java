@@ -17,7 +17,11 @@ public class ListeningPresenceService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ListeningPresenceService.class);
 
-    private static final long GRACE_MS = 15_000L;
+    // How long a profile may be "playing with zero live listeners" before the
+    // server pauses it. Generous on purpose: a suspended page (screen lock,
+    // backgrounded tab, brief network drop) still counts as listening while the
+    // audio is audible; a closed client is caught by the stale-session window.
+    private static final long GRACE_MS = 30_000L;
 
     @Inject
     WebSocketManager webSocketManager;

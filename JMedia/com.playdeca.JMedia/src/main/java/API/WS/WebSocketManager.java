@@ -30,8 +30,14 @@ public class WebSocketManager {
      * {@code isOpen()} used to decide, and that can stay true for hours after a
      * laptop sleeps or the network drops (no close frame, OS TCP keepalive default
      * is ~2h), so auto-pause never fired for the case that matters.
+     *
+     * 90 s is deliberately tolerant: a suspended mobile page (screen locked,
+     * backgrounded tab) can miss several 10 s pings while the audio is still
+     * playing through the media session, and pausing it mid-track looked exactly
+     * like "the music stopped by itself". A genuinely closed client still fails
+     * several consecutive pings and is auto-paused.
      */
-    private static final long PRESENCE_STALE_MS = 30_000L;
+    private static final long PRESENCE_STALE_MS = 90_000L;
 
     /** Last time each music session proved it is alive (open, pong or client message). */
     private final Map<String, Long> musicLastSeen = new ConcurrentHashMap<>();
