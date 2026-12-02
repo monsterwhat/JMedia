@@ -927,6 +927,41 @@ public class PlaybackController {
         return result;
     }
 
+    /**
+     * Read-only copy of the in-memory music states for the activity board.
+     * Never call {@link #getState(Long)} from a snapshot: it creates rows and
+     * forces playing=false on first load.
+     */
+    public synchronized java.util.List<java.util.Map<String, Object>> snapshotStates() {
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (PlaybackState state : new java.util.ArrayList<>(memoryStates.values())) {
+            if (state == null) continue;
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("profileId", state.getProfileId());
+            m.put("currentSongId", state.getCurrentSongId());
+            m.put("songName", state.getSongName());
+            m.put("artistName", state.getArtistName());
+            m.put("duration", state.getDuration());
+            m.put("currentTime", state.getCurrentTime());
+            m.put("playing", state.isPlaying());
+            m.put("volume", state.getVolume());
+            m.put("shuffleMode", state.getShuffleMode() != null ? state.getShuffleMode().name() : null);
+            m.put("repeatMode", state.getRepeatMode() != null ? state.getRepeatMode().name() : null);
+            m.put("djModeActive", state.getDjModeActive());
+            m.put("cueSize", state.getCueSize());
+            m.put("cueIndex", state.getCueIndex());
+            m.put("lastUpdateTime", state.getLastUpdateTime());
+            m.put("serverTime", state.getServerTime());
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** Boot id stamped on every state, used by the activity snapshot. */
+    public static String getServerBootId() {
+        return SERVER_BOOT_ID;
+    }
+
     public synchronized void pausePlayback(Long profileId) {
         PlaybackState state = getState(profileId);
         // Remove the isPlaying() check to ensure we always force a stop/pause state

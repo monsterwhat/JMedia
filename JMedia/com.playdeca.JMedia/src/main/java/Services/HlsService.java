@@ -391,6 +391,52 @@ public class HlsService {
         return sessionId != null ? activeSessions.get(sessionId) : null;
     }
 
+    /**
+     * Read-only snapshot of the live HLS sessions for the activity board. Basic
+     * video columns only: {@code HlsSession.video} is a detached entity and its
+     * LAZY track collections must never be touched here.
+     */
+    public java.util.List<java.util.Map<String, Object>> snapshotSessions() {
+        long now = System.currentTimeMillis();
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (HlsSession s : new java.util.ArrayList<>(activeSessions.values())) {
+            if (s == null) continue;
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("sessionId", s.sessionId);
+            m.put("profileId", s.profileId);
+            m.put("xtreamSessionId", s.xtreamSessionId);
+            m.put("deviceToken", s.deviceToken);
+            m.put("state", s.state != null ? s.state.name() : null);
+            m.put("outputCodec", s.outputCodec);
+            m.put("qualityHeight", s.qualityHeight);
+            m.put("startSeconds", s.effectiveStartSeconds);
+            m.put("createdAt", s.createdAt);
+            m.put("lastAccessed", s.lastAccessed);
+            m.put("stale", now - s.lastAccessed > 60_000L);
+            m.put("encoders", s.activeEncoderCount());
+            if (s.variants != null && !s.variants.isEmpty()) {
+                VariantConfig v = s.variants.get(0);
+                m.put("outputHeight", v.height);
+                m.put("outputBandwidth", v.bandwidth);
+                m.put("outputCodec", v.outputCodec);
+            }
+            if (s.video != null) {
+                m.put("videoId", s.video.id);
+                m.put("title", s.video.title);
+                m.put("seriesTitle", s.video.seriesTitle);
+                m.put("seasonNumber", s.video.seasonNumber);
+                m.put("episodeNumber", s.video.episodeNumber);
+                m.put("sourceResolution", s.video.resolution);
+                m.put("sourceBitrate", s.video.bitrate);
+                m.put("sourceVideoCodec", s.video.videoCodec);
+                m.put("sourceAudioCodec", s.video.audioCodec);
+                m.put("durationSeconds", s.video.duration != null ? s.video.duration / 1000.0 : 0.0);
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
     private HlsSession findSessionByVideoDeviceProfile(Long videoId, String deviceToken, Long profileId) {
         for (HlsSession session : activeSessions.values()) {
             if (matchesVideoDeviceProfile(session, videoId, deviceToken, profileId)) {
@@ -2561,6 +2607,15 @@ public class HlsService {
                 try { p.destroyForcibly(); } catch (Exception e) {}
             });
             processes.clear();
+        }
+
+        /** Number of variant encoders still alive, for the activity board. */
+        public int activeEncoderCount() {
+            int count = 0;
+            for (Process process : processes.values()) {
+                if (process != null && process.isAlive()) count++;
+            }
+            return count;
         }
 
         public void setPreferredAudioTrackIndex(Integer trackIndex) {

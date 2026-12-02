@@ -2618,6 +2618,39 @@ public class TranscodingService {
         return stats;
     }
 
+    /**
+     * Per-transcode details for the activity board. Keys are
+     * {@code videoId|audioTrack|qualityHeight|codec}; the route has no profile
+     * information, so the board can show server load but not attribute it.
+     */
+    public java.util.List<java.util.Map<String, Object>> snapshotActive() {
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Map.Entry<String, ActiveTranscode> entry : activeTranscodes.entrySet()) {
+            ActiveTranscode t = entry.getValue();
+            if (t == null) continue;
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("key", entry.getKey());
+            m.put("codec", t.codecTag);
+            m.put("failed", t.failed);
+            m.put("completed", t.completed);
+            m.put("lastAccessed", t.lastAccessed);
+            m.put("refCount", t.refCount.get());
+            m.put("alive", t.process != null && t.process.isAlive());
+            String[] parts = entry.getKey().split("\\|");
+            if (parts.length >= 3) {
+                try {
+                    m.put("videoId", Long.parseLong(parts[0]));
+                    m.put("audioTrack", Integer.parseInt(parts[1]));
+                    m.put("qualityHeight", Integer.parseInt(parts[2]));
+                } catch (NumberFormatException e) {
+                    LOG.debug("Could not parse transcode key {}", entry.getKey(), e);
+                }
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
     // === Gap transcode (SegmentCacheService backfill) ===
 
     /**

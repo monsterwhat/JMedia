@@ -75,4 +75,31 @@ public class ProfileSessionStateService {
                         + "WHERE s.playing = true OR s.desktopPlayerOpen = true")
                 .executeUpdate();
     }
+
+    /**
+     * Persisted video rows only (never the unsaved placeholder) in the video
+     * unit, mapped to plain values so the caller never sees a detached entity.
+     */
+    @Transactional
+    public java.util.List<java.util.Map<String, Object>> snapshotStates() {
+        java.util.List<ProfileSessionState> rows = em
+                .createQuery("SELECT s FROM ProfileSessionState s", ProfileSessionState.class)
+                .getResultList();
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (ProfileSessionState s : rows) {
+            if (s == null || s.id == null || s.profileId == null) continue;
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("profileId", s.profileId);
+            m.put("currentVideoId", s.currentVideoId);
+            m.put("currentTime", s.currentTime);
+            m.put("playing", s.playing);
+            m.put("volume", s.volume);
+            m.put("cueSize", s.cue != null ? s.cue.size() : 0);
+            m.put("cueIndex", s.cueIndex);
+            m.put("lastUpdateTime", s.lastUpdateTime);
+            m.put("desktopPlayerOpen", s.desktopPlayerOpen);
+            out.add(m);
+        }
+        return out;
+    }
 }

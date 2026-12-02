@@ -258,6 +258,27 @@ public class WebSocketManager {
     }
 
     /**
+     * Open video control sockets for the profile. Video has no pong timestamp
+     * yet, so this uses {@code isOpen()} only; the activity board marks a video
+     * row stale when this returns zero.
+     */
+    public int getVideoSessionCount(Long profileId) {
+        if (profileId == null) {
+            return 0;
+        }
+        int count = 0;
+        for (Session session : videoSessions) {
+            if (!session.isOpen()) {
+                continue;
+            }
+            if (profileId.equals(sessionProfileMap.get(session.getId()))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
      * Presence heartbeat. Browsers answer a WebSocket ping at the protocol level, so a
      * pong proves the client is still there even when the page sends nothing. Clients
      * that do not pong are covered by the small "ping" message the music page sends.

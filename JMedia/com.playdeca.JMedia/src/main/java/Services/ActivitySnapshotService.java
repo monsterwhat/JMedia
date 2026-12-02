@@ -1,0 +1,396 @@
+package Services;
+
+import API.WS.WebSocketManager;
+import Controllers.PlaybackController;
+import Models.Settings.Profile;
+import Models.Settings.Session;
+import Models.Settings.XtreamSession;
+import Models.Video.Video;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Read-only aggregation for the admin activity board.
+ *
+ * <p>Each source is read through its own short transaction (or from memory);
+ * no two persistence units are ever enlisted in one transaction. Nothing here
+ * creates playback state: music comes from the in-memory map, video from
+ * persisted rows only, HLS/transcodes from their live maps.
+ */
+@ApplicationScoped
+public class ActivitySnapshotService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ActivitySnapshotService.class);
+
+    @Inject PlaybackController playbackController;
+    @Inject ProfileSessionStateService profileSessionStateService;
+    @Inject HlsService hlsService;
+    @Inject TranscodingService transcodingService;
+    @Inject WebSocketManager webSocketManager;
+    @Inject SessionService sessionService;
+    @Inject XtreamSessionService xtreamSessionService;
+    @Inject ProfileService profileService;
+    @Inject VideoService videoService;
+    @Inject SystemInfoService systemInfoService;
+
+    public Map<String, Object> snapshot() {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("generatedAt", System.currentTimeMillis());
+        root.put("serverBootId", PlaybackController.getServerBootId());
+
+        Map<Long, String> profileNames = loadProfileNames();
+
+        List<Map<String, Object>> hls = hlsService.snapshotSessions();
+        Map<Long, List<Map<String, Object>>> hlsByProfile = new HashMap<>();
+        Map<String, Map<String, Object>> hlsByXtream = new HashMap<>();
+        for (Map<String, Object> h : hls) {
+            Long profileId = asLong(h.get("profileId"));
+            if (profileId != null) {
+                hlsByProfile.computeIfAbsent(profileId, k -> new ArrayList<>()).add(h);
+            }
+            Object xtreamId = h.get("xtreamSessionId");
+            if (xtreamId != null) hlsByXtream.put(String.valueOf(xtreamId), h);
+        }
+
+        List<Map<String, Object>> sessions = new ArrayList<>();
+        Set<String> consumedHls = new HashSet<>();
+        appendMusic(sessions, profileNames);
+        appendVideo(sessions, profileNames, hlsByProfile, consumedHls);
+        appendHlsWithoutState(sessions, profileNames, hls, consumedHls);
+        appendXtream(sessions, hlsByXtream);
+        root.put("sessions", sessions);
+
+        List<Map<String, Object>> clients = loadClients();
+        root.put("clients", clients);
+
+        int playing = 0;
+        for (Map<String, Object> s : sessions) {
+            if (Boolean.TRUE.equals(s.get("playing"))) playing++;
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("playing", playing);
+        summary.put("sessions", sessions.size());
+        summary.put("clients", clients.size());
+        summary.put("transcodes", transcodingService.getActiveTranscodeCount());
+        root.put("summary", summary);
+
+        try {
+            root.put("system", systemInfoService.snapshot());
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: system snapshot failed", e);
+            root.put("system", Map.of());
+        }
+
+        Map<String, Object> transcoding = new LinkedHashMap<>();
+        transcoding.put("stats", transcodingService.getStats());
+        transcoding.put("active", transcodingService.snapshotActive());
+        root.put("transcoding", transcoding);
+
+        return root;
+    }
+
+    private Map<Long, String> loadProfileNames() {
+        Map<Long, String> names = new HashMap<>();
+        try {
+            for (Profile profile : profileService.findAll()) {
+                if (profile != null && profile.id != null) {
+                    names.put(profile.id, profile.name);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: could not load profile names", e);
+        }
+        return names;
+    }
+
+    private void appendMusic(List<Map<String, Object>> sessions, Map<Long, String> profileNames) {
+        try {
+            for (Map<String, Object> state : playbackController.snapshotStates()) {
+                Long profileId = asLong(state.get("profileId"));
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("key", "music:" + profileId);
+                row.put("kind", "music");
+                row.put("transport", "music");
+                row.put("profileId", profileId);
+                row.put("profileName", profileNames.get(profileId));
+                row.put("title", state.get("songName"));
+                row.put("subtitle", state.get("artistName"));
+                row.put("positionSeconds", state.get("currentTime"));
+                row.put("durationSeconds", state.get("duration"));
+                row.put("playing", state.get("playing"));
+                int clients = profileId != null ? webSocketManager.getMusicSessionCount(profileId) : 0;
+                row.put("clients", clients);
+                row.put("stale", Boolean.TRUE.equals(state.get("playing")) && clients == 0);
+                row.put("lastActivity", state.get("lastUpdateTime"));
+                row.put("shuffleMode", state.get("shuffleMode"));
+                row.put("repeatMode", state.get("repeatMode"));
+                row.put("djModeActive", state.get("djModeActive"));
+                row.put("cueSize", state.get("cueSize"));
+                row.put("cueIndex", state.get("cueIndex"));
+                row.put("quality", Map.of());
+                sessions.add(row);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: music snapshot failed", e);
+        }
+    }
+
+    private void appendVideo(List<Map<String, Object>> sessions, Map<Long, String> profileNames,
+                             Map<Long, List<Map<String, Object>>> hlsByProfile,
+                             Set<String> consumedHls) {
+        List<Map<String, Object>> states;
+        try {
+            states = profileSessionStateService.snapshotStates();
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: video state snapshot failed", e);
+            return;
+        }
+        for (Map<String, Object> state : states) {
+            Long profileId = asLong(state.get("profileId"));
+            Long videoId = asLong(state.get("currentVideoId"));
+            if (videoId == null) continue;
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", "video:" + profileId);
+            row.put("kind", "video");
+            row.put("profileId", profileId);
+            row.put("profileName", profileNames.get(profileId));
+            row.put("positionSeconds", state.get("currentTime"));
+            row.put("playing", state.get("playing"));
+            int clients = profileId != null ? webSocketManager.getVideoSessionCount(profileId) : 0;
+            row.put("clients", clients);
+            row.put("stale", Boolean.TRUE.equals(state.get("playing")) && clients == 0);
+            row.put("lastActivity", state.get("lastUpdateTime"));
+
+            Map<String, Object> hlsRow = null;
+            List<Map<String, Object>> candidates = profileId != null ? hlsByProfile.get(profileId) : null;
+            if (candidates != null) {
+                for (Map<String, Object> candidate : candidates) {
+                    if (videoId.equals(asLong(candidate.get("videoId")))) {
+                        hlsRow = candidate;
+                        consumedHls.add(String.valueOf(candidate.get("sessionId")));
+                        break;
+                    }
+                }
+            }
+            if (hlsRow != null) {
+                row.put("transport", "hls");
+                row.put("title", hlsRow.get("title"));
+                row.put("subtitle", episodeLabel(hlsRow));
+                row.put("durationSeconds", hlsRow.get("durationSeconds"));
+                row.put("quality", qualityFromHls(hlsRow));
+                row.put("sessionId", hlsRow.get("sessionId"));
+                row.put("startedAt", hlsRow.get("createdAt"));
+                row.put("hlsState", hlsRow.get("state"));
+                row.put("encoders", hlsRow.get("encoders"));
+                row.put("xtreamSessionId", hlsRow.get("xtreamSessionId"));
+            } else {
+                row.put("transport", "progressive");
+                Video video = loadVideo(videoId);
+                row.put("title", video != null ? video.title : null);
+                row.put("subtitle", video != null ? video.seriesTitle : null);
+                row.put("durationSeconds",
+                        video != null && video.duration != null ? video.duration / 1000.0 : 0.0);
+                row.put("quality", qualityFromVideo(video));
+            }
+            sessions.add(row);
+        }
+    }
+
+    private void appendHlsWithoutState(List<Map<String, Object>> sessions, Map<Long, String> profileNames,
+                                       List<Map<String, Object>> hls, Set<String> consumedHls) {
+        for (Map<String, Object> hlsRow : hls) {
+            String sessionId = String.valueOf(hlsRow.get("sessionId"));
+            if (consumedHls.contains(sessionId)) continue;
+            Long profileId = asLong(hlsRow.get("profileId"));
+            if (profileId == null) continue; // Xtream HLS is merged into its Xtream row
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", "hls:" + sessionId);
+            row.put("kind", "video");
+            row.put("transport", "hls");
+            row.put("profileId", profileId);
+            row.put("profileName", profileNames.get(profileId));
+            row.put("title", hlsRow.get("title"));
+            row.put("subtitle", episodeLabel(hlsRow));
+            row.put("positionSeconds", hlsRow.get("startSeconds"));
+            row.put("durationSeconds", hlsRow.get("durationSeconds"));
+            int encoders = hlsRow.get("encoders") instanceof Number n ? n.intValue() : 0;
+            row.put("playing", encoders > 0);
+            int clients = webSocketManager.getVideoSessionCount(profileId);
+            row.put("clients", clients);
+            row.put("stale", encoders > 0 && clients == 0);
+            row.put("quality", qualityFromHls(hlsRow));
+            row.put("sessionId", hlsRow.get("sessionId"));
+            row.put("startedAt", hlsRow.get("createdAt"));
+            row.put("lastActivity", hlsRow.get("lastAccessed"));
+            row.put("hlsState", hlsRow.get("state"));
+            row.put("encoders", encoders);
+            row.put("xtreamSessionId", hlsRow.get("xtreamSessionId"));
+            sessions.add(row);
+        }
+    }
+
+    private void appendXtream(List<Map<String, Object>> sessions,
+                              Map<String, Map<String, Object>> hlsByXtream) {
+        Map<String, Map<String, Object>> grouped = new LinkedHashMap<>();
+        long now = System.currentTimeMillis();
+        try {
+            for (XtreamSession xs : xtreamSessionService.listRecent(200)) {
+                if (xs == null || !xs.active || xs.username == null || xs.type == null) continue;
+                String key = xs.username + "|" + xs.type + "|" + xs.streamId;
+                Map<String, Object> row = grouped.get(key);
+                if (row == null) {
+                    row = new LinkedHashMap<>();
+                    row.put("key", "xtream:" + key);
+                    row.put("kind", "xtream");
+                    row.put("transport", "xtream");
+                    row.put("username", xs.username);
+                    row.put("xtreamType", xs.type);
+                    row.put("streamId", xs.streamId);
+                    row.put("title", "#" + xs.streamId);
+                    row.put("ip", xs.ipAddress);
+                    row.put("startedAt", xs.startedAt != null ? xs.startedAt.toEpochMilli() : null);
+                    row.put("requests", 0);
+                    row.put("positionSeconds", null);
+                    row.put("durationSeconds", null);
+                    row.put("playing", true);
+                    row.put("clients", 0);
+                    row.put("stale", false);
+                    row.put("quality", Map.of());
+                    grouped.put(key, row);
+                }
+                row.put("requests", ((Number) row.get("requests")).intValue() + 1);
+                if (xs.lastActivity != null) {
+                    long last = xs.lastActivity.toEpochMilli();
+                    Object previous = row.get("lastActivity");
+                    if (previous == null || last > ((Number) previous).longValue()) {
+                        row.put("lastActivity", last);
+                    }
+                }
+                Map<String, Object> hlsRow = hlsByXtream.get(xs.sessionId);
+                if (hlsRow != null) {
+                    row.put("sessionId", hlsRow.get("sessionId"));
+                    row.put("quality", qualityFromHls(hlsRow));
+                    row.put("encoders", hlsRow.get("encoders"));
+                    if (hlsRow.get("title") != null) row.put("title", hlsRow.get("title"));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: Xtream snapshot failed", e);
+            return;
+        }
+        for (Map<String, Object> row : grouped.values()) {
+            Object last = row.get("lastActivity");
+            long threshold = "live".equals(row.get("xtreamType")) ? 180_000L : 600_000L;
+            row.put("stale", last == null || now - ((Number) last).longValue() > threshold);
+            sessions.add(row);
+        }
+    }
+
+    private List<Map<String, Object>> loadClients() {
+        List<Map<String, Object>> clients = new ArrayList<>();
+        try {
+            for (Session session : sessionService.getAllActiveSessions()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("key", "login:" + session.sessionId);
+                row.put("kind", "login");
+                row.put("username", session.username);
+                row.put("ip", session.ipAddress);
+                row.put("createdAt", session.createdAt != null ? session.createdAt.toEpochMilli() : null);
+                row.put("lastActivity", session.lastActivity != null ? session.lastActivity.toEpochMilli() : null);
+                clients.add(row);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: login snapshot failed", e);
+        }
+        return clients;
+    }
+
+    private Video loadVideo(Long videoId) {
+        try {
+            return videoService.find(videoId);
+        } catch (RuntimeException e) {
+            LOG.debug("Activity: could not load video {}: {}", videoId, e.toString());
+            return null;
+        }
+    }
+
+    private static Map<String, Object> qualityFromVideo(Video video) {
+        Map<String, Object> quality = new LinkedHashMap<>();
+        if (video == null) return quality;
+        quality.put("decision", "unknown");
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("height", parseHeight(video.resolution));
+        source.put("codec", video.videoCodec);
+        source.put("kbps", video.bitrate);
+        quality.put("source", source);
+        return quality;
+    }
+
+    private static Map<String, Object> qualityFromHls(Map<String, Object> hls) {
+        Map<String, Object> quality = new LinkedHashMap<>();
+        Object codec = hls.get("outputCodec");
+        boolean direct = codec != null && "copy".equalsIgnoreCase(String.valueOf(codec));
+        quality.put("decision", direct ? "direct" : "transcode");
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("height", parseHeight(asString(hls.get("sourceResolution"))));
+        source.put("codec", hls.get("sourceVideoCodec"));
+        source.put("kbps", hls.get("sourceBitrate"));
+        quality.put("source", source);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("height", hls.get("outputHeight"));
+        output.put("codec", codec);
+        Object bandwidth = hls.get("outputBandwidth");
+        output.put("kbps", bandwidth instanceof Number n ? Math.round(n.doubleValue() / 1000.0) : null);
+        quality.put("output", output);
+        return quality;
+    }
+
+    private static String episodeLabel(Map<String, Object> hls) {
+        Object season = hls.get("seasonNumber");
+        Object episode = hls.get("episodeNumber");
+        if (season instanceof Number s && episode instanceof Number e) {
+            return String.format("S%02dE%02d", s.intValue(), e.intValue());
+        }
+        Object series = hls.get("seriesTitle");
+        return series != null ? String.valueOf(series) : null;
+    }
+
+    private static Integer parseHeight(String resolution) {
+        if (resolution == null) return null;
+        int x = resolution.indexOf('x');
+        if (x < 0 || x + 1 >= resolution.length()) return null;
+        try {
+            return Integer.parseInt(resolution.substring(x + 1).trim());
+        } catch (NumberFormatException e) {
+            LOG.debug("Activity: could not parse resolution {}", resolution, e);
+            return null;
+        }
+    }
+
+    private static Long asLong(Object value) {
+        if (value instanceof Number n) return n.longValue();
+        if (value instanceof String s) {
+            try {
+                return Long.parseLong(s);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String asString(Object value) {
+        return value != null ? String.valueOf(value) : null;
+    }
+}
