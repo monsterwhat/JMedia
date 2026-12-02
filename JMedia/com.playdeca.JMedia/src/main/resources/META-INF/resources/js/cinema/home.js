@@ -318,7 +318,7 @@ function ensureNowPlayingController() {
   if (window.__npControllerScriptLoading) return;
   window.__npControllerScriptLoading = true;
   var s = document.createElement('script');
-  s.src = '/js/video/VideoSidebarController.js?v=2';
+  s.src = '/js/video/VideoSidebarController.js?v=3';
   document.head.appendChild(s);
   var attempts = 0;
   var pollId = setInterval(function() {

@@ -338,6 +338,18 @@
             // HLS (m3u8) requires hls.js (MSE) in Chromium/Firefox — only Safari/iOS
             // plays it natively in a <video> element. Fall back to native for those.
             const isHls = /\.m3u8(\?|#|$)/i.test(url) || /\.m3u8(\?|#|$)/i.test(p.externalOriginalUrl || '');
+
+            // MPEG-TS over HTTP is common for IPTV and no desktop browser can decode
+            // it in a <video> element. Without this check the element raised an error,
+            // the player showed "Playback error" and the channel was reported dead;
+            // say what is actually wrong instead.
+            const isTransportStream = /\.ts(\?|#|$)/i.test(url)
+                || /\.ts(\?|#|$)/i.test(p.externalOriginalUrl || '');
+            if (isTransportStream && !isHls) {
+                console.warn('[SimplePlayer] Refusing an MPEG-TS stream (no browser decoder):', url);
+                p._showLoading('This stream uses MPEG-TS, which this browser cannot play. Ask the provider for an HLS (.m3u8) URL.');
+                return;
+            }
             if (isHls && !isIOS) {
                 if (typeof window.ensureHlsLoaded === 'function' && !window.Hls) {
                     try {
@@ -1204,20 +1216,31 @@
             const p = this.player;
             const key = window.PlayerStreamManager.streamKey(url);
             if (!key || !p.videoId) return;
-            try {
-                const u = new URL(url, window.location.href);
-                u.searchParams.delete('trace');
-                u.searchParams.delete('start');
-                const res = await fetch('/api/video/stream/' + p.videoId + '/mode?' + u.searchParams.toString(),
-                        { credentials: 'include', cache: 'no-store' });
-                if (!res.ok) return;
-                const data = await res.json();
-                if (p._destroyed) return;
-                p._rawDirectKey = data && data.mode === 'direct' ? key : null;
-                dbg('[SimplePlayer] Stream mode for ' + key + ': ' + (data && data.mode));
-            } catch (e) {
-                console.warn('[SimplePlayer] Stream mode probe failed:', e);
-            }
+            // Track the in-flight probe: a past-buffer seek decided while it is
+            // still running would take the ?start= route, which a raw file ignores
+            // (the picture jumps back to 0:00 while the clock keeps the target).
+            p._rawProbeKey = key;
+            p._rawProbePending = true;
+            const probe = (async () => {
+                try {
+                    const u = new URL(url, window.location.href);
+                    u.searchParams.delete('trace');
+                    u.searchParams.delete('start');
+                    const res = await fetch('/api/video/stream/' + p.videoId + '/mode?' + u.searchParams.toString(),
+                            { credentials: 'include', cache: 'no-store' });
+                    if (!res.ok) return;
+                    const data = await res.json();
+                    if (p._destroyed) return;
+                    p._rawDirectKey = data && data.mode === 'direct' ? key : null;
+                    dbg('[SimplePlayer] Stream mode for ' + key + ': ' + (data && data.mode));
+                } catch (e) {
+                    console.warn('[SimplePlayer] Stream mode probe failed:', e);
+                } finally {
+                    p._rawProbePending = false;
+                }
+            })();
+            p._rawProbePromise = probe;
+            return probe;
         }
 
         /** True while the element plays a source the server confirmed as the raw file. */
@@ -1363,6 +1386,21 @@
                     return;
                 }
                 dbg(`[SimplePlayer] Past buffer (buffered to ${bufferedEnd}s), using server-side seek`);
+            }
+
+            // If the raw-file probe for this very source is still in flight, wait for
+            // it: the ?start= route it guards is ignored by a raw file, which would
+            // restart the picture at 0:00 while the clock kept the seek target.
+            if (p._rawProbePending && p._rawProbePromise
+                    && p._rawProbeKey === window.PlayerStreamManager.streamKey(p.video.currentSrc || p.video.src)) {
+                const pending = p._rawProbePromise;
+                dbg('[SimplePlayer] Deferring the server seek until the raw-file probe answers');
+                pending.then(() => {
+                    if (!p._destroyed) this.performServerSeek(time);
+                }).catch(function (e) {
+                    console.warn('[SimplePlayer] Raw-file probe failed before a deferred seek:', e);
+                });
+                return;
             }
 
             this._doServerSeek(time);

@@ -292,30 +292,25 @@ window.loadShowEpisodes = async function(seriesTitle, page) {
         rows.forEach(row => {
             row.addEventListener('click', function(e) {
                 if (e.target.type === 'checkbox') return;
-                const index = parseInt(this.dataset.id);
+                const id = parseInt(this.dataset.id, 10);
                 if (e.shiftKey && window.aiSubState.lastClickedIndex >= 0) {
-                    const from = Math.min(window.aiSubState.lastClickedIndex, index);
-                    const to = Math.max(window.aiSubState.lastClickedIndex, index);
                     const eps = window.aiSubState.currentEpisodes;
-                    if (from === index || to === index) {
-                        // Find the actual indices in the array
-                        let startIdx = -1, endIdx = -1;
-                        for (let i = 0; i < eps.length; i++) {
-                            if (eps[i].id === window.aiSubState.lastClickedIndex) startIdx = i;
-                            if (eps[i].id === index) endIdx = i;
-                        }
-                        if (startIdx >= 0 && endIdx >= 0) {
-                            const lo = Math.min(startIdx, endIdx);
-                            const hi = Math.max(startIdx, endIdx);
-                            for (let i = lo; i <= hi; i++) {
-                                window.aiSubState.selectedIds.add(eps[i].id);
-                            }
+                    let startIdx = -1, endIdx = -1;
+                    for (let i = 0; i < eps.length; i++) {
+                        if (eps[i].id === window.aiSubState.lastClickedIndex) startIdx = i;
+                        if (eps[i].id === id) endIdx = i;
+                    }
+                    if (startIdx >= 0 && endIdx >= 0) {
+                        const lo = Math.min(startIdx, endIdx);
+                        const hi = Math.max(startIdx, endIdx);
+                        for (let i = lo; i <= hi; i++) {
+                            window.aiSubState.selectedIds.add(eps[i].id);
                         }
                     }
                 } else {
-                    window.toggleSingleSelection(index);
+                    window.toggleSingleSelection(id);
                 }
-                window.aiSubState.lastClickedIndex = index;
+                window.aiSubState.lastClickedIndex = id;
                 window.updateEpisodeTableUI();
                 window.updateGenerateButton();
             });

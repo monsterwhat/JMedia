@@ -578,6 +578,15 @@
                         // The canonical "active track" used by loadSubtitles() to
                         // re-select on a rebuild (seek/quality) and by the seek path.
                         // Without this a fresh selection was never restorable.
+                        // Remember the language, not just the id: ids are per video,
+                        // so the next episode could only fall back to "first track"
+                        // and silently switched a viewer to the wrong language.
+                        try {
+                            const lang = (t.languageCode || t.language || '').toLowerCase();
+                            sessionStorage.setItem('jmedia_global_subtitle_lang', lang);
+                        } catch (e) {
+                            dbg('[SimplePlayer] Could not record the subtitle language:', e);
+                        }
                         p.lastSelectedTrackId = t.id;
                     };
                     list.appendChild(opt);
@@ -587,7 +596,25 @@
                 if (p.lastSelectedTrackId !== null && p.lastSelectedTrackId !== 'off') {
                     const matched = tracks.some(t => t.id == p.lastSelectedTrackId);
                     if (!matched && tracks.length > 0) {
-                        list.querySelector('.subtitle-option:not(#sub-off)')?.click();
+                        // Carry the previous episode's language when its track id does
+                        // not exist here (ids are per video).
+                        let fallback = null;
+                        try {
+                            const wanted = (sessionStorage.getItem('jmedia_global_subtitle_lang') || '').toLowerCase();
+                            const shortWanted = wanted.split('-')[0];
+                            if (shortWanted) {
+                                const byLang = tracks.find(function (t) {
+                                    const code = (t.languageCode || t.language || '').toLowerCase();
+                                    return code && code.split('-')[0] === shortWanted;
+                                });
+                                if (byLang) {
+                                    fallback = list.querySelector('.subtitle-option[data-id="' + byLang.id + '"]');
+                                }
+                            }
+                        } catch (e) {
+                            dbg('[SimplePlayer] Could not read the subtitle language hint:', e);
+                        }
+                        (fallback || list.querySelector('.subtitle-option:not(#sub-off)'))?.click();
                     }
                 }
 

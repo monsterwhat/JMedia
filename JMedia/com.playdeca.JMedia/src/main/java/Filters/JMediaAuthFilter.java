@@ -106,6 +106,16 @@ public class JMediaAuthFilter implements ContainerRequestFilter {
 
         LOG.debug("Processing request path: '{}'", path);
 
+        // 0. The retired standalone pages still live under the static web root
+        // (views/video.html and its cinema/* bundle). Nothing routes to them, but
+        // they were reachable by URL and mount a second, unmaintained player
+        // integration. Serve 404 so they cannot be opened by accident.
+        if (path.startsWith("/views/")) {
+            LOG.info("Blocking retired standalone view '{}' requested by {}", path, clientIp);
+            requestContext.abortWith(Response.status(Response.Status.NOT_FOUND).build());
+            return;
+        }
+
         // 1. Allow public endpoints, static resources, and streaming endpoints immediately
         if (isPublicEndpoint(path) || isStaticResource(path) || isStreamingEndpoint(path)) {
             LOG.debug("Path '{}' is public/streaming - allowing access", path);

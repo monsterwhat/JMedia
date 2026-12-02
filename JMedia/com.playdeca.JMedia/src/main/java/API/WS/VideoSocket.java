@@ -17,6 +17,8 @@ import jakarta.websocket.OnOpen;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.PathParam;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import jakarta.websocket.server.ServerEndpoint;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ManagedContext;
@@ -41,6 +43,8 @@ public class VideoSocket {
     WebSocketAuthService webSocketAuthService;
 
     private final ObjectMapper mapper = new ObjectMapper();
+
+private static final Logger LOG = LoggerFactory.getLogger(VideoSocket.class);
 
     /**
      * Dispatch on the common pool WITH an active CDI request context. WebSocket
@@ -74,6 +78,8 @@ public class VideoSocket {
             try {
                 session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "Profile access denied"));
             } catch (IOException ignored) {
+                // Header may be absent (a non-browser client); identity simply stays unknown.
+                LOG.debug("Video socket: no handshake request available for identity resolution");
             }
             return;
         }
@@ -166,7 +172,7 @@ public class VideoSocket {
                         break;
                 }
             } catch (IOException e) {
-                e.printStackTrace();
+                LOG.warn("Video socket: failed to handle a client message", e);
             }
         });
     }
@@ -184,7 +190,7 @@ public class VideoSocket {
                 message.set("payload", mapper.valueToTree(state));
                 session.getAsyncRemote().sendText(mapper.writeValueAsString(message));
             } catch (IOException e) {
-                e.printStackTrace();
+                LOG.warn("Video socket: failed to send the current state to a connecting session", e);
             }
         }
     }
@@ -213,7 +219,7 @@ public class VideoSocket {
                 webSocketManager.broadcastToVideoProfile(pid, mapper.writeValueAsString(message));
             }
         } catch (IOException e) {
-            e.printStackTrace();
+            LOG.warn("Video socket: failed to send a state update", e);
         }
     }
 

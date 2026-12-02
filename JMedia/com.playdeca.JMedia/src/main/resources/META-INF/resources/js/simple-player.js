@@ -158,6 +158,8 @@ if (typeof window.SimplePlayer === 'undefined') {
             // where server playing:true instantly undid a local pause.
             this._userPaused = false;
             this._userPausedAt = 0;
+            // One-shot live-channel status latch (m3u playlists only).
+            this._liveStatusReported = false;
             // Set when the media stream is opened; before that, an audio-track
             // preference is recorded rather than reloaded (see switchAudioTrack).
             this._streamOpened = false;
@@ -696,6 +698,25 @@ if (typeof window.SimplePlayer === 'undefined') {
         playPreviousEpisode() { return this.navMgr.playPreviousEpisode(); }
 
         _doServerSeek(time) { this.streamMgr._doServerSeek(time); }
+        /**
+         * One-shot live-channel status report (m3u playlists only).
+         * Reporting "dead" is how a channel disappears from Xtream/guide lists, so
+         * it must only happen once playback has genuinely failed.
+         */
+        _reportLiveStatus(status) {
+            if (this._liveStatusReported) return;
+            const channelId = this.container && this.container.dataset.liveChannelId;
+            if (!channelId) return;
+            this._liveStatusReported = true;
+            fetch('/api/video/m3u/channels/' + channelId + '/status', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: status })
+            }).catch(function (err) {
+                console.warn('[SimplePlayer] Failed to report stream status:', err);
+            });
+        }
+
         _showLoading(msg) {
             if (!window.Toast) return;
             // Keep at most one player toast. Without this every state change
@@ -1035,7 +1056,10 @@ if (typeof window.SimplePlayer === 'undefined') {
                     seriesTitle: this.container.dataset.seriesTitle || '',
                     seasonNumber: parseInt(this.container.dataset.seasonNumber || '0'),
                     episodeNumber: parseInt(this.container.dataset.episodeNumber || '0'),
-                    duration: parseFloat(this.container.dataset.duration || 0),
+                    // Seconds, like every other clock field in this payload. The tag
+                // carried the raw millisecond value from data-duration, so any
+                // consumer would have been off by 1000x.
+                duration: Math.round(this.totalDuration || 0),
                     thumbnailPath: this.videoId ? `/api/video/thumbnail/${this.videoId}` : ''
                 },
                 playing: playing,

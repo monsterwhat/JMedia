@@ -52,6 +52,11 @@
         _reportProgress(time, playing) {
             const p = this.player;
             if (p._destroyed) return;
+            // A live channel has no Video row, so there is no playback progress to
+            // persist: the old code posted videoId=live-42 against an endpoint that
+            // declares Long videoId, and the request failed every ~5 s for the whole
+            // session. External links keep their own progress endpoint.
+            if (p._isLive) return;
             if (p.externalId) {
                 const body = { currentTime: time, duration: p.video.duration || 0 };
                 fetch(`/api/video/external/${p.externalId}/progress`, {

@@ -190,6 +190,12 @@
                 + (action === 'fail' ? '' : ' (attempt ' + (this.attempts + 1) + '/' + MAX_ATTEMPTS + ')'));
             if (action === 'fail') {
                 this.state = 'failed';
+                // Only now is the channel really dead: the server hides a "dead"
+                // channel from Xtream/guide lists, and a transient error that we
+                // just repaired must not take it out of the guide for hours.
+                if (p._isLive && typeof p._reportLiveStatus === 'function') {
+                    p._reportLiveStatus('dead');
+                }
                 if (typeof p._showLoading === 'function') {
                     p._showLoading(p.externalUrl ? 'Playback error' : 'Playback failed - please reload');
                 }

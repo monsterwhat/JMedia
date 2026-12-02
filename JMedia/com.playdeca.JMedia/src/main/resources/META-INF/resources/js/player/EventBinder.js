@@ -18,30 +18,17 @@
             this._bound = true;
             const p = this.player;
 
-            var _liveChannelId = p.container.dataset.liveChannelId;
-            var _statusReported = false;
-            function _reportStreamStatus(status) {
-                if (_statusReported || !_liveChannelId) return;
-                _statusReported = true;
-                fetch('/api/video/m3u/channels/' + _liveChannelId + '/status', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ status: status })
-                }).catch(function(err) {
-                    console.warn('[SimplePlayer] Failed to report stream status:', err);
-                });
-            }
-
+            // Live-channel status goes through the player's own one-shot reporter
+            // (simple-player._reportLiveStatus), so there is a single path for it.
             p.video.addEventListener('error', function() {
-                // The report is one-shot and permanent server-side, so it must only
-                // fire for a live failure: not for teardown, and not for a torn-down
-                // player (a transient error that recovery repairs would otherwise
-                // mark the channel dead for good).
                 if (!p._isAlive()) return;
                 if (!p.video.getAttribute('src')) return;
                 var err = p.video.error;
                 if (err && err.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) return;
-                _reportStreamStatus('dead');
+                // PlayerRecovery decides whether playback is really dead: a first
+                // transient error is often repaired by a reconnect, and reporting it
+                // here hid the channel from Xtream/guide lists for hours.
+                if (!p.recovery) p._reportLiveStatus('dead');
             });
             const touchToggle = (e) => {
                 e.preventDefault();
@@ -96,7 +83,7 @@
                 if (p.tapToPlayOverlay) p.tapToPlayOverlay.classList.remove('visible');
                 p.container.classList.remove('paused');
                 p.controlsManager.showControls();
-                _reportStreamStatus('working');
+                p._reportLiveStatus('working');
                 // Start checks and the "preparing" toast live in PlayerRecovery.
             });
 
@@ -260,8 +247,15 @@
                     }
                     return;
                 }
-                dbg('[SimplePlayer] Video ended, playing next episode...');
-                p.navMgr.playNextEpisode();
+                // A movie has no next episode: asking the server for one produced a
+                // "No next episode" toast after every film. Only episodes advance.
+                if (p.videoType === 'episode' || p.videoType === 'Episode') {
+                    dbg('[SimplePlayer] Episode ended, playing the next one...');
+                    p.navMgr.playNextEpisode();
+                } else {
+                    dbg('[SimplePlayer] Video ended (movie)');
+                    p.controlsManager.showControls();
+                }
             };
 
             p.clickOverlay.onclick = toggle;
@@ -438,6 +432,12 @@
                             const label = qualityBtn.textContent.trim();
                             p._previousQuality = p._preferredQuality;
                             p._preferredQuality = quality;
+                            // Remember the choice for this profile (restored in initState).
+                            try {
+                                localStorage.setItem('jmedia_video_quality_' + p.profileId, String(quality));
+                            } catch (e) {
+                                console.warn('[SimplePlayer] Could not persist the quality preference:', e);
+                            }
                             p.container.querySelectorAll('.quality-btn').forEach(b => b.classList.remove('active'));
                             qualityBtn.classList.add('active');
                             if (window.Toast) window.Toast.info('Quality: ' + label);

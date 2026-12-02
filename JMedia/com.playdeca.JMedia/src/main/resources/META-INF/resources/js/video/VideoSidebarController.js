@@ -58,7 +58,10 @@
             if (!this.isPlayerModalActive()) return;
             function structuralKey(st) {
                 if (!st) return '';
-                return [st.id, st.seriesTitle, st.episodeTitle, st.title, st.playing,
+                // `playing` is deliberately absent: play/pause is handled by
+                // renderTimeOnly(), and including it here re-rendered the whole
+                // panel and re-fetched the track lists on every play/pause.
+                return [st.id, st.seriesTitle, st.episodeTitle, st.title,
                         st.selectedSubtitleId, st.selectedSubtitleIndex, st.selectedAudioIndex,
                         st.duration].join('|');
             }
@@ -409,6 +412,10 @@
                     btn.onclick = function() {
                         if (self.state && self.state.id) {
                             var newTime = Math.max(0, (self.state.currentTime || 0) + cfg.offset);
+                            // Advance the local clock optimistically: the poll only
+                            // refreshes every 2 s, so two quick taps used to compute
+                            // the same target and the second one was lost.
+                            self.state.currentTime = newTime;
                             self.sendCommand('/api/video/playback/seek/' + newTime, 'POST');
                         }
                     };

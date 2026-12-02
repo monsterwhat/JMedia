@@ -148,6 +148,21 @@ public class VideoService {
                 video.preferredAudioLanguage = language;
             }
             video.persist();
+
+            // The language preference is a property of the show, not of one file:
+            // without this every episode of a multi-language series fell back to
+            // "eng" and the viewer re-picked the audio track on every episode.
+            // Clearing the siblings' per-row track id lets the auto-selection run
+            // again with the new language instead of keeping an old choice.
+            if (language != null && video.seriesTitle != null && video.type != null
+                    && "episode".equalsIgnoreCase(video.type)) {
+                int updated = Video.update(
+                        "preferredAudioLanguage = ?1, defaultAudioTrackId = null where seriesTitle = ?2 "
+                                + "and LOWER(type) = 'episode' and id <> ?3",
+                        language, video.seriesTitle, video.id);
+                LOGGER.debug("Propagated preferred audio language {} to {} other episode(s) of {}",
+                        language, updated, video.seriesTitle);
+            }
         }
     }
 
@@ -1703,10 +1718,19 @@ public class VideoService {
      */
     @Transactional
     public double getResumeTime(Video item) {
+        return getResumeTime(item, null);
+    }
+
+    /**
+     * Per-profile resume time. When {@code profileId} is null this falls back to the
+     * account's active profile, which is what every legacy caller gets.
+     */
+    @Transactional
+    public double getResumeTime(Video item, Long profileId) {
         if (item == null) return 0;
         double resumeTime = 0;
         try {
-            VideoState progress = videoStateService.getOrCreate(item);
+            VideoState progress = videoStateService.getOrCreate(item, profileId);
             if (progress != null && progress.currentTime > 0) {
                 resumeTime = progress.currentTime;
             } else if (progress != null && progress.watchProgress != null && progress.watchProgress > 0 && progress.watchProgress < 0.95) {
@@ -1754,7 +1778,9 @@ public class VideoService {
         ensureEffectiveAudioPreference(item);
 
         // Per-profile resume time from VideoState (single source: getResumeTime).
-        double resumeTime = getResumeTime(item);
+        // The fragment's caller passes its profile; without it every device under
+        // one account resumed from whichever profile was last active server-side.
+        double resumeTime = getResumeTime(item, profileId);
 
         Video nextEpisode = findNextEpisode(item);
         Video prevEpisode = findPreviousEpisode(item);

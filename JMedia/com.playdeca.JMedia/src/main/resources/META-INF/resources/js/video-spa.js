@@ -368,24 +368,24 @@ class VideoSPA {
             </div>
 
             <script src="/js/player/Utils.js?v=3"><\/script>
-            <script src="/js/player/StateManager.js?v=4"><\/script>
-            <script src="/js/player/StreamManager.js?v=35"><\/script>
+            <script src="/js/player/StateManager.js?v=5"><\/script>
+            <script src="/js/player/StreamManager.js?v=36"><\/script>
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
-            <script src="/js/player/ControlsManager.js?v=2"><\/script>
+            <script src="/js/player/ControlsManager.js?v=3"><\/script>
             <script src="/js/player/FullscreenManager.js?v=3"><\/script>
-            <script src="/js/player/SubtitleController.js?v=10"><\/script>
+            <script src="/js/player/SubtitleController.js?v=11"><\/script>
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js"><\/script>
             <script src="/js/player/StoryboardManager.js?v=3"><\/script>
-            <script src="/js/player/EventBinder.js?v=16"><\/script>
+            <script src="/js/player/EventBinder.js?v=17"><\/script>
             <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
             <script src="/js/player/SkipController.js?v=9"><\/script>
-            <script src="/js/player/ProgressReporter.js?v=5"><\/script>
+            <script src="/js/player/ProgressReporter.js?v=6"><\/script>
             <script src="/js/player/NavigationManager.js?v=7"><\/script>
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
-            <script src="/js/player/RecoveryController.js?v=2"><\/script>
-            <script src="/js/simple-player.js?v=25"><\/script>
+            <script src="/js/player/RecoveryController.js?v=3"><\/script>
+            <script src="/js/simple-player.js?v=26"><\/script>
             <script>
                 (function() {
                     var requiredModules = [
@@ -482,6 +482,14 @@ class VideoSPA {
 
     buildApiUrl(section, params) {
         let url = this.sections[section] || section;
+        // The playback fragment resolves the resume position server-side, so it
+        // must know which profile is watching: the account's "active profile" is a
+        // single per-user value, and using it handed a second device the position
+        // of whichever profile had switched last.
+        if (section === 'playback' && params.profileId == null) {
+            const pid = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (pid) params = Object.assign({}, params, { profileId: pid });
+        }
         const usedParams = new Set();
         
         for (const [key, value] of Object.entries(params)) {
@@ -952,7 +960,7 @@ class VideoSPA {
         if (window.__npControllerScriptLoading) return;
         window.__npControllerScriptLoading = true;
         const s = document.createElement('script');
-        s.src = '/js/video/VideoSidebarController.js?v=2';
+        s.src = '/js/video/VideoSidebarController.js?v=3';
         document.head.appendChild(s);
         let attempts = 0;
         const pollId = setInterval(() => {

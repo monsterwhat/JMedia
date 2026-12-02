@@ -26,6 +26,12 @@
             p.video.muted = p.state.muted;
             if (p.state.playbackRate && p.state.playbackRate !== 1) p.video.playbackRate = p.state.playbackRate;
             this.updateVolumeUI();
+            // Reflect the restored per-profile quality preference in the menu.
+            if (p.container) {
+                p.container.querySelectorAll('.quality-btn').forEach(function (b) {
+                    b.classList.toggle('active', parseInt(b.dataset.quality, 10) === p._preferredQuality);
+                });
+            }
             if (p.totalDuration > 0) p.timeTotal.innerText = p.utils.formatTime(p.totalDuration);
 
             const displayOffset = p.streamStartOffset || 0;

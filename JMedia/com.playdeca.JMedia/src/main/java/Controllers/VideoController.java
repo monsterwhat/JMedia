@@ -189,7 +189,8 @@ public class VideoController {
                 // ignore playVideo's ?startTime=0 and resume the previous episode's
                 // saved position instead of the clicked one. The WS phantom re-seek
                 // is prevented by the player-side drift-yank guard.
-                st.currentTime = (startTime != null) ? startTime : videoService.getResumeTime(newVideo);
+                st.currentTime = (startTime != null) ? startTime
+                        : videoService.getResumeTime(newVideo, st.profileId != null ? st.profileId : profileId);
                 
                 // Include audio preferences for frontend to restore
                 st.preferredAudioLanguage = newVideo.preferredAudioLanguage;

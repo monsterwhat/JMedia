@@ -33,7 +33,9 @@
             p.muteKey = 'jmedia_video_mute_' + p.profileId;
             p.userActiveTimeout = null;
             p.isIOSNativeFullscreen = false;
-            p._preferredQuality = 0;
+            // Quality is a per-profile preference: it used to reset to "Source" on
+            // every page load, so a viewer on a metered link re-picked it constantly.
+            p._preferredQuality = parseInt(localStorage.getItem('jmedia_video_quality_' + p.profileId) || '0', 10) || 0;
             p._previousQuality = 0;
             p._qualitySwitching = false;
             p._hasPlayedData = false;
@@ -160,6 +162,20 @@
                 return;
             }
             this._audioPrefRetries = 0;
+
+            // A file with a single audio track needs no explicit selection. Sending
+            // ?audioTrack=N makes the server skip its direct-file path: servesRawFile
+            // refuses any request with audioTrackIndex >= 0, so every single-audio
+            // faststart MP4 was remuxed through FFmpeg instead of being served as a
+            // plain range. Recording no index here keeps the raw path available.
+            const trackList = window.availableAudioTracks || [];
+            const activeTracks = trackList.filter(function (t) { return t.isActive !== false; });
+            if (activeTracks.length <= 1) {
+                p.currentAudioTrackIndex = null;
+                this._syncSelectorUI(trackId);
+                dbg('[SimplePlayer] Single audio track: no explicit selection needed');
+                return;
+            }
 
             const trackToApply = this._resolveTrackIndex(trackId);
             if (trackToApply !== null && !isNaN(trackToApply)) {
