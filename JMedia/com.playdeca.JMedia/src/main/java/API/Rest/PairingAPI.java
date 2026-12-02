@@ -147,8 +147,9 @@ public class PairingAPI {
         }
         try {
             String ip = IpResolutionUtils.getClientIp(requestContext, vertxRequest);
+            String userAgent = requestContext != null ? requestContext.getHeaderString("User-Agent") : null;
             PairingService.Redemption redemption =
-                    pairingService.redeem(String.valueOf(body.get("token")), ip);
+                    pairingService.redeem(String.valueOf(body.get("token")), ip, userAgent);
 
             // Same cookie contract as login: Secure everywhere except the LAN.
             NewCookie.Builder cookieBuilder = new NewCookie.Builder("JMEDIA_SESSION")

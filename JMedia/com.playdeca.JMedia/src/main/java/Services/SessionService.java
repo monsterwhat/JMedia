@@ -19,19 +19,26 @@ public class SessionService {
     
     @Transactional
     public Session createSession(String userId, String username, String ipAddress) {
+        return createSession(userId, username, ipAddress, null);
+    }
+
+    @Transactional
+    public Session createSession(String userId, String username, String ipAddress, String userAgent) {
         String sessionId = UUID.randomUUID().toString();
         Session session = new Session();
         session.sessionId = sessionId;
         session.userId = userId;
         session.username = username;
         session.ipAddress = ipAddress;
+        session.userAgent = userAgent;
         session.createdAt = Instant.now();
         session.lastActivity = Instant.now();
         session.active = true;
         
         session.persist();
         
-        LOG.info("Created session {} for user {} from IP {}", sessionId, username, ipAddress);
+        LOG.info("Created session {} for user {} from IP {} ({})", sessionId, username, ipAddress,
+                userAgent != null && userAgent.length() > 80 ? userAgent.substring(0, 80) : userAgent);
         
         return session;
     }

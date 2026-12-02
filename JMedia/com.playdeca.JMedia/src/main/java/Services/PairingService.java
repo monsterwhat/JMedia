@@ -196,6 +196,11 @@ public class PairingService {
      */
     @Transactional
     public Redemption redeem(String token, String ip) {
+        return redeem(token, ip, null);
+    }
+
+    @Transactional
+    public Redemption redeem(String token, String ip, String userAgent) {
         PairingClaim claim = PairingClaim.findLiveToken(token);
         if (claim == null) {
             throw new PairingException(401, "Invalid or expired pairing token.");
@@ -207,7 +212,7 @@ public class PairingService {
             throw new PairingException(401, "Pairing token expired. Claim the code again.");
         }
 
-        Session session = sessionService.createSession(claim.userId, claim.username, ip);
+        Session session = sessionService.createSession(claim.userId, claim.username, ip, userAgent);
         String profileName = null;
         if (claim.profileId != null) {
             Profile profile = Profile.findById(claim.profileId);

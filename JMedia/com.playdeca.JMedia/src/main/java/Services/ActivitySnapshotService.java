@@ -407,6 +407,7 @@ public class ActivitySnapshotService {
                 row.put("kind", "login");
                 row.put("username", session.username);
                 row.put("ip", session.ipAddress);
+                row.put("device", session.userAgent);
                 row.put("createdAt", session.createdAt != null ? session.createdAt.toEpochMilli() : null);
                 row.put("lastActivity", session.lastActivity != null ? session.lastActivity.toEpochMilli() : null);
                 clients.add(row);

@@ -64,6 +64,7 @@ public class EnhancedAuthAPI {
         }
         
         String ipAddress = IpResolutionUtils.getClientIp(requestContext, vertxRequest);
+        String userAgent = requestContext != null ? requestContext.getHeaderString("User-Agent") : null;
         
         // 1. Check rate limit before authentication
         if (rateLimitService.isBlocked(ipAddress, loginRequest.username)) {
@@ -81,7 +82,7 @@ public class EnhancedAuthAPI {
             rateLimitService.recordSuccessfulLogin(ipAddress, user.getUsername());
             
             // Create session
-            Session session = sessionService.createSession(String.valueOf(user.id), user.getUsername(), ipAddress);
+            Session session = sessionService.createSession(String.valueOf(user.id), user.getUsername(), ipAddress, userAgent);
             
             // Local network check for secure cookie bypass
             boolean isLocalNetwork = isLocalNetwork(ipAddress);
