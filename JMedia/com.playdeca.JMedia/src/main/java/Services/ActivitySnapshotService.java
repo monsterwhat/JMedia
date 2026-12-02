@@ -5,6 +5,7 @@ import Controllers.PlaybackController;
 import Models.Settings.Profile;
 import Models.Settings.Session;
 import Models.Settings.XtreamSession;
+import Models.Music.Song;
 import Models.Video.Video;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -137,7 +138,7 @@ public class ActivitySnapshotService {
                 row.put("djModeActive", state.get("djModeActive"));
                 row.put("cueSize", state.get("cueSize"));
                 row.put("cueIndex", state.get("cueIndex"));
-                row.put("quality", Map.of());
+                row.put("quality", musicQuality(asLong(state.get("currentSongId"))));
                 sessions.add(row);
             }
         } catch (RuntimeException e) {
@@ -340,6 +341,25 @@ public class ActivitySnapshotService {
             LOG.debug("Activity: could not load video {}: {}", videoId, e.toString());
             return null;
         }
+    }
+
+    private static Map<String, Object> musicQuality(Long songId) {
+        Map<String, Object> quality = new LinkedHashMap<>();
+        if (songId == null) return quality;
+        try {
+            Song song = Song.findById(songId);
+            if (song == null) return quality;
+            quality.put("format", song.isFlac() ? "FLAC" : "lossy");
+            int duration = song.getDurationSeconds();
+            Long size = song.getSize();
+            if (size != null && duration > 0) {
+                quality.put("kbps", Math.round(size * 8.0 / duration / 1000.0));
+            }
+            quality.put("measured", false);
+        } catch (RuntimeException e) {
+            LOG.debug("Activity: could not load song {}: {}", songId, e.toString());
+        }
+        return quality;
     }
 
     private static Map<String, Object> qualityFromVideo(Video video) {
