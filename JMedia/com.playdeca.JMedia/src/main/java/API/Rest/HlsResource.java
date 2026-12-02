@@ -1,8 +1,15 @@
 package API.Rest;
 
+import Models.Settings.Profile;
+import Models.Settings.User;
+import Services.AuthService;
 import Services.HlsService;
+import Services.ProfileService;
+import Services.SettingsService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.nio.file.Files;
@@ -15,6 +22,11 @@ public class HlsResource {
     private static final Logger LOG = LoggerFactory.getLogger(HlsResource.class);
 
     @Inject HlsService hlsService;
+    @Inject AuthService authService;
+    @Inject ProfileService profileService;
+    @Inject SettingsService settingsService;
+
+    @Context HttpHeaders headers;
 
     @POST
     @Path("/session/{videoId}")
@@ -28,9 +40,22 @@ public class HlsResource {
                                                 @QueryParam("codecs") String codecs,
                                                 @QueryParam("audioCodecs") String audioCodecs,
                                                 @HeaderParam("User-Agent") String userAgent) {
+        User currentUser = authService.getCurrentUser(headers);
+        if (currentUser == null) {
+            throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED).build());
+        }
+        Long effectiveProfileId = profileId;
+        if (effectiveProfileId == null) {
+            Profile active = settingsService.getActiveProfile(currentUser.id);
+            effectiveProfileId = active != null ? active.id : null;
+        }
+        Profile profile = effectiveProfileId != null ? profileService.findById(effectiveProfileId) : null;
+        if (profile == null || !currentUser.id.equals(profile.userId)) {
+            throw new WebApplicationException(Response.status(Response.Status.FORBIDDEN).build());
+        }
         try {
             double start = startSeconds != null ? startSeconds : 0.0;
-            HlsService.HlsSession session = hlsService.createSession(videoId, start, profileId,
+            HlsService.HlsSession session = hlsService.createSession(videoId, start, effectiveProfileId,
                     audioTrackIndex, qualityHeight, deviceToken, codecs, userAgent, audioCodecs);
             String playlistUrl = "/api/hls/master/" + session.sessionId + ".m3u8";
             return new HlsService.SessionInfo(session.sessionId, playlistUrl, session.effectiveStartSeconds);
@@ -44,6 +69,9 @@ public class HlsResource {
     @Path("/master/{sessionId}.m3u8")
     @Produces("application/vnd.apple.mpegurl")
     public Response getMasterPlaylist(@PathParam("sessionId") String sessionId) {
+        if (!canAccess(sessionId)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
         String playlist = hlsService.getMasterPlaylist(sessionId);
         if (playlist == null) {
             return Response.status(Response.Status.NOT_FOUND).build();
@@ -55,6 +83,9 @@ public class HlsResource {
     @Path("/playlist/{sessionId}/{variant}.m3u8")
     @Produces("application/vnd.apple.mpegurl")
     public Response getVariantPlaylist(@PathParam("sessionId") String sessionId, @PathParam("variant") String variant) {
+        if (!canAccess(sessionId)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
         String playlist = hlsService.getMediaPlaylist(sessionId, variant);
         if (playlist == null) {
             return Response.status(Response.Status.NOT_FOUND).build();
@@ -65,14 +96,45 @@ public class HlsResource {
     @DELETE
     @Path("/session/{sessionId}")
     public Response destroySession(@PathParam("sessionId") String sessionId) {
+        if (!canAccess(sessionId)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
         hlsService.destroySession(sessionId);
         return Response.ok().build();
+    }
+
+    /**
+     * HLS reads are exempt from the cookie filters because Xtream/IPTV clients
+     * have no JMedia session. Only sessions created by the server-side Xtream
+     * handler may be read with the session id alone; web sessions still require
+     * a valid cookie and ownership of the session's profile.
+     */
+    private boolean canAccess(String sessionId) {
+        HlsService.HlsSession session = hlsService.getSession(sessionId);
+        if (session == null) {
+            return true; // the handler below returns 404
+        }
+        if (session.xtreamSessionId != null) {
+            return true;
+        }
+        if (session.profileId == null) {
+            return false;
+        }
+        User user = authService.getCurrentUser(headers);
+        if (user == null) {
+            return false;
+        }
+        Profile profile = profileService.findById(session.profileId);
+        return profile != null && user.id.equals(profile.userId);
     }
 
     @GET
     @Path("/media/{sessionId}/{variant}/{segment}")
     @Produces({"video/iso.segment", "text/vtt"})
     public Response getSegment(@PathParam("sessionId") String sessionId, @PathParam("variant") String variant, @PathParam("segment") String segment) {
+        if (!canAccess(sessionId)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
         // Sanitize segment name to prevent path traversal
         segment = java.nio.file.Path.of(segment).getFileName().toString();
         String contentType = segment.endsWith(".vtt") ? "text/vtt" : "video/iso.segment";
@@ -122,6 +184,9 @@ public class HlsResource {
     @Path("/media/{sessionId}/{variant}/init.mp4")
     @Produces("video/mp4")
     public Response getInitSegment(@PathParam("sessionId") String sessionId, @PathParam("variant") String variant) {
+        if (!canAccess(sessionId)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
         long deadline = System.currentTimeMillis() + 5000;
         long lastLen = -1;
         long lastLenChangeAt = System.currentTimeMillis();

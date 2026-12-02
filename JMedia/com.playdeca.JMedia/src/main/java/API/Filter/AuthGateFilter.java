@@ -33,10 +33,9 @@ public class AuthGateFilter implements ContainerRequestFilter {
         "timeshift",
         "streaming/timeshift.php",
         "art",
-        "api/music/stream",
-        "api/video/stream",
-        "api/video/progress",
-        "api/video/storyboard",
+        // Web player endpoints are cookie-authenticated by JMediaAuthFilter.
+        // HLS stays exempt for Xtream clients; HlsResource enforces the
+        // per-session web/Xtream rule.
         "api/hls/master",
         "api/hls/playlist",
         "api/hls/media",

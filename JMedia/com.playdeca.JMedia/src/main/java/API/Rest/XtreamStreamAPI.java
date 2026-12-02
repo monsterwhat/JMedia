@@ -86,7 +86,7 @@ public class XtreamStreamAPI {
             Models.Settings.XtreamSession rec = xtreamSessionService.startSession(type, user.getUsername(), String.valueOf(user.id), videoId, "m3u8", ip);
             try {
                 Services.HlsService.HlsSession session =
-                        hlsService.createSession(videoId, 0.0, null, null, null, "xtream:" + rec.sessionId);
+                        hlsService.createXtreamSession(videoId, 0.0, "xtream:" + rec.sessionId, rec.sessionId);
                 return Response.temporaryRedirect(
                         java.net.URI.create(getExternalBaseUri() + "api/hls/master/" + session.sessionId + ".m3u8")).build();
             } catch (Exception e) {

@@ -59,9 +59,10 @@ public class JMediaAuthFilter implements ContainerRequestFilter {
             "/timeshift/",
             "/streaming/timeshift.php",
             "/art/",
-            "/api/video/stream/",
-            "/api/video/progress/",
-            "/api/video/storyboard/",
+            // Web player paths (/api/video/stream, /progress, /storyboard) are
+            // intentionally NOT here: the browser sends its session cookie.
+            // HLS stays exempt because Xtream/IPTV clients have no cookie; the
+            // session's own ownership/Xtream flag is enforced in HlsResource.
             "/api/hls/master/",
             "/api/hls/playlist/",
             "/api/hls/media/"

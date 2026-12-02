@@ -5,6 +5,7 @@ import Services.VideoService;
 import Services.VideoQueryService;
 import Services.VideoHistoryService;
 import Services.VideoStateService;
+import Services.AuthService;
 import Services.CollectionWatchProgressService;
 import Models.Video.Video;
 import Models.Video.VideoHistory;
@@ -20,6 +21,8 @@ import io.quarkus.cache.CacheResult;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.net.URLEncoder;
@@ -39,6 +42,9 @@ import org.slf4j.LoggerFactory;
 public class VideoUiApi {
 
     private static final Logger LOG = LoggerFactory.getLogger(VideoUiApi.class);
+
+    @Inject
+    AuthService authService;
 
     @Inject
     VideoService videoService;
@@ -1699,7 +1705,11 @@ public class VideoUiApi {
     public String getAdminHistoryFragment(
             @QueryParam("page") @DefaultValue("1") int page,
             @QueryParam("limit") @DefaultValue("40") int limit,
-            @QueryParam("search") String search) {
+            @QueryParam("search") String search,
+            @Context HttpHeaders headers) {
+        if (!authService.isAdmin(headers)) {
+            throw new WebApplicationException(Response.status(Response.Status.FORBIDDEN).build());
+        }
         VideoQueryService.PaginatedHistoryEntries paginated = videoQueryService.findAllHistoryPaginated(search, page, limit);
         
         boolean hasMore = page * limit < paginated.totalCount;
@@ -1723,7 +1733,11 @@ public class VideoUiApi {
     public String getAdminHistoryFragmentMore(
             @QueryParam("page") @DefaultValue("1") int page,
             @QueryParam("limit") @DefaultValue("40") int limit,
-            @QueryParam("search") String search) {
+            @QueryParam("search") String search,
+            @Context HttpHeaders headers) {
+        if (!authService.isAdmin(headers)) {
+            throw new WebApplicationException(Response.status(Response.Status.FORBIDDEN).build());
+        }
         VideoQueryService.PaginatedHistoryEntries paginated = videoQueryService.findAllHistoryPaginated(search, page, limit);
         
         boolean hasMore = page * limit < paginated.totalCount;

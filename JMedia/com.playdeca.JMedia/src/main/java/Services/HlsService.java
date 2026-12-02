@@ -225,11 +225,40 @@ public class HlsService {
     public HlsSession createSession(Long videoId, double startSeconds, Long profileId, Integer preferredAudioTrackIndex,
                                     Integer qualityHeight, String deviceToken, String codecsParam, String userAgent,
                                     String audioCodecsParam) throws IOException {
+        return createSessionInternal(videoId, startSeconds, profileId, preferredAudioTrackIndex, qualityHeight,
+                deviceToken, codecsParam, userAgent, audioCodecsParam, null);
+    }
+
+    /**
+     * Server-side Xtream session. The Xtream path already authenticated the
+     * client's credentials; its HLS sub-requests carry only the session id, so
+     * the session records that it is an Xtream session and may be read without
+     * a JMedia cookie. The REST create endpoint never sets this flag, so a web
+     * caller cannot opt into the cookie-less branch.
+     *
+     * No @Transactional: this path historically ran outside a transaction (the
+     * old 6-arg overload self-invoked the annotated method), and the reads here
+     * span the video unit only. Wrapping it would risk enlisting two
+     * persistence units in one transaction.
+     */
+    public HlsSession createXtreamSession(Long videoId, double startSeconds, String deviceToken,
+                                          String xtreamSessionId) throws IOException {
+        return createSessionInternal(videoId, startSeconds, null, null, null, deviceToken, null, null, null,
+                xtreamSessionId);
+    }
+
+    private HlsSession createSessionInternal(Long videoId, double startSeconds, Long profileId,
+                                             Integer preferredAudioTrackIndex, Integer qualityHeight,
+                                             String deviceToken, String codecsParam, String userAgent,
+                                             String audioCodecsParam, String xtreamSessionId) throws IOException {
         String safeDeviceToken = (deviceToken != null && !deviceToken.isBlank()) ? deviceToken : "unknown";
         // Include profileId so different profiles never share a key; append a
         // random nonce so two anonymous clients playing the same video cannot collide.
         String profilePart = profileId != null ? String.valueOf(profileId) : "anon";
-        String nonce = UUID.randomUUID().toString().substring(0, 8);
+        // Full 128-bit nonce: the session id travels in HLS playlist/segment URLs
+        // and is the read capability for Xtream clients, so 32 bits was too
+        // little. The vid-{videoId}-{device}-{profile}-{nonce} shape is kept.
+        String nonce = UUID.randomUUID().toString().replace("-", "");
         String sessionId = "vid-" + videoId + "-" + safeDeviceToken + "-" + profilePart + "-" + nonce;
 
         // The random nonce keeps the sessionId unique (Xtream/external clients depend on the
@@ -262,6 +291,7 @@ public class HlsService {
         HlsSession session = new HlsSession(sessionId, video, audioTracks, subtitleTracks, sessionDir, startSeconds);
         session.deviceToken = safeDeviceToken;
         session.profileId = profileId;
+        session.xtreamSessionId = xtreamSessionId;
 
         // Capability-driven output codec: the session only copies the source when
         // the client proved it can decode it; otherwise it transcodes to H.264.
@@ -354,6 +384,11 @@ public class HlsService {
             startVariantEncoder(session, variant, profileId);
         }
         return session;
+    }
+
+    /** Live session for access checks and for the activity snapshot. */
+    public HlsSession getSession(String sessionId) {
+        return sessionId != null ? activeSessions.get(sessionId) : null;
     }
 
     private HlsSession findSessionByVideoDeviceProfile(Long videoId, String deviceToken, Long profileId) {
@@ -2462,6 +2497,15 @@ public class HlsService {
         public volatile String deviceToken;
 
         public Long profileId;
+
+        /**
+         * Non-null only when the server-side Xtream stream handler created this
+         * session ({@code deviceToken = "xtream:<sessionId>"}). IPTV clients have
+         * no JMedia cookie, so these sessions are readable with the session id
+         * alone. The REST create endpoint never sets it: a web caller cannot opt
+         * into the cookie-less branch via the client-supplied device token.
+         */
+        public volatile String xtreamSessionId;
 
         /** Actual video codec this session produces ({@code copy}/{@code h264}). */
         public volatile String outputCodec = TranscodingService.CODEC_COPY;
