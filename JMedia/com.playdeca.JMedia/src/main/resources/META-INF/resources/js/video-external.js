@@ -335,9 +335,18 @@ function getSourceIcon(type) {
 }
 
 function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    // Delegate to the shared helper: the previous DOM-based version escaped
+    // & < > but not quotes, and this file interpolates values into attributes.
+    if (window.JMedia && JMedia.Helpers && typeof JMedia.Helpers.escapeHtml === 'function') {
+        return JMedia.Helpers.escapeHtml(str);
+    }
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function truncateUrl(url, max) {

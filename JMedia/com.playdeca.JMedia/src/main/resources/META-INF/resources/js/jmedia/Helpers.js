@@ -80,10 +80,16 @@
         },
 
         escapeHtml: function(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            if (text === null || text === undefined) return '';
+            // Escapes quotes as well as & < >: this helper is also used inside
+            // attribute values (src="...", data-title="..."), where an unescaped
+            // quote closes the attribute and injects a new one.
+            return String(text)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         },
 
         escapeAttr: function(text) {
