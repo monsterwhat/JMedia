@@ -96,14 +96,7 @@ public class QueueAPI {
             return Response.ok(ApiResponse.success("Genre group added to queue")).build();
         }
 
-        playbackController.clearQueue(userProfile.id);
-        playbackController.addToQueue(songIds, false, userProfile.id);
-
-        var queueState = playbackController.getState(userProfile.id);
-        queueState.setOriginalCue(new ArrayList<>(songIds));
-        playbackController.updateState(userProfile.id, queueState, true);
-
-        playbackController.selectSong(songIds.get(0), userProfile.id);
+        playbackController.replaceQueue(songIds, null, userProfile.id);
 
         return Response.ok(ApiResponse.success("Genre group queued and playback started")).build();
     }
@@ -132,18 +125,12 @@ public class QueueAPI {
             return Response.ok(ApiResponse.success("No songs to queue")).build();
         }
 
-        playbackController.clearQueue(userProfile.id);
+        // One entry point that honours the active shuffle mode: with SHUFFLE the
+        // list is shuffled and starts on a random track, with SMART_SHUFFLE it is
+        // rebuilt into the genre/BPM rotation. The old clear/add/select sequence
+        // always started at songIds.get(0) in playlist order.
         List<Long> songIds = songsToQueue.stream().map(s -> s.id).toList();
-        playbackController.addToQueue(songIds, false, userProfile.id);
-
-        // Remember the full source pool for Smart Shuffle refills. The active
-        // cue stays windowed, but refills must not jump to the whole library.
-        var queueState = playbackController.getState(userProfile.id);
-        queueState.setOriginalCue(new ArrayList<>(songIds));
-        playbackController.updateState(userProfile.id, queueState, true);
-
-        // Start playback with the first song
-        playbackController.selectSong(songIds.get(0), userProfile.id);
+        playbackController.replaceQueue(songIds, null, userProfile.id);
 
         return Response.ok(ApiResponse.success("All songs queued and playback started")).build();
     }

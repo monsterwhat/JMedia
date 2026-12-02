@@ -1585,28 +1585,89 @@ public class PlaybackController {
      * Clients that own their list (mobile library/playlist "play") use this so
      * the server's Smart Shuffle order and DJ planning operate on the same songs.
      */
+    /**
+     * Replaces the queue with an explicit list and starts playback.
+     *
+     * This is the single entry point for "play these songs" (library, playlist
+     * and genre-group play buttons all route here). It honours the active
+     * shuffle mode - the previous clear/add/select sequence did not, which is
+     * why "Play All" always started at track 1 and played the playlist in order
+     * even with SHUFFLE / SMART_SHUFFLE enabled. Shuffle randomness only ever
+     * came from initShuffle(), and that ran only when the mode *changed*.
+     *
+     * @param songIds     source list (playlist / library / genre group)
+     * @param startSongId explicit start track, or null to let the mode choose
+     *                    (shuffle modes start on a random / curated track)
+     */
     public synchronized void replaceQueue(List<Long> songIds, Long startSongId, Long profileId) {
         if (songIds == null || songIds.isEmpty()) {
             return;
         }
         List<Long> ids = new ArrayList<>(new java.util.LinkedHashSet<>(songIds));
         PlaybackState st = getState(profileId);
+        // Remember what was playing: replacing the queue must still record it in
+        // history (the old clear/select path did that through selectSong()).
+        Long previousSongId = st.getCurrentSongId();
         clearDjTransitionPlan(st);
 
-        Long target = (startSongId != null && ids.contains(startSongId)) ? startSongId : ids.get(0);
-        Song song = findSong(target);
+        PlaybackState.ShuffleMode mode = st.getShuffleMode() != null
+                ? st.getShuffleMode() : PlaybackState.ShuffleMode.OFF;
+        Long requested = (startSongId != null && ids.contains(startSongId)) ? startSongId : null;
 
+        // Build the source pool first: initShuffle/initSmartShuffle use the cue
+        // (and originalCue) as their input.
         st.setCue(new ArrayList<>(ids));
         st.setOriginalCue(new ArrayList<>(ids));
-        st.setCueIndex(ids.indexOf(target));
+        st.setCueIndex(-1);
+        st.setCurrentSongId(null);
+        st.setCurrentTime(0);
+        st.setPlaying(false);
+
+        if (mode == PlaybackState.ShuffleMode.SHUFFLE) {
+            // A requested start stays at the top and the rest is shuffled;
+            // without one the whole list is shuffled and its head starts.
+            if (requested != null) {
+                st.setCurrentSongId(requested);
+            }
+            playbackQueueController.initShuffle(st, profileId);
+        } else if (mode == PlaybackState.ShuffleMode.SMART_SHUFFLE) {
+            if (requested != null) {
+                st.setCurrentSongId(requested);
+            }
+            playbackQueueController.initSmartShuffle(st, profileId);
+        }
+
+        List<Long> cue = st.getCue();
+        Long target;
+        if (requested != null) {
+            target = requested;
+        } else if (mode != PlaybackState.ShuffleMode.OFF && cue != null && !cue.isEmpty()) {
+            target = cue.get(0);   // shuffled / genre-rotated head
+        } else {
+            target = ids.get(0);
+        }
+
+        Song song = findSong(target);
+        if (previousSongId != null && !previousSongId.equals(target)) {
+            Song previousSong = findSong(previousSongId);
+            if (previousSong != null) {
+                playbackHistoryService.add(previousSong, profileId);
+                if (ws != null) {
+                    ws.broadcastHistoryUpdate(profileId);
+                }
+            }
+        }
         st.setCurrentSongId(target);
+        st.setCueIndex(cue != null ? cue.indexOf(target) : -1);
         st.setSongName(song != null ? song.getTitle() : "Unknown Title");
         st.setArtistName(song != null ? song.getArtist() : "Unknown Artist");
         st.setDuration(song != null ? song.getDurationSeconds() : 0);
         st.setCurrentTime(0);
         st.setPlaying(true);
         st.setLastSongs(new ArrayList<>());
-        if (st.getShuffleMode() == PlaybackState.ShuffleMode.SMART_SHUFFLE) {
+        // A manual start inside a Smart Shuffle queue wants the NEXT pick
+        // re-targeted around it; a freshly built smart queue does not.
+        if (mode == PlaybackState.ShuffleMode.SMART_SHUFFLE && requested != null) {
             st.setSmartShuffleRetargetPending(true);
         }
         if (song != null) {
