@@ -290,34 +290,6 @@
                     esc(fmtBytes(bytes)) + '</span>')
                 .join('');
         }
-
-        renderTranscoders(transcoding);
-    }
-
-    function renderTranscoders(transcoding) {
-        const el = document.getElementById('activityTranscoders');
-        if (!el) return;
-        const active = (transcoding && transcoding.active) || [];
-        if (!active.length) {
-            el.innerHTML = '<p class="act-sub" style="margin:0">No active encoders. ' +
-                'Speed and fps appear here while a transcode is running.</p>';
-            return;
-        }
-        const titles = {};
-        ((state.snapshot && state.snapshot.sessions) || []).forEach(s => {
-            if (s.videoId != null && s.title) titles[s.videoId] = s.title;
-        });
-        el.innerHTML = '<div class="act-encoder">' + active.map(t => {
-            const title = t.videoId != null ? (titles[t.videoId] || '#' + t.videoId) : (t.key || 'Transcode');
-            return '<span class="act-pill" title="' + escAttr(t.key || '') + '">' + esc(title) + '</span>' +
-                (t.qualityHeight ? '<span class="act-pill">' + esc(t.qualityHeight) + 'p</span>' : '') +
-                (t.codec ? '<span class="act-pill">' + esc(t.codec) + '</span>' : '') +
-                (t.speed ? '<span class="act-pill">' + esc(fmtSpeed(t.speed)) + '</span>' : '') +
-                (t.fps ? '<span class="act-pill">' + esc(fmtFps(t.fps)) + ' fps</span>' : '') +
-                (t.bitrate ? '<span class="act-pill">' + esc(fmtBitrate(t.bitrate)) + '</span>' : '') +
-                (t.refCount != null ? '<span class="act-pill">' + esc(t.refCount) + ' reader' +
-                    (t.refCount === 1 ? '' : 's') + '</span>' : '');
-        }).join('') + '</div>';
     }
 
     function pageCount(total) {

@@ -412,30 +412,6 @@
             setupClick("saveUiSettingsBtn", window.saveUiSettings);
             setupClick("createProfileBtn", window.createProfile);
 
-            const refreshSessionsBtn = document.getElementById('refreshSessionsBtn');
-            if (refreshSessionsBtn) {
-                refreshSessionsBtn.onclick = () => {
-                    console.log('[Settings] Refresh sessions clicked');
-                    if (window.loadSessions) {
-                        window.loadSessions();
-                    } else {
-                        console.error('[Settings] window.loadSessions not found!');
-                    }
-                };
-            }
-
-            const cleanupSessionsBtn = document.getElementById('cleanupSessionsBtn');
-            if (cleanupSessionsBtn) {
-                cleanupSessionsBtn.onclick = () => {
-                    console.log('[Settings] Cleanup sessions clicked');
-                    if (window.cleanupSessions) {
-                        window.cleanupSessions();
-                    } else {
-                        console.error('[Settings] window.cleanupSessions not found!');
-                    }
-                };
-            }
-
             ['choco', 'python', 'ffmpeg', 'spotdl', 'ytdlp', 'parakeet', 'tesseract', 'deno'].forEach(c => {
                 const btn = document.getElementById(`install${c.charAt(0).toUpperCase() + c.slice(1)}Btn`);
                 if (btn) btn.onclick = () => handleComponentAction(c, btn);
@@ -465,7 +441,7 @@
                         var tabNames = {
                             'library-management': 'Library', 'import-installation': 'Import Setup',
                             'playlist-creator': 'Playlists',
-                            'user-management': 'Users', 'session-management': 'Sessions',
+                            'user-management': 'Users',
                             'activity': 'Activity',
                             'xtream-categories': 'Xtream Categories',
                             'ai-subtitle-generator': 'AI Subtitles', 'sync-configuration': 'Sync'
@@ -478,21 +454,6 @@
 
                     if (target === 'import-installation') { JMedia.Settings.loadInstallationStatus(); JMedia.Settings.loadVersionInfo(); }
                     if (target === 'user-management' && window.loadUsers) window.loadUsers();
-                    if (target === 'session-management') {
-                        if (window.loadSessions) {
-                            requestAnimationFrame(() => {
-                                requestAnimationFrame(() => {
-                                    console.log('[Settings] Calling loadSessions after DOM ready');
-                                    window.loadSessions();
-                                    if (window.loadXtreamSessions) {
-                                        window.loadXtreamSessions();
-                                    }
-                                });
-                            });
-                        } else {
-                            console.error('[Settings] window.loadSessions is not defined!');
-                        }
-                    }
                     if (target === 'activity') {
                         if (window.ActivityDashboard) {
                             requestAnimationFrame(() => {
