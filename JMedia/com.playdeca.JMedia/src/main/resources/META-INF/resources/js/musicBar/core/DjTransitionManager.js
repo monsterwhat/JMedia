@@ -122,7 +122,10 @@
             // Check if djTransitionPlanned CHANGED to true, or if the target song changed
             // (user may have skipped, causing re-plan to a different next song)
             const djPlannedChanged = (oldState.djTransitionPlanned !== newState.djTransitionPlanned) ||
-                                     (newState.djTransitionPlanned === true && oldState.djNextSongId !== newState.djNextSongId);
+                                     (newState.djTransitionPlanned === true &&
+                                      (oldState.djNextSongId !== newState.djNextSongId ||
+                                       oldState.djExitTime !== newState.djExitTime ||
+                                       oldState.djEntryTime !== newState.djEntryTime));
             
             // Only process transition if DJ Mode is actually active
             if (djPlannedChanged && newState.djTransitionPlanned === true && newState.djModeActive === true) {
@@ -133,7 +136,10 @@
                 window.Helpers?.log?.('[DJ] Transition planned but DJ Mode not active, ignoring');
             }
             
-            if (djPlannedChanged && newState.djTransitionPlanned === false && this.transitionPrepared) {
+            // "Planned" is tri-state: null means the plan was cleared
+            // (clearDjTransitionPlan), false means it could not be planned. Both
+            // mean the client must drop the plan it is monitoring.
+            if (djPlannedChanged && newState.djTransitionPlanned !== true && this.transitionPrepared) {
                 window.Helpers.log('[DJ] Transition cancelled');
                 this.cancelTransition();
             }
@@ -182,10 +188,19 @@
                 this.cancelTransition();
             }
             
-            // Don't re-prepare if already prepared for this song
-            if (this.transitionPrepared && this.transitionData && 
+            // Don't re-prepare if already prepared for this song. A re-plan can
+            // keep the same next song (queue skip, settings change) but move the
+            // exit/entry points; the old timing must not survive, or the fade
+            // fires at the previous song's exit time.
+            if (this.transitionPrepared && this.transitionData &&
                 this.transitionData.nextSongId === state.djNextSongId) {
-                return;
+                const sameTiming = this.transitionData.exitTime === (state.djExitTime || 0)
+                    && this.transitionData.entryTime === (state.djEntryTime || 0);
+                if (sameTiming) {
+                    return;
+                }
+                window.Helpers?.log?.('[DJ] Transition re-planned for the same song with new timing; rebuilding');
+                this.cancelTransition();
             }
             
             // Get profile ID - must have a valid one, no defaults
@@ -605,6 +620,10 @@
                 clearTimeout(this._scheduledNotifyTimer);
                 this._scheduledNotifyTimer = null;
             }
+            // Without this the 500 ms poll interval, the timeupdate listener and
+            // the visibility handler kept running after an aborted fade, until the
+            // next plan replaced them (or forever if none came).
+            this.stopMonitoring();
             this.isTransitioning = false;
             this.transitionPrepared = false;
             this.transitionData = null;

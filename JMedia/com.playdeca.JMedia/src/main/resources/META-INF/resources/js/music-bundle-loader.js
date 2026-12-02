@@ -31,7 +31,7 @@
         '/js/musicBar/data/StatePersistence.js?v=2',
         '/lib/howler.min.js',
         '/js/musicBar/core/AudioEngine.js?v=18',
-        '/js/musicBar/core/DjTransitionManager.js?v=6',
+        '/js/musicBar/core/DjTransitionManager.js?v=7',
         '/js/musicBar/core/WebSocketManager.js?v=5',
         '/js/musicBar/controls/PlaybackController.js?v=8',
         '/js/musicBar/controls/TimeController.js?v=3',
