@@ -43,6 +43,7 @@ public class ActivitySnapshotService {
     @Inject ProfileService profileService;
     @Inject VideoService videoService;
     @Inject SystemInfoService systemInfoService;
+    @Inject ProgressivePlaybackRegistry progressivePlaybackRegistry;
 
     public Map<String, Object> snapshot() {
         Map<String, Object> root = new LinkedHashMap<>();
@@ -65,9 +66,19 @@ public class ActivitySnapshotService {
 
         List<Map<String, Object>> sessions = new ArrayList<>();
         Set<String> consumedHls = new HashSet<>();
+
+        List<Map<String, Object>> progressive = progressivePlaybackRegistry.snapshot();
+        Map<String, Map<String, Object>> progressiveByKey = new HashMap<>();
+        for (Map<String, Object> playback : progressive) {
+            Object playbackKey = playback.get("playbackKey");
+            if (playbackKey != null) progressiveByKey.put(String.valueOf(playbackKey), playback);
+        }
+        Set<String> consumedProgressive = new HashSet<>();
+
         appendMusic(sessions, profileNames);
-        appendVideo(sessions, profileNames, hlsByProfile, consumedHls);
+        appendVideo(sessions, profileNames, hlsByProfile, consumedHls, progressiveByKey, consumedProgressive);
         appendHlsWithoutState(sessions, profileNames, hls, consumedHls);
+        appendProgressiveWithoutState(sessions, profileNames, progressive, consumedProgressive);
         appendXtream(sessions, hlsByXtream);
         root.put("sessions", sessions);
 
@@ -148,7 +159,9 @@ public class ActivitySnapshotService {
 
     private void appendVideo(List<Map<String, Object>> sessions, Map<Long, String> profileNames,
                              Map<Long, List<Map<String, Object>>> hlsByProfile,
-                             Set<String> consumedHls) {
+                             Set<String> consumedHls,
+                             Map<String, Map<String, Object>> progressiveByKey,
+                             Set<String> consumedProgressive) {
         List<Map<String, Object>> states;
         try {
             states = profileSessionStateService.snapshotStates();
@@ -202,7 +215,28 @@ public class ActivitySnapshotService {
                 row.put("subtitle", video != null ? video.seriesTitle : null);
                 row.put("durationSeconds",
                         video != null && video.duration != null ? video.duration / 1000.0 : 0.0);
-                row.put("quality", qualityFromVideo(video));
+                String playbackKey = progressiveKey(profileId, videoId);
+                Map<String, Object> playback = progressiveByKey.get(playbackKey);
+                if (playback != null) {
+                    consumedProgressive.add(playbackKey);
+                    row.put("quality", qualityFromProgressive(video, playback));
+                    row.put("ip", playback.get("ip"));
+                    row.put("userAgent", playback.get("userAgent"));
+                    row.put("transportBytes", playback.get("bytes"));
+                    row.put("transportRequests", playback.get("requests"));
+                    row.put("startedAt", playback.get("startedAt"));
+                    row.put("lastByteAt", playback.get("lastActivity"));
+                    boolean active = Boolean.TRUE.equals(playback.get("active"));
+                    row.put("transportActive", active);
+                    if (active) {
+                        // Bytes are still flowing, so a missing socket does not make
+                        // this row stale: the media element can outlive its socket.
+                        row.put("stale", false);
+                    }
+                    row.put("lastActivity", later(row.get("lastActivity"), playback.get("lastActivity")));
+                } else {
+                    row.put("quality", qualityFromVideo(video));
+                }
             }
             sessions.add(row);
         }
@@ -298,6 +332,54 @@ public class ActivitySnapshotService {
         }
     }
 
+    private void appendProgressiveWithoutState(List<Map<String, Object>> sessions, Map<Long, String> profileNames,
+                                               List<Map<String, Object>> progressive, Set<String> consumedProgressive) {
+        for (Map<String, Object> playback : progressive) {
+            String playbackKey = asString(playback.get("playbackKey"));
+            if (playbackKey == null || consumedProgressive.contains(playbackKey)) continue;
+            Long profileId = asLong(playback.get("profileId"));
+            Long videoId = asLong(playback.get("videoId"));
+            Video video = videoId != null ? loadVideo(videoId) : null;
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", "progressive:" + playbackKey);
+            row.put("kind", "video");
+            row.put("transport", "progressive");
+            row.put("profileId", profileId);
+            row.put("profileName", profileNames.get(profileId));
+            row.put("title", video != null ? video.title : null);
+            row.put("subtitle", video != null ? video.seriesTitle : null);
+            row.put("durationSeconds", video != null && video.duration != null ? video.duration / 1000.0 : 0.0);
+            boolean active = Boolean.TRUE.equals(playback.get("active"));
+            row.put("playing", active);
+            row.put("transportActive", active);
+            int clients = profileId != null ? webSocketManager.getVideoSessionCount(profileId) : 0;
+            row.put("clients", clients);
+            row.put("stale", active && clients == 0);
+            row.put("ip", playback.get("ip"));
+            row.put("userAgent", playback.get("userAgent"));
+            row.put("transportBytes", playback.get("bytes"));
+            row.put("transportRequests", playback.get("requests"));
+            row.put("startedAt", playback.get("startedAt"));
+            row.put("lastActivity", playback.get("lastActivity"));
+            row.put("quality", qualityFromProgressive(video, playback));
+            sessions.add(row);
+        }
+    }
+
+    private static String progressiveKey(Long profileId, Long videoId) {
+        return (profileId != null ? profileId : "-") + "|" + videoId;
+    }
+
+    /** The newer of two epoch-millisecond values, tolerating nulls. */
+    private static Object later(Object first, Object second) {
+        Long a = asLong(first);
+        Long b = asLong(second);
+        if (a == null) return b;
+        if (b == null) return a;
+        return Math.max(a, b);
+    }
+
     private List<Map<String, Object>> loadClients(Map<Long, String> profileNames) {
         List<Map<String, Object>> clients = new ArrayList<>();
         try {
@@ -359,6 +441,26 @@ public class ActivitySnapshotService {
         } catch (RuntimeException e) {
             LOG.debug("Activity: could not load song {}: {}", songId, e.toString());
         }
+        return quality;
+    }
+
+    /** Quality for a progressive playback as actually served, from the transport registry. */
+    private static Map<String, Object> qualityFromProgressive(Video video, Map<String, Object> playback) {
+        Map<String, Object> quality = new LinkedHashMap<>();
+        Object codec = playback.get("outputCodec");
+        boolean direct = codec != null && "copy".equalsIgnoreCase(String.valueOf(codec));
+        quality.put("decision", direct ? "direct" : "transcode");
+        Map<String, Object> source = new LinkedHashMap<>();
+        if (video != null) {
+            source.put("height", parseHeight(video.resolution));
+            source.put("codec", video.videoCodec);
+            source.put("kbps", video.bitrate);
+        }
+        quality.put("source", source);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("height", playback.get("outputHeight"));
+        output.put("codec", codec);
+        quality.put("output", output);
         return quality;
     }
 

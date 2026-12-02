@@ -42,6 +42,25 @@
         return value.toFixed(unit ? 1 : 0) + ' ' + units[unit];
     }
 
+    /** Tiny User-Agent label ("Chrome · Windows") for the device column. */
+    function shortUa(ua) {
+        if (!ua) return '';
+        const browser = /Edg\//.test(ua) ? 'Edge'
+            : /OPR\//.test(ua) ? 'Opera'
+            : /Firefox\//.test(ua) ? 'Firefox'
+            : /Chrome\//.test(ua) ? 'Chrome'
+            : /Safari\//.test(ua) ? 'Safari'
+            : /curl\//.test(ua) ? 'curl'
+            : 'Browser';
+        const os = /Windows/.test(ua) ? 'Windows'
+            : /Android/.test(ua) ? 'Android'
+            : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+            : /Mac OS X/.test(ua) ? 'macOS'
+            : /Linux/.test(ua) ? 'Linux'
+            : '';
+        return os ? browser + ' · ' + os : browser;
+    }
+
     function tile(label, value) {
         return '<div class="column is-3"><div class="notification is-light has-text-centered">' +
             '<p class="heading">' + esc(label) + '</p>' +
@@ -51,9 +70,9 @@
     function quality(q) {
         if (!q) return '—';
         const bits = [];
-        if (q.decision) bits.push(q.decision === 'direct' ? 'Direct' : q.decision === 'transcode' ? 'Transcode' : q.decision);
+        if (q.decision && q.decision !== 'unknown') bits.push(q.decision === 'direct' ? 'Direct' : q.decision === 'transcode' ? 'Transcode' : q.decision);
         if (q.source && q.source.height) bits.push(q.source.height + 'p');
-        if (q.output && q.output.height) bits.push('→ ' + q.output.height + 'p');
+        if (q.output && q.output.height && q.decision !== 'direct') bits.push('→ ' + q.output.height + 'p');
         if (q.output && q.output.kbps) bits.push(q.output.kbps + ' kbps');
         else if (q.source && q.source.kbps) bits.push(q.source.kbps + ' kbps');
         if (q.format) bits.push(q.format);
@@ -68,8 +87,12 @@
         const subtitle = s.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(s.subtitle) + '</span>' : '';
         const position = s.positionSeconds != null ? fmtTime(s.positionSeconds) : '—';
         const progress = s.durationSeconds ? position + ' / ' + fmtTime(s.durationSeconds) : position;
-        const device = s.ip ? '<code>' + esc(s.ip) + '</code>' : '—';
-        const activity = fmtAgo(s.lastActivity || s.startedAt);
+        const deviceLabel = shortUa(s.userAgent);
+        const device = (s.ip ? '<code>' + esc(s.ip) + '</code>' : '—') +
+            (deviceLabel ? '<br><span class="is-size-7 has-text-grey">' + esc(deviceLabel) + '</span>' : '');
+        const activity = fmtAgo(s.lastActivity || s.startedAt) +
+            (s.transportBytes ? '<br><span class="is-size-7 has-text-grey">' + esc(fmtBytes(s.transportBytes)) +
+                (s.transportRequests ? ' · ' + esc(s.transportRequests) + ' req' : '') + '</span>' : '');
         let status = s.playing
             ? '<span class="tag is-success">Playing</span>'
             : '<span class="tag is-light">Paused</span>';
@@ -77,7 +100,7 @@
         if (s.transport) status += ' <span class="tag is-light">' + esc(s.transport) + '</span>';
         return '<tr><td><span class="tag is-light"><i class="pi ' + icon + ' mr-1"></i>' + esc(kind) + '</span></td>' +
             '<td>' + user + '</td><td>' + title + subtitle + '</td><td>' + esc(progress) + '</td>' +
-            '<td>' + esc(quality(s.quality)) + '</td><td>' + device + '</td><td>' + esc(activity) + '</td>' +
+            '<td>' + esc(quality(s.quality)) + '</td><td>' + device + '</td><td>' + activity + '</td>' +
             '<td>' + status + '</td></tr>';
     }
 
@@ -120,9 +143,13 @@
         const clientBody = document.getElementById('activityClientsBody');
         if (clientBody) {
             clientBody.innerHTML = clients.length
-                ? clients.map(c => '<tr><td>' + esc(c.username || 'Unknown') + '</td><td><code>' + esc(c.ip || '—') +
-                    '</code></td><td>' + esc(fmtAgo(c.createdAt)) + '</td><td>' + esc(fmtAgo(c.lastActivity)) + '</td></tr>').join('')
-                : '<tr><td colspan="4" class="has-text-centered has-text-grey">No active logins</td></tr>';
+                ? clients.map(c => {
+                    const label = shortUa(c.device || c.userAgent);
+                    return '<tr><td>' + esc(c.username || 'Unknown') + '</td><td><code>' + esc(c.ip || '—') +
+                        '</code></td><td>' + (label ? esc(label) : '—') + '</td><td>' +
+                        esc(fmtAgo(c.createdAt)) + '</td><td>' + esc(fmtAgo(c.lastActivity)) + '</td></tr>';
+                }).join('')
+                : '<tr><td colspan="5" class="has-text-centered has-text-grey">No active logins</td></tr>';
         }
 
         renderSystem(data.system, data.transcoding);

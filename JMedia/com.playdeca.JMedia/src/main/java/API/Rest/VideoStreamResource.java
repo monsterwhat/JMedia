@@ -1,12 +1,15 @@
 package API.Rest;
 
 import Models.Video.Video;
+import Services.ProgressivePlaybackRegistry;
 import Services.SegmentCacheService;
 import Services.SettingsService;
 import Services.TranscodingService;
 import Services.VideoConversionService;
 import Services.VideoService;
 import Utils.FragmentedMp4Seeker;
+import Utils.IpResolutionUtils;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
@@ -15,6 +18,8 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
@@ -150,6 +155,22 @@ public class VideoStreamResource {
     @Inject
     Services.KeyframeIndexService keyframeIndexService;
 
+    @Inject
+    ProgressivePlaybackRegistry progressivePlaybackRegistry;
+
+    @Inject
+    HttpServerRequest vertxRequest;
+
+    /** Client IP for the activity board; a resolution failure must never break streaming. */
+    private String resolveClientIp(ContainerRequestContext requestContext) {
+        try {
+            return IpResolutionUtils.getClientIp(requestContext, vertxRequest);
+        } catch (RuntimeException e) {
+            LOG.debug("Could not resolve client IP for a video stream: {}", e.toString());
+            return null;
+        }
+    }
+
     private String getMimeType(String filename) {
         if (filename == null) return "video/mp4";
         String lower = filename.toLowerCase();
@@ -258,11 +279,13 @@ public class VideoStreamResource {
                                @QueryParam("audioTrack") @DefaultValue("-1") int audioTrackIndex,
                                @QueryParam("quality") @DefaultValue("0") int qualityHeight,
                                 @QueryParam("trace") String traceId,
+                                @QueryParam("profileId") Long profileId,
                                 @QueryParam("nativeHevc") String nativeHevcParam,
                                 @QueryParam("nativeAv1") String nativeAv1Param,
                                 @QueryParam("forceTranscode") String forceTranscodeParam,
                                 @QueryParam("codecs") String codecsParam,
-                                @QueryParam("audioCodecs") String audioCodecsParam) {
+                                @QueryParam("audioCodecs") String audioCodecsParam,
+                                @Context ContainerRequestContext requestContext) {
         if (videoId == null || videoId <= 0) {
             return Response.status(Response.Status.BAD_REQUEST).entity("Invalid video ID").build();
         }
@@ -362,6 +385,10 @@ public class VideoStreamResource {
         if (forceTranscode) {
             LOG.info("[STREAM] videoId={} forcing transcode (client escalation after playback failure)", videoId);
         }
+        // Identity for the activity board: the player sends its profile id, the
+        // socket keys the row. Only used for diagnostics, never for access control.
+        String clientIp = resolveClientIp(requestContext);
+
         if (qualityHeight <= 0) {
             int sourceHeight = parseSourceHeight(video.resolution);
             if (servesRawFile(video, userAgent, isFastStart, transcodeNeeded, qualityHeight,
@@ -377,7 +404,9 @@ public class VideoStreamResource {
                     LOG.info("[STREAM] videoId={} file={} codec={}/{} path=direct-faststart res={}",
                         videoId, videoFile.getName(), video.videoCodec, video.audioCodec, video.resolution);
                 }
-                return streamDirectFile(videoFile, rangeHeader, traceId);
+                String directPlaybackKey = progressivePlaybackRegistry.begin(
+                        profileId, videoId, TranscodingService.CODEC_COPY, sourceHeight, userAgent, clientIp);
+                return streamDirectFile(videoFile, rangeHeader, traceId, directPlaybackKey);
             }
             // Never downscale: serve at the source resolution whether the codec is
             // natively supported (remux/-c copy) or needs a web-compatible transcode.
@@ -404,10 +433,12 @@ public class VideoStreamResource {
         // Kill superseded transcodes for this video so the new request never queues
         // behind a stale process (permits exhausted during rapid seeks).
         transcodingService.releaseStaleTranscodesForVideo(videoId, startSeconds, audioTrackIndex, qualityHeight, filePath, outputCodec);
-        return streamRemuxedMKV(video, videoFile, startSeconds, userAgent, rangeHeader, audioTrackIndex, qualityHeight, traceId, outputCodec, audioCodecsParam);
+        String playbackKey = progressivePlaybackRegistry.begin(
+                profileId, videoId, outputCodec, qualityHeight, userAgent, clientIp);
+        return streamRemuxedMKV(video, videoFile, startSeconds, userAgent, rangeHeader, audioTrackIndex, qualityHeight, traceId, outputCodec, audioCodecsParam, playbackKey);
     }
 
-    private Response streamRemuxedMKV(Models.Video.Video video, File videoFile, double startSeconds, String userAgent, String rangeHeader, int audioTrackIndex, int qualityHeight, String traceId, String outputCodec, String audioCodecsParam) {
+    private Response streamRemuxedMKV(Models.Video.Video video, File videoFile, double startSeconds, String userAgent, String rangeHeader, int audioTrackIndex, int qualityHeight, String traceId, String outputCodec, String audioCodecsParam, String playbackKey) {
         final Long videoId = video.id;
         if (traceId != null && !traceId.isBlank()) LOG.info("[trace:{}] streamRemuxedMKV: videoId={} start={}s", traceId, videoId, startSeconds);
 
@@ -564,7 +595,7 @@ public class VideoStreamResource {
                 // starts at the fragment's tfdt (measured: start_time 1579.6 for a seek to
                 // 1591.9). X-Stream-Origin tells the player the content time of element 0
                 // so its clock and subtitle offset use the real origin.
-                return streamFromSegment(video, videoFile, coverage.file, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, userAgent, estimatedFinalSize, off, coverage.startSeconds, true, outputCodec, audioCodecsParam);
+                return streamFromSegment(video, videoFile, coverage.file, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, userAgent, estimatedFinalSize, off, coverage.startSeconds, true, outputCodec, audioCodecsParam, playbackKey);
             }
         }
 
@@ -580,10 +611,10 @@ public class VideoStreamResource {
         if (traceId != null && !traceId.isBlank()) LOG.info("[trace:{}] Falling back to direct remux for video {}", traceId, videoId);
         LOG.debug("Fallback direct remux stream for video {} (start={}s, audio={})",
                   videoId, startSeconds, audioTrackIndex >= 0 ? audioTrackIndex : "default");
-        return streamRemuxedMKVDirect(video, videoFile, startSeconds, userAgent, audioTrackIndex, qualityHeight, traceId, rangeHeader, outputCodec, audioCodecsParam);
+        return streamRemuxedMKVDirect(video, videoFile, startSeconds, userAgent, audioTrackIndex, qualityHeight, traceId, rangeHeader, outputCodec, audioCodecsParam, playbackKey);
     }
 
-    private Response streamRemuxedMKVDirect(Models.Video.Video video, File videoFile, double startSeconds, String userAgent, int audioTrackIndex, int qualityHeight, String traceId, String rangeHeader, String outputCodec, String audioCodecsParam) {
+    private Response streamRemuxedMKVDirect(Models.Video.Video video, File videoFile, double startSeconds, String userAgent, int audioTrackIndex, int qualityHeight, String traceId, String rangeHeader, String outputCodec, String audioCodecsParam, String playbackKey) {
         final Long videoId = video.id;
         if (traceId != null && !traceId.isBlank()) LOG.info("[trace:{}] streamRemuxedMKVDirect: videoId={} start={}s", traceId, videoId, startSeconds);
         // Create (or reuse) the growing segment file + sidecar; the transcode writes into it.
@@ -612,7 +643,7 @@ public class VideoStreamResource {
             }
         }
 
-        return streamFromSegment(video, videoFile, cacheFile, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, userAgent, estimatedFinalSize, 0L, startSeconds, false, outputCodec, audioCodecsParam);
+        return streamFromSegment(video, videoFile, cacheFile, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, userAgent, estimatedFinalSize, 0L, startSeconds, false, outputCodec, audioCodecsParam, playbackKey);
     }
 
     /**
@@ -641,7 +672,7 @@ public class VideoStreamResource {
     private Response streamFromSegment(Models.Video.Video video, File videoFile, java.nio.file.Path tempFile, double startSeconds,
                                        String rangeHeader, int audioTrackIndex, int qualityHeight, String traceId, String userAgent,
                                        long estimatedFinalSize, long baseOffset, double segmentStart, boolean isSegment,
-                                       String outputCodec, String audioCodecsParam) {
+                                       String outputCodec, String audioCodecsParam, String playbackKey) {
         final Long videoId = video.id;
         if (traceId != null && !traceId.isBlank()) LOG.info("[trace:{}] streamFromSegment: videoId={} start={}s segmentStart={}s baseOffset={} range={}", traceId, videoId, startSeconds, segmentStart, baseOffset, rangeHeader != null ? rangeHeader.substring(0, Math.min(50, rangeHeader.length())) : "none");
 
@@ -1076,6 +1107,7 @@ public class VideoStreamResource {
                             int read = raf.read(buffer, 0, readSize);
                             if (read <= 0) break;
                             output.write(buffer, 0, read);
+                            progressivePlaybackRegistry.recordBytes(playbackKey, read);
                             headerBytes -= read;
                             if (remaining != Long.MAX_VALUE) remaining -= read;
                         }
@@ -1189,6 +1221,7 @@ public class VideoStreamResource {
                                 continue;
                             }
                             output.write(buffer, 0, read);
+                            progressivePlaybackRegistry.recordBytes(playbackKey, read);
                             noGrowthSince = 0;
                             if (remaining != Long.MAX_VALUE) remaining -= read;
                         }
@@ -1410,7 +1443,7 @@ public class VideoStreamResource {
 
     private Response streamFromTempFile(Models.Video.Video video, File videoFile, java.nio.file.Path tempFile, double startSeconds,
                                         String rangeHeader, int audioTrackIndex, int qualityHeight, String traceId, long estimatedFinalSize) {
-        return streamFromSegment(video, videoFile, tempFile, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, null, estimatedFinalSize, 0, startSeconds, false, TranscodingService.CODEC_H264, null);
+        return streamFromSegment(video, videoFile, tempFile, startSeconds, rangeHeader, audioTrackIndex, qualityHeight, traceId, null, estimatedFinalSize, 0, startSeconds, false, TranscodingService.CODEC_H264, null, null);
     }
 
     /**
@@ -1470,7 +1503,7 @@ public class VideoStreamResource {
         return false;
     }
 
-    private Response streamDirectFile(File videoFile, String rangeHeader, String traceId) {
+    private Response streamDirectFile(File videoFile, String rangeHeader, String traceId, String playbackKey) {
         if (traceId != null && !traceId.isBlank()) LOG.info("[trace:{}] streamDirectFile: file={} range={}", traceId, videoFile.getName(), rangeHeader != null ? rangeHeader.substring(0, Math.min(50, rangeHeader.length())) : "none");
         long fileLength = videoFile.length();
         long start = 0;
@@ -1530,6 +1563,7 @@ public class VideoStreamResource {
                     int read = raf.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                     if (read == -1) break;
                     output.write(buffer, 0, read);
+                    progressivePlaybackRegistry.recordBytes(playbackKey, read);
                     remaining -= read;
                 }
             } catch (IOException e) {
