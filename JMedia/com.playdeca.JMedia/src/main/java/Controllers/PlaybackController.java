@@ -1647,6 +1647,12 @@ public class PlaybackController {
     public synchronized void skipToQueueIndex(int index, Long profileId) {
         LOGGER.info("skipToQueueIndex called with index: " + index + " for profile: " + profileId);
         PlaybackState st = getState(profileId);
+        List<Long> cue = st.getCue();
+        if (cue == null || cue.isEmpty() || index < 0 || index >= cue.size()) {
+            LOGGER.warning("skipToQueueIndex: index " + index + " is outside the queue ("
+                    + (cue == null ? 0 : cue.size()) + " entries)");
+            return;
+        }
         LOGGER.info("skipToQueueIndex: Original cue for profile " + profileId + ": " + st.getCue());
         playbackQueueController.skipToQueueIndex(st, index, profileId);
 
@@ -1657,6 +1663,23 @@ public class PlaybackController {
         st.setArtistName(newSong != null ? newSong.getArtist() : "Unknown Artist");
         st.setSongName(newSong != null ? newSong.getTitle() : "Unknown Title");
         st.setDuration(newSong != null ? newSong.getDurationSeconds() : 0);
+
+        // A jump makes the previous DJ plan meaningless: its exit/entry times
+        // belong to the song we skipped away from, and the client keeps
+        // monitoring a plan whose flags never changed. Clear it, re-plan for the
+        // new song when DJ Mode is on, and make sure the server clock runs (a
+        // skip while paused used to leave playing=true with no timer).
+        clearDjTransitionPlan(st);
+        if (Boolean.TRUE.equals(st.getDjModeActive()) && songId != null) {
+            if (st.getCrossfadeDuration() == null || st.getCrossfadeDuration() == 0) {
+                st.setCrossfadeDuration(8);
+            }
+            planDjTransitionForNewSong(st, profileId);
+        }
+        if (st.isPlaying()) {
+            startPlaybackTimer(profileId);
+        }
+
         updateState(profileId, st, true);
     }
 
@@ -1667,7 +1690,27 @@ public class PlaybackController {
             return;
         }
         Long songIdToRemove = cue.get(index);
+        Long previousSongId = st.getCurrentSongId();
+        boolean planReferencesRemoved = java.util.Objects.equals(songIdToRemove, st.getDjNextSongId());
+
         playbackQueueController.removeFromQueue(st, songIdToRemove, profileId);
+
+        boolean currentChanged = !java.util.Objects.equals(previousSongId, st.getCurrentSongId());
+        if (currentChanged || planReferencesRemoved) {
+            // The plan described the old current song or a song that just left
+            // the queue; either way it must not fire.
+            clearDjTransitionPlan(st);
+            if (Boolean.TRUE.equals(st.getDjModeActive()) && st.getCurrentSongId() != null) {
+                planDjTransitionForNewSong(st, profileId);
+            }
+        }
+        if (currentChanged) {
+            if (st.isPlaying()) {
+                startPlaybackTimer(profileId);
+            } else {
+                stopPlaybackTimer(profileId);
+            }
+        }
         updateState(profileId, st, true);
     }
 

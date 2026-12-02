@@ -691,10 +691,17 @@ public void addToQueue(PlaybackState state, List<Long> songIds, boolean playNext
             cue.remove(songId);
 
             if (Objects.equals(songId, state.getCurrentSongId())) {
-                if (cue.isEmpty()) {
+                if (cue.isEmpty() || index >= cue.size()) {
+                    // The playing song was the last entry in the window: there is
+                    // no next track. Math.min(index, size-1) fell back to the
+                    // PREVIOUS song, so removing it started the track before it.
+                    // Stop instead; originalCue keeps the source so a later play
+                    // refills from it.
+                    cue.clear();
+                    state.setCueIndex(-1);
                     state.setCurrentSongId(null);
                     state.setPlaying(false);
-                    state.setCueIndex(-1);
+                    state.setCurrentTime(0);
                 } else {
                     int nextIndex = Math.min(index, cue.size() - 1);
                     state.setCueIndex(nextIndex);
@@ -804,9 +811,15 @@ public void songSelected(Long songId, Long profileId) {
         // Create the new truncated cue
         List<Long> newCue = new ArrayList<>(cue.subList(index, cue.size()));
 
-        // If shuffle was active, we must also filter the originalCue to keep it consistent
+        // Shuffle modes discard the skipped-past order, so keep originalCue
+        // consistent with the new cue. With shuffle OFF the source keeps its full
+        // order instead: Repeat ALL must still wrap over the songs before the
+        // skip, and the window refill needs the whole source.
+        PlaybackState.ShuffleMode shuffleMode = state.getShuffleMode();
+        boolean shuffled = shuffleMode == PlaybackState.ShuffleMode.SHUFFLE
+                || shuffleMode == PlaybackState.ShuffleMode.SMART_SHUFFLE;
         List<Long> originalCue = state.getOriginalCue();
-        if (originalCue != null && !originalCue.isEmpty()) {
+        if (shuffled && originalCue != null && !originalCue.isEmpty()) {
             // Create a set of the IDs that will remain in the active cue for efficient lookup
             java.util.Set<Long> remainingIds = new java.util.HashSet<>(newCue);
 
