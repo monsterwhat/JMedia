@@ -2,15 +2,25 @@
     'use strict';
 
     const JMedia = window.JMedia = window.JMedia || {};
-    const state = { timer: null, inFlight: false, historyInFlight: false };
+    const PAGE_SIZE = 10;
+    const state = {
+        timer: null,
+        inFlight: false,
+        historyInFlight: false,
+        snapshot: null,
+        clients: [],
+        history: [],
+        page: { sessions: 1, clients: 1, history: 1 }
+    };
 
     function esc(value) {
-        if (JMedia.Helpers && typeof JMedia.Helpers.escapeHtml === 'function') {
-            return JMedia.Helpers.escapeHtml(value);
-        }
         if (value === null || value === undefined) return '';
+        const text = String(value);
+        if (JMedia.Helpers && typeof JMedia.Helpers.escapeHtml === 'function') {
+            return JMedia.Helpers.escapeHtml(text);
+        }
         const div = document.createElement('div');
-        div.textContent = String(value);
+        div.textContent = text;
         return div.innerHTML;
     }
 
@@ -35,7 +45,8 @@
     function fmtAgo(ms) {
         if (!ms) return '—';
         const diff = Date.now() - ms;
-        if (diff < 60000) return 'Just now';
+        if (diff < 0) return 'just now';
+        if (diff < 60000) return 'just now';
         const mins = Math.floor(diff / 60000);
         if (mins < 60) return mins + ' min ago';
         const hours = Math.floor(mins / 60);
@@ -43,15 +54,52 @@
         return Math.floor(hours / 24) + ' d ago';
     }
 
-    function fmtBytes(bytes) {
-        if (!bytes) return '—';
-        const units = ['B', 'KB', 'MB', 'GB'];
-        let value = bytes, unit = 0;
-        while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-        return value.toFixed(unit ? 1 : 0) + ' ' + units[unit];
+    function fmtWhen(ms) {
+        if (!ms) return '—';
+        const d = new Date(ms);
+        const now = new Date();
+        const sameDay = d.toDateString() === now.toDateString();
+        return sameDay
+            ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
 
-    /** Tiny User-Agent label ("Chrome · Windows") for the device column. */
+    function fmtBytes(bytes) {
+        if (!bytes) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let value = bytes, unit = 0;
+        while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+        return (value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)) + ' ' + units[unit];
+    }
+
+    function fmtGb(mb) {
+        if (mb === null || mb === undefined) return '—';
+        return (mb / 1024).toFixed(1);
+    }
+
+    function fmtSpeed(value) {
+        if (!value) return '';
+        const text = String(value).trim();
+        return text.replace(/x$/i, '\u00d7');
+    }
+
+    function fmtFps(value) {
+        if (value === null || value === undefined || value === '') return '';
+        const n = parseFloat(value);
+        return isFinite(n) ? String(Math.round(n)) : String(value);
+    }
+
+    function fmtBitrate(value) {
+        if (value === null || value === undefined || value === '') return '';
+        if (typeof value === 'number') return (value / 1000).toFixed(1) + ' Mbps';
+        const text = String(value);
+        const n = parseFloat(text);
+        if (!isFinite(n)) return text;
+        if (/kbit/i.test(text)) return (n / 1000).toFixed(1) + ' Mbps';
+        if (/mbit/i.test(text)) return n.toFixed(1) + ' Mbps';
+        return text;
+    }
+
     function shortUa(ua) {
         if (!ua) return '';
         const browser = /Edg\//.test(ua) ? 'Edge'
@@ -74,37 +122,49 @@
             : /Mac OS X/.test(ua) ? 'macOS'
             : /Linux/.test(ua) ? 'Linux'
             : '';
-        return os ? browser + ' · ' + os : browser;
+        return os ? browser + ' \u00b7 ' + os : browser;
     }
 
-    function tile(label, value) {
-        return '<div class="column is-3"><div class="notification is-light has-text-centered">' +
-            '<p class="heading">' + esc(label) + '</p>' +
-            '<p class="title is-5 mb-0">' + esc(value) + '</p></div></div>';
+    const KIND_ICON = {
+        music: 'pi-volume-up', video: 'pi-video', xtream: 'pi-globe',
+        live: 'pi-desktop', external: 'pi-link', login: 'pi-sign-in'
+    };
+
+    function kindPill(kind) {
+        const k = kind || 'stream';
+        const cls = KIND_ICON[k] ? 'kind-' + k : 'kind-login';
+        return '<span class="act-pill ' + cls + '"><i class="pi ' + (KIND_ICON[k] || 'pi-circle') +
+            '"></i>' + esc(k) + '</span>';
     }
 
-    function quality(q) {
-        if (!q) return '—';
+    function statePill(s) {
+        let cls = 'state-paused', label = 'Paused';
+        if (s.stale) { cls = 'state-stale'; label = 'Stale'; }
+        else if (s.playing) { cls = 'state-playing'; label = 'Playing'; }
+        return '<span class="act-pill ' + cls + '"><span class="act-dot"></span>' + label + '</span>' +
+            (s.transport ? '<div class="act-dim">' + esc(s.transport) + '</div>' : '');
+    }
+
+    function qualityText(q, row) {
+        if (!q) q = {};
         const bits = [];
-        if (q.decision && q.decision !== 'unknown') bits.push(q.decision === 'direct' ? 'Direct' : q.decision === 'transcode' ? 'Transcode' : q.decision);
-        if (q.source && q.source.height) bits.push(q.source.height + 'p');
-        if (q.output && q.output.height && q.decision !== 'direct') bits.push('→ ' + q.output.height + 'p');
-        if (q.output && q.output.kbps) bits.push(q.output.kbps + ' kbps');
-        else if (q.source && q.source.kbps) bits.push(q.source.kbps + ' kbps');
+        if (q.decision === 'direct') bits.push('Direct');
+        else if (q.decision === 'transcode') bits.push('Transcode');
+        const sourceHeight = q.source && q.source.height;
+        const outputHeight = q.output && q.output.height;
+        if (sourceHeight) bits.push(sourceHeight + 'p');
+        if (q.decision === 'transcode' && outputHeight && outputHeight !== sourceHeight) {
+            bits.push('\u2192 ' + outputHeight + 'p');
+        }
+        const kbps = (q.output && q.output.kbps) || q.kbps || (q.source && q.source.kbps);
+        if (kbps) bits.push(kbps + ' kbps');
         if (q.format) bits.push(q.format);
-        return bits.length ? bits.join(' · ') : '—';
-    }
-
-    function stopButton(kind, id) {
-        if (!kind || !id) return '—';
-        return '<button class="button is-small is-danger is-light" data-stop="' + escAttr(kind) +
-            '" data-id="' + escAttr(id) + '">Stop</button>';
+        if (row && row.transcodeSpeed) bits.push(fmtSpeed(row.transcodeSpeed));
+        if (row && row.transcodeFps) bits.push(fmtFps(row.transcodeFps) + ' fps');
+        return bits.length ? bits.join(' \u00b7 ') : '\u2014';
     }
 
     function stopTarget(s) {
-        // Only surface a control when the server can actually cut the playback:
-        // destroying an HLS session ends it, while an in-flight progressive
-        // download of the raw file would keep going.
         if (s.kind === 'xtream') {
             return s.sessionId && s.xtreamSessionId ? { kind: 'xtream', id: s.xtreamSessionId } : null;
         }
@@ -112,36 +172,76 @@
         return null;
     }
 
+    function stopButton(kind, id) {
+        if (!kind || !id) return '';
+        return '<button class="button is-small is-danger is-light" data-stop="' + escAttr(kind) +
+            '" data-id="' + escAttr(id) + '">Stop</button>';
+    }
+
     function sessionRow(s) {
-        const kind = s.kind || 'stream';
-        const icon = kind === 'music' ? 'pi-volume-up'
-            : kind === 'xtream' ? 'pi-globe'
-            : kind === 'live' ? 'pi-desktop'
-            : kind === 'external' ? 'pi-link'
-            : 'pi-video';
-        const user = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '—'));
-        const title = esc(s.title || '—');
-        const subtitle = s.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(s.subtitle) + '</span>' : '';
+        const title = esc(s.title || '\u2014');
+        const subtitle = s.subtitle ? '<div class="act-dim">' + esc(s.subtitle) + '</div>' : '';
+        const user = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '\u2014'));
         const position = s.positionSeconds != null ? fmtTime(s.positionSeconds) : null;
         const progress = (position && s.durationSeconds)
-            ? position + ' / ' + fmtTime(s.durationSeconds)
-            : (position || (s.durationSeconds ? fmtTime(s.durationSeconds) : '—'));
-        const deviceLabel = shortUa(s.userAgent);
-        const device = (s.ip ? '<code>' + esc(s.ip) + '</code>' : '—') +
-            (deviceLabel ? '<br><span class="is-size-7 has-text-grey">' + esc(deviceLabel) + '</span>' : '');
-        const activity = fmtAgo(s.lastActivity || s.startedAt) +
-            (s.transportBytes ? '<br><span class="is-size-7 has-text-grey">' + esc(fmtBytes(s.transportBytes)) +
-                (s.transportRequests ? ' · ' + esc(s.transportRequests) + ' req' : '') + '</span>' : '');
-        let status = s.playing
-            ? '<span class="tag is-success">Playing</span>'
-            : '<span class="tag is-light">Paused</span>';
-        if (s.stale) status += ' <span class="tag is-warning">stale</span>';
-        if (s.transport) status += ' <span class="tag is-light">' + esc(s.transport) + '</span>';
+            ? position + '<div class="act-dim">' + fmtTime(s.durationSeconds) + '</div>'
+            : (position || (s.durationSeconds ? fmtTime(s.durationSeconds) : '\u2014'));
+        const ua = shortUa(s.userAgent);
+        const device = s.ip
+            ? '<span class="act-ip" title="' + escAttr(s.ip) + '">' + esc(s.ip) + '</span>' +
+              (ua ? '<div class="act-dim">' + esc(ua) + '</div>' : '')
+            : '\u2014';
+        const updated = '<span class="act-nowrap">' + esc(fmtAgo(s.lastActivity || s.startedAt)) + '</span>' +
+            (s.transportBytes ? '<div class="act-dim">' + esc(fmtBytes(s.transportBytes)) +
+                (s.transportRequests ? ' \u00b7 ' + esc(s.transportRequests) + ' req' : '') + '</div>' : '');
         const target = stopTarget(s);
-        return '<tr><td><span class="tag is-light"><i class="pi ' + icon + ' mr-1"></i>' + esc(kind) + '</span></td>' +
-            '<td>' + user + '</td><td>' + title + subtitle + '</td><td>' + esc(progress) + '</td>' +
-            '<td>' + esc(quality(s.quality)) + '</td><td>' + device + '</td><td>' + activity + '</td>' +
-            '<td>' + status + '</td><td>' + (target ? stopButton(target.kind, target.id) : '—') + '</td></tr>';
+        return '<tr class="' + (s.stale ? 'is-stale' : '') + '">' +
+            '<td>' + kindPill(s.kind) + '</td>' +
+            '<td class="act-nowrap">' + user + '</td>' +
+            '<td><div class="act-item"><div class="act-strong" title="' + escAttr(s.title || '') + '">' + title + '</div>' + subtitle + '</div></td>' +
+            '<td class="act-nowrap">' + progress + '</td>' +
+            '<td class="act-nowrap">' + esc(qualityText(s.quality, s)) + '</td>' +
+            '<td>' + device + '</td>' +
+            '<td>' + updated + '</td>' +
+            '<td class="act-nowrap">' + statePill(s) + '</td>' +
+            '<td>' + (target ? stopButton(target.kind, target.id) : '') + '</td></tr>';
+    }
+
+    function clientRow(c) {
+        const type = c.kind === 'login' ? 'login'
+            : c.kind === 'ws-music' ? 'music ws'
+            : c.kind === 'ws-video' ? 'video ws'
+            : (c.kind || 'login');
+        const ua = shortUa(c.device || c.userAgent);
+        const action = c.kind === 'login' && c.sessionId ? stopButton('login', c.sessionId) : '';
+        return '<tr>' +
+            '<td class="act-nowrap">' + esc(c.username || 'Unknown') + '</td>' +
+            '<td>' + kindPill(type === 'login' ? 'login' : 'video') + '<div class="act-dim">' + esc(type) + '</div></td>' +
+            '<td><span class="act-ip" title="' + escAttr(c.ip || '') + '">' + esc(c.ip || '\u2014') + '</span></td>' +
+            '<td>' + (ua ? '<div class="act-dim">' + esc(ua) + '</div>' : '<span class="act-dim">\u2014</span>') + '</td>' +
+            '<td class="act-nowrap">' + esc(fmtWhen(c.createdAt)) + '</td>' +
+            '<td class="act-nowrap">' + esc(fmtAgo(c.lastActivity)) + '</td>' +
+            '<td>' + action + '</td></tr>';
+    }
+
+    function mediaCell(media) {
+        if (!media || !media.title) return '<span class="act-dim">\u2014</span>';
+        return '<div class="act-strong" title="' + escAttr(media.title) + '">' + esc(media.title) + '</div>' +
+            '<div class="act-dim">' + esc(media.subtitle || '') +
+            (media.at ? ' \u00b7 ' + esc(fmtAgo(media.at)) : '') + '</div>';
+    }
+
+    function historyRow(h) {
+        return '<tr>' +
+            '<td class="act-nowrap">' + esc(h.user || (h.profileId != null ? '#' + h.profileId : 'Unknown')) + '</td>' +
+            '<td>' + mediaCell(h.lastMusic) + '</td>' +
+            '<td>' + mediaCell(h.lastVideo) + '</td></tr>';
+    }
+
+    function stat(label, value, note) {
+        return '<div class="act-stat"><span class="act-stat-label">' + esc(label) + '</span>' +
+            '<span class="act-stat-value" title="' + escAttr(value) + '">' + esc(value) + '</span>' +
+            (note ? '<span class="act-stat-note">' + esc(note) + '</span>' : '') + '</div>';
     }
 
     function renderSystem(system, transcoding) {
@@ -149,104 +249,137 @@
         if (!el) return;
         const s = system || {};
         const stats = (transcoding && transcoding.stats) || {};
+        const ramNote = s.ramTotalMb
+            ? (s.ramUsedPct != null ? s.ramUsedPct + '% of ' + fmtGb(s.ramTotalMb) + ' GB' : fmtGb(s.ramTotalMb) + ' GB')
+            : '';
+        const heapPct = s.heapMaxMb ? Math.round((s.heapUsedMb / s.heapMaxMb) * 100) : null;
         const db = s.dbBytes || {};
-        const dbTotal = (db['jmedia-settings'] || 0) + (db['jmedia-music'] || 0) + (db['jmedia-video'] || 0);
-        el.innerHTML = [
-            tile('Version', s.version || '—'),
-            tile('Uptime', fmtTime((s.uptimeMs || 0) / 1000)),
-            tile('Heap', (s.heapUsedMb || 0) + ' / ' + (s.heapMaxMb || 0) + ' MB'),
-            tile('CPU', s.cpuLoadPct != null ? s.cpuLoadPct + '%' : '—'),
-            tile('RAM', s.ramUsedPct != null ? s.ramUsedPct + '%' : '—'),
-            tile('Transcodes', stats.activeTranscodes || 0),
-            tile('Failures', stats.failureCount || 0),
-            tile('Database', fmtBytes(dbTotal))
-        ].join('');
-    }
+        const dbTotal = Object.values(db).reduce((sum, n) => sum + (Number(n) || 0), 0);
+        const dbCount = Object.keys(db).length;
 
-    function render(data) {
-        const summary = document.getElementById('activitySummary');
-        if (summary) {
-            const s = data.summary || {};
-            summary.innerHTML = tile('Playing', s.playing || 0) + tile('Sessions', s.sessions || 0) +
-                tile('Logins', s.clients || 0) + tile('Transcodes', s.transcodes || 0);
+        el.innerHTML = [
+            stat('Version', s.version || '\u2014', 'JMedia'),
+            stat('Uptime', fmtTime((s.uptimeMs || 0) / 1000), 'since boot'),
+            stat('CPU', s.cpuLoadPct != null ? s.cpuLoadPct + '%' : '\u2014',
+                (s.availableProcessors || '?') + ' cores'),
+            stat('RAM', s.ramUsedMb != null && s.ramTotalMb
+                ? fmtGb(s.ramUsedMb) + ' / ' + fmtGb(s.ramTotalMb) + ' GB' : '\u2014', ramNote),
+            stat('Heap', s.heapMaxMb ? s.heapUsedMb + ' / ' + s.heapMaxMb + ' MB' : '\u2014',
+                heapPct != null ? heapPct + '% of max' : ''),
+            stat('Transcodes', stats.activeTranscodes != null ? stats.activeTranscodes : 0,
+                (stats.activeProcesses || 0) + ' processes'),
+            stat('Failures', stats.failureCount != null ? stats.failureCount : 0,
+                (stats.oomCount || 0) + ' OOM \u00b7 ' + (stats.retryCount || 0) + ' retries'),
+            stat('Databases', fmtBytes(dbTotal), dbCount + ' H2 file' + (dbCount === 1 ? '' : 's'))
+        ].join('');
+
+        const dbEl = document.getElementById('activityDbBreakdown');
+        if (dbEl) {
+            dbEl.innerHTML = Object.entries(db)
+                .map(([name, bytes]) => '<span>' + esc(name.replace(/^jmedia-/, '')) + ' \u00b7 ' +
+                    esc(fmtBytes(bytes)) + '</span>')
+                .join('');
         }
 
-        const sessions = data.sessions || [];
+        renderTranscoders(transcoding);
+    }
+
+    function renderTranscoders(transcoding) {
+        const el = document.getElementById('activityTranscoders');
+        if (!el) return;
+        const active = (transcoding && transcoding.active) || [];
+        if (!active.length) {
+            el.innerHTML = '<p class="act-sub" style="margin:0">No active encoders. ' +
+                'Speed and fps appear here while a transcode is running.</p>';
+            return;
+        }
+        const titles = {};
+        ((state.snapshot && state.snapshot.sessions) || []).forEach(s => {
+            if (s.videoId != null && s.title) titles[s.videoId] = s.title;
+        });
+        el.innerHTML = '<div class="act-encoder">' + active.map(t => {
+            const title = t.videoId != null ? (titles[t.videoId] || '#' + t.videoId) : (t.key || 'Transcode');
+            return '<span class="act-pill" title="' + escAttr(t.key || '') + '">' + esc(title) + '</span>' +
+                (t.qualityHeight ? '<span class="act-pill">' + esc(t.qualityHeight) + 'p</span>' : '') +
+                (t.codec ? '<span class="act-pill">' + esc(t.codec) + '</span>' : '') +
+                (t.speed ? '<span class="act-pill">' + esc(fmtSpeed(t.speed)) + '</span>' : '') +
+                (t.fps ? '<span class="act-pill">' + esc(fmtFps(t.fps)) + ' fps</span>' : '') +
+                (t.bitrate ? '<span class="act-pill">' + esc(fmtBitrate(t.bitrate)) + '</span>' : '') +
+                (t.refCount != null ? '<span class="act-pill">' + esc(t.refCount) + ' reader' +
+                    (t.refCount === 1 ? '' : 's') + '</span>' : '');
+        }).join('') + '</div>';
+    }
+
+    function pageCount(total) {
+        return Math.max(1, Math.ceil(total / PAGE_SIZE));
+    }
+
+    function slicePage(rows, kind) {
+        const count = pageCount(rows.length);
+        if (state.page[kind] > count) state.page[kind] = count;
+        const start = (state.page[kind] - 1) * PAGE_SIZE;
+        return rows.slice(start, start + PAGE_SIZE);
+    }
+
+    function renderPager(id, kind, total) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (!total) { el.innerHTML = ''; return; }
+        const pages = pageCount(total);
+        const page = state.page[kind];
+        el.innerHTML = '<span>' + total + ' total</span>' +
+            '<button ' + (page <= 1 ? 'disabled' : '') +
+            ' onclick="window.ActivityDashboard.page(\'' + kind + '\',' + (page - 1) + ')">Prev</button>' +
+            '<span>Page <strong>' + page + '</strong> / ' + pages + '</span>' +
+            '<button ' + (page >= pages ? 'disabled' : '') +
+            ' onclick="window.ActivityDashboard.page(\'' + kind + '\',' + (page + 1) + ')">Next</button>';
+    }
+
+    function renderSessions() {
+        const sessions = (state.snapshot && state.snapshot.sessions) || [];
         const body = document.getElementById('activitySessionsBody');
         if (body) {
-            body.innerHTML = sessions.length
-                ? sessions.map(sessionRow).join('')
-                : '<tr><td colspan="9" class="has-text-centered has-text-grey">Nothing is playing right now</td></tr>';
+            const rows = slicePage(sessions, 'sessions');
+            body.innerHTML = rows.length
+                ? rows.map(sessionRow).join('')
+                : '<tr><td colspan="9" class="act-empty">Nothing is playing right now</td></tr>';
         }
+        renderPager('activitySessionsPager', 'sessions', sessions.length);
 
-        const clients = data.clients || [];
-        const clientBody = document.getElementById('activityClientsBody');
-        if (clientBody) {
-            clientBody.innerHTML = clients.length
-                ? clients.map(c => {
-                    const label = shortUa(c.device || c.userAgent);
-                    const action = c.kind === 'login' && c.sessionId ? stopButton('login', c.sessionId) : '—';
-                    return '<tr><td>' + esc(c.username || 'Unknown') + '</td><td><code>' + esc(c.ip || '—') +
-                        '</code></td><td>' + (label ? esc(label) : '—') + '</td><td>' +
-                        esc(fmtAgo(c.createdAt)) + '</td><td>' + esc(fmtAgo(c.lastActivity)) + '</td><td>' +
-                        action + '</td></tr>';
-                }).join('')
-                : '<tr><td colspan="6" class="has-text-centered has-text-grey">No active logins</td></tr>';
+        const summary = document.getElementById('activityLiveSummary');
+        if (summary) {
+            const playing = sessions.filter(s => s.playing).length;
+            summary.textContent = sessions.length + ' session' + (sessions.length === 1 ? '' : 's') +
+                ' \u00b7 ' + playing + ' playing';
         }
-
-        renderAudit(data.audit);
-        renderSystem(data.system, data.transcoding);
-
-        const stamp = document.getElementById('activityUpdated');
-        if (stamp) stamp.textContent = 'Updated ' + new Date(data.generatedAt || Date.now()).toLocaleTimeString();
     }
 
-    function renderHistory(rows) {
+    function renderClients() {
+        const body = document.getElementById('activityClientsBody');
+        if (!body) return;
+        state.clients = ((state.snapshot && state.snapshot.clients) || []).slice().sort((a, b) =>
+            (b.lastActivity || b.createdAt || 0) - (a.lastActivity || a.createdAt || 0));
+        const rows = slicePage(state.clients, 'clients');
+        body.innerHTML = rows.length
+            ? rows.map(clientRow).join('')
+            : '<tr><td colspan="7" class="act-empty">No active logins</td></tr>';
+        renderPager('activityClientsPager', 'clients', state.clients.length);
+
+        const summary = document.getElementById('activityClientsSummary');
+        if (summary) {
+            summary.textContent = state.clients.length + ' connection' +
+                (state.clients.length === 1 ? '' : 's') + ' \u00b7 newest activity first';
+        }
+    }
+
+    function renderHistory() {
         const body = document.getElementById('activityHistoryBody');
         if (!body) return;
-        const list = rows || [];
-        body.innerHTML = list.length
-            ? list.map(h => {
-                const when = h.at ? new Date(h.at).toLocaleString() : '—';
-                const title = esc(h.title || '—') +
-                    (h.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(h.subtitle) + '</span>' : '');
-                const detail = (h.detail || '') + (h.active ? (h.detail ? ' · ' : '') + 'live' : '');
-                return '<tr><td>' + esc(when) + '</td><td><span class="tag is-light">' + esc(h.kind || '—') +
-                    '</span></td><td>' + esc(h.user || '—') + '</td><td>' + title + '</td><td>' +
-                    (detail ? esc(detail) : '—') + '</td></tr>';
-            }).join('')
-            : '<tr><td colspan="5" class="has-text-centered has-text-grey">No playback history yet</td></tr>';
-        const count = document.getElementById('activityHistoryCount');
-        if (count) count.textContent = list.length + ' entries';
-    }
-
-    function loadHistory() {
-        if (state.historyInFlight) return;
-        state.historyInFlight = true;
-        const error = document.getElementById('activityHistoryError');
-        fetch('/api/admin/activity/history?limit=50', { credentials: 'same-origin', cache: 'no-store' })
-            .then(res => {
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                return res.json();
-            })
-            .then(json => {
-                if (error) error.style.display = 'none';
-                renderHistory((json && json.data) || []);
-            })
-            .catch(err => {
-                console.error('[Activity] history load failed:', err);
-                if (error) {
-                    error.textContent = 'Could not load history: ' + (err && err.message ? err.message : err);
-                    error.style.display = 'block';
-                }
-            })
-            .finally(() => { state.historyInFlight = false; });
-    }
-
-    function isVisible() {
-        const pane = document.getElementById('activity');
-        return !!pane && pane.classList.contains('is-active') && pane.offsetParent !== null &&
-            document.visibilityState === 'visible';
+        const rows = slicePage(state.history, 'history');
+        body.innerHTML = rows.length
+            ? rows.map(historyRow).join('')
+            : '<tr><td colspan="3" class="act-empty">No playback history yet</td></tr>';
+        renderPager('activityHistoryPager', 'history', state.history.length);
     }
 
     function renderAudit(entries) {
@@ -254,10 +387,28 @@
         if (!el) return;
         const rows = entries || [];
         el.innerHTML = rows.length
-            ? rows.map(e => '<tr><td>' + esc(new Date(e.at || Date.now()).toLocaleTimeString()) + '</td><td>' +
-                esc(e.admin || '—') + '</td><td><code>' + esc(e.action || '—') + '</code></td><td>' +
-                esc(e.target || '—') + '</td><td>' + esc(e.ip || '—') + '</td></tr>').join('')
-            : '<tr><td colspan="5" class="has-text-centered has-text-grey">No admin actions this run</td></tr>';
+            ? rows.slice(0, 10).map(e => '<tr><td class="act-nowrap">' +
+                esc(new Date(e.at || Date.now()).toLocaleString()) + '</td><td>' + esc(e.admin || '\u2014') +
+                '</td><td><code>' + esc(e.action || '\u2014') + '</code></td><td>' + esc(e.target || '\u2014') +
+                '</td><td>' + esc(e.ip || '\u2014') + '</td></tr>').join('')
+            : '<tr><td colspan="5" class="act-empty">No dashboard actions yet</td></tr>';
+    }
+
+    function render(data) {
+        state.snapshot = data || {};
+        renderSystem(data.system, data.transcoding);
+        renderSessions();
+        renderClients();
+        renderAudit(data.audit || []);
+        const stamp = document.getElementById('activityUpdated');
+        if (stamp) stamp.textContent = 'Updated ' + new Date(data.generatedAt || Date.now()).toLocaleTimeString();
+    }
+
+    function page(kind, value) {
+        state.page[kind] = Math.max(1, Number(value) || 1);
+        if (kind === 'sessions') renderSessions();
+        else if (kind === 'clients') renderClients();
+        else if (kind === 'history') renderHistory();
     }
 
     const STOP_LABEL = { hls: 'HLS playback', xtream: 'Xtream playback', login: 'login session' };
@@ -298,6 +449,12 @@
         });
     }
 
+    function isVisible() {
+        const pane = document.getElementById('activity');
+        return !!pane && pane.classList.contains('is-active') && pane.offsetParent !== null &&
+            document.visibilityState === 'visible';
+    }
+
     function tick() {
         if (!isVisible() || state.inFlight) return;
         state.inFlight = true;
@@ -321,6 +478,30 @@
             .finally(() => { state.inFlight = false; });
     }
 
+    function loadHistory() {
+        if (state.historyInFlight) return;
+        state.historyInFlight = true;
+        const error = document.getElementById('activityHistoryError');
+        fetch('/api/admin/activity/history?limit=100', { credentials: 'same-origin', cache: 'no-store' })
+            .then(res => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(json => {
+                if (error) error.style.display = 'none';
+                state.history = (json && json.data) || [];
+                renderHistory();
+            })
+            .catch(err => {
+                console.error('[Activity] history load failed:', err);
+                if (error) {
+                    error.textContent = 'Could not load history: ' + (err && err.message ? err.message : err);
+                    error.style.display = 'block';
+                }
+            })
+            .finally(() => { state.historyInFlight = false; });
+    }
+
     function start() {
         stop();
         bindStopHandlers();
@@ -336,5 +517,12 @@
         }
     }
 
-    window.ActivityDashboard = { load: start, start: start, stop: stop, stopSession: stopAction, history: loadHistory };
+    window.ActivityDashboard = {
+        load: start,
+        start: start,
+        stop: stop,
+        stopSession: stopAction,
+        page: page,
+        history: loadHistory
+    };
 })(window);

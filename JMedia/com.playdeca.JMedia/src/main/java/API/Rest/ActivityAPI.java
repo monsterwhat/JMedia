@@ -87,7 +87,7 @@ public class ActivityAPI {
         if (!authService.isAdmin(headers)) {
             return forbidden();
         }
-        return Response.ok(ApiResponse.success(historyFeedService.recent(limit))).build();
+        return Response.ok(ApiResponse.success(historyFeedService.latestPerUser(limit))).build();
     }
 
     /** Stops an HLS playback: the next playlist/segment request finds no session. */

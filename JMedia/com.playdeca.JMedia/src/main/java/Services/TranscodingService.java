@@ -165,6 +165,8 @@ public class TranscodingService {
         volatile boolean completed;
         volatile boolean failed;
         final AtomicBoolean discontinuityDetected = new AtomicBoolean(false); // New flag for discontinuity
+        /** Latest FFmpeg -progress values (speed, fps, bitrate, out_time...). */
+        final Map<String, String> progress = new ConcurrentHashMap<>();
         ScheduledFuture<?> cleanupFuture;
         volatile long lastFileGrowth = System.currentTimeMillis();
         volatile long lastFileSize = 0;
@@ -1588,6 +1590,8 @@ public class TranscodingService {
 
         command.add("-v"); command.add("error");
         command.add("-hide_banner");
+        command.add("-progress"); command.add("pipe:2");
+        command.add("-nostats");
 
         // Seek before -i for both copy and transcode modes so both A/V streams
         // are demuxed from the same keyframe position. With copy mode, seeking
@@ -1843,11 +1847,20 @@ public class TranscodingService {
                 return new ActiveTranscode(transcodeKey, process, cacheFile, effectiveCodecTag);
             });
         }
+        final ActiveTranscode progressTarget = transcodeKey != null ? activeTranscodes.get(transcodeKey) : null;
 
         Thread errorLogger = new Thread(() -> {
             try (java.util.Scanner sc = new java.util.Scanner(process.getErrorStream())) {
                 while (sc.hasNextLine()) {
                     String line = sc.nextLine();
+                    String progressKey = progressKey(line);
+                    if (progressKey != null) {
+                        if (progressTarget != null) {
+                            progressTarget.progress.put(progressKey,
+                                    line.substring(progressKey.length() + 1).trim());
+                        }
+                        continue; // never let -progress lines accumulate in errorOutput
+                    }
                     errorOutput.append(line).append("\n");
                     if (needsAppleHvc1Tag) {
                         LOG.info("FFmpeg stderr: {}", line);
@@ -2605,6 +2618,20 @@ public class TranscodingService {
         cleanupExecutor.shutdownNow();
     }
 
+    static final java.util.List<String> PROGRESS_KEYS = java.util.List.of(
+            "speed", "fps", "bitrate", "out_time_ms", "out_time_us", "out_time",
+            "frame", "total_size", "dup_frames", "drop_frames");
+
+    /** Key of an FFmpeg {@code -progress} line, or null for a normal stderr line. */
+    static String progressKey(String line) {
+        for (String key : PROGRESS_KEYS) {
+            if (line.startsWith(key + "=")) {
+                return key;
+            }
+        }
+        return null;
+    }
+
     public Map<String, Long> getStats() {
         Map<String, Long> stats = new java.util.HashMap<>();
         stats.put("attemptCount", transcodeAttemptCount.get());
@@ -2636,6 +2663,10 @@ public class TranscodingService {
             m.put("lastAccessed", t.lastAccessed);
             m.put("refCount", t.refCount.get());
             m.put("alive", t.process != null && t.process.isAlive());
+            m.put("speed", t.progress.get("speed"));
+            m.put("fps", t.progress.get("fps"));
+            m.put("bitrate", t.progress.get("bitrate"));
+            m.put("outTimeMs", t.progress.get("out_time_ms"));
             String[] parts = entry.getKey().split("\\|");
             if (parts.length >= 3) {
                 try {

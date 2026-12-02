@@ -78,8 +78,11 @@ public class ActivitySnapshotService {
         }
         Set<String> consumedProgressive = new HashSet<>();
 
+        List<Map<String, Object>> activeTranscodes = transcodingService.snapshotActive();
+        Map<Long, Map<String, Object>> transcodesByVideo = indexTranscodes(activeTranscodes);
+
         appendMusic(sessions, profileNames);
-        appendVideo(sessions, profileNames, hlsByProfile, consumedHls, progressiveByKey, consumedProgressive);
+        appendVideo(sessions, profileNames, hlsByProfile, consumedHls, progressiveByKey, consumedProgressive, transcodesByVideo);
         appendHlsWithoutState(sessions, profileNames, hls, consumedHls);
         appendProgressiveWithoutState(sessions, profileNames, progressive, consumedProgressive);
         appendXtream(sessions, hlsByXtream);
@@ -111,7 +114,7 @@ public class ActivitySnapshotService {
 
         Map<String, Object> transcoding = new LinkedHashMap<>();
         transcoding.put("stats", transcodingService.getStats());
-        transcoding.put("active", transcodingService.snapshotActive());
+        transcoding.put("active", activeTranscodes);
         root.put("transcoding", transcoding);
         root.put("audit", adminAuditService.recent());
 
@@ -168,7 +171,8 @@ public class ActivitySnapshotService {
                              Map<Long, List<Map<String, Object>>> hlsByProfile,
                              Set<String> consumedHls,
                              Map<String, Map<String, Object>> progressiveByKey,
-                             Set<String> consumedProgressive) {
+                             Set<String> consumedProgressive,
+                             Map<Long, Map<String, Object>> transcodesByVideo) {
         List<Map<String, Object>> states;
         try {
             states = profileSessionStateService.snapshotStates();
@@ -184,6 +188,7 @@ public class ActivitySnapshotService {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("key", "video:" + profileId);
             row.put("kind", "video");
+            row.put("videoId", videoId);
             row.put("profileId", profileId);
             row.put("profileName", profileNames.get(profileId));
             row.put("positionSeconds", state.get("currentTime"));
@@ -215,6 +220,7 @@ public class ActivitySnapshotService {
                 row.put("hlsState", hlsRow.get("state"));
                 row.put("encoders", hlsRow.get("encoders"));
                 row.put("xtreamSessionId", hlsRow.get("xtreamSessionId"));
+                putTranscodeProgress(row, hlsRow.get("speed"), hlsRow.get("fps"), hlsRow.get("bitrate"));
             } else {
                 row.put("transport", "progressive");
                 Video video = loadVideo(videoId);
@@ -243,6 +249,10 @@ public class ActivitySnapshotService {
                     row.put("lastActivity", later(row.get("lastActivity"), playback.get("lastActivity")));
                 } else {
                     row.put("quality", qualityFromVideo(video));
+                }
+                Map<String, Object> transcode = transcodesByVideo.get(videoId);
+                if (transcode != null) {
+                    putTranscodeProgress(row, transcode.get("speed"), transcode.get("fps"), transcode.get("bitrate"));
                 }
             }
             sessions.add(row);
@@ -278,6 +288,7 @@ public class ActivitySnapshotService {
             row.put("hlsState", hlsRow.get("state"));
             row.put("encoders", encoders);
             row.put("xtreamSessionId", hlsRow.get("xtreamSessionId"));
+            putTranscodeProgress(row, hlsRow.get("speed"), hlsRow.get("fps"), hlsRow.get("bitrate"));
             sessions.add(row);
         }
     }
@@ -443,6 +454,28 @@ public class ActivitySnapshotService {
             }
         }
         return names;
+    }
+
+    /** Best live transcode per video: alive, highest quality. */
+    private static Map<Long, Map<String, Object>> indexTranscodes(List<Map<String, Object>> active) {
+        Map<Long, Map<String, Object>> byVideo = new HashMap<>();
+        for (Map<String, Object> t : active) {
+            Long videoId = asLong(t.get("videoId"));
+            if (videoId == null || !Boolean.TRUE.equals(t.get("alive"))) continue;
+            int height = t.get("qualityHeight") instanceof Number n ? n.intValue() : 0;
+            Map<String, Object> current = byVideo.get(videoId);
+            int currentHeight = current != null && current.get("qualityHeight") instanceof Number n ? n.intValue() : -1;
+            if (current == null || height > currentHeight) {
+                byVideo.put(videoId, t);
+            }
+        }
+        return byVideo;
+    }
+
+    private static void putTranscodeProgress(Map<String, Object> row, Object speed, Object fps, Object bitrate) {
+        if (speed != null) row.put("transcodeSpeed", speed);
+        if (fps != null) row.put("transcodeFps", fps);
+        if (bitrate != null) row.put("encodingBitrate", bitrate);
     }
 
     private static String progressiveKey(Long profileId, Long videoId) {

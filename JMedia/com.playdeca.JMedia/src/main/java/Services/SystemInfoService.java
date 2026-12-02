@@ -52,6 +52,7 @@ public class SystemInfoService {
                 Object freeValue = free.invoke(os);
                 if (totalValue instanceof Number t && freeValue instanceof Number f && t.longValue() > 0) {
                     m.put("ramTotalMb", t.longValue() / (1024 * 1024));
+                    m.put("ramUsedMb", (t.longValue() - f.longValue()) / (1024 * 1024));
                     m.put("ramUsedPct", Math.round((1.0 - f.doubleValue() / t.doubleValue()) * 100));
                 }
             }

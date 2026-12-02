@@ -2,6 +2,7 @@ package Services;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.transaction.Transactional;
+import io.quarkus.scheduler.Scheduled;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -101,6 +102,7 @@ public class SessionService {
         }
     }
     
+    @Scheduled(every = "6h")
     @Transactional
     public void cleanupExpiredSessions() {
         Instant cutoff = Instant.now().minusSeconds(SESSION_TIMEOUT_MINUTES * 60);

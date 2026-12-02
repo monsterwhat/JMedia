@@ -414,6 +414,31 @@ public class HlsService {
             m.put("lastAccessed", s.lastAccessed);
             m.put("stale", now - s.lastAccessed > 60_000L);
             m.put("encoders", s.activeEncoderCount());
+            java.util.Map<String, String> progress = null;
+            int progressHeight = -1;
+            for (java.util.Map.Entry<String, java.util.Map<String, String>> e : s.encoderProgress.entrySet()) {
+                java.util.Map<String, String> p = e.getValue();
+                if (p == null || p.get("speed") == null) continue;
+                int height = 0;
+                if (s.variants != null) {
+                    for (VariantConfig v : s.variants) {
+                        if (v.name != null && v.name.equals(e.getKey())) {
+                            height = v.height;
+                            break;
+                        }
+                    }
+                }
+                if (progress == null || height > progressHeight) {
+                    progress = p;
+                    progressHeight = height;
+                }
+            }
+            if (progress != null) {
+                m.put("speed", progress.get("speed"));
+                m.put("fps", progress.get("fps"));
+                m.put("bitrate", progress.get("bitrate"));
+                m.put("outTimeMs", progress.get("out_time_ms"));
+            }
             if (s.variants != null && !s.variants.isEmpty()) {
                 VariantConfig v = s.variants.get(0);
                 m.put("outputHeight", v.height);
@@ -754,6 +779,10 @@ public class HlsService {
 
         List<String> command = new ArrayList<>();
         command.add(ffmpegPath);
+        // Global: emit machine-readable progress (speed/fps/bitrate) on stderr.
+        // Must precede the output; options after the last output are rejected.
+        command.add("-progress"); command.add("pipe:2");
+        command.add("-nostats");
 
         // HW decoding (must be placed before -i)
         // Multi-GPU: acquire one capability-filtered lease per variant encoder.
@@ -1043,6 +1072,13 @@ public class HlsService {
                     try (BufferedReader reader = new BufferedReader(new InputStreamReader(currentProcess.getInputStream()))) {
                         String line;
                         while ((line = reader.readLine()) != null) {
+                            String progressKey = TranscodingService.progressKey(line);
+                            if (progressKey != null) {
+                                session.encoderProgress
+                                        .computeIfAbsent(vName, k -> new java.util.concurrent.ConcurrentHashMap<>())
+                                        .put(progressKey, line.substring(progressKey.length() + 1).trim());
+                                continue;
+                            }
                             output.append(line).append('\n');
                             LOG.debug("[ffmpeg {}] {}", vName, line);
 
@@ -2528,6 +2564,8 @@ public class HlsService {
         private final Map<String, Integer> restartAttempts = new ConcurrentHashMap<>();
         private final Map<String, Long> lastRestartTimes = new ConcurrentHashMap<>();
         private final Map<String, Integer> lastMediaSequences = new ConcurrentHashMap<>();
+        /** Latest FFmpeg -progress values per variant (speed, fps, bitrate, out_time...). */
+        public final Map<String, Map<String, String>> encoderProgress = new ConcurrentHashMap<>();
         private Integer preferredAudioTrackIndex = null;
 
         public volatile boolean stopped = false;

@@ -570,63 +570,127 @@
 
                 <!-- Activity Tab -->
                 <div id="activity" class="tab-pane">
-                    <div class="glass-box p-6">
-                        <div class="level">
-                            <div class="level-left"><h6 class="title is-6">Live Activity</h6>
-                                <span class="tag is-success is-light ml-3" id="activityUpdated">Waiting…</span></div>
-                            <div class="level-right"><button id="activityRefreshBtn" class="button is-info is-small"
-                                onclick="window.ActivityDashboard && window.ActivityDashboard.load()">
-                                <i class="pi pi-refresh mr-1"></i> Refresh</button></div>
+                    <style>
+                        #activity .act-card { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 14px; padding: 1.1rem 1.25rem; margin-bottom: 1rem; }
+                        #activity .act-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: .85rem; }
+                        #activity .act-title { font-size: 1rem; font-weight: 600; margin: 0; color: var(--text-color); letter-spacing: -.01em; }
+                        #activity .act-sub { font-size: .72rem; color: var(--standard-text-dim); margin: .15rem 0 0; }
+                        #activity .act-stamp { font-size: .7rem; color: var(--standard-text-dim); white-space: nowrap; }
+                        #activity .act-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: .6rem; }
+                        #activity .act-stat { background: var(--card-background); border: 1px solid var(--glass-border); border-radius: 10px; padding: .6rem .75rem; min-width: 0; }
+                        #activity .act-stat-label { display: block; font-size: .6rem; letter-spacing: .09em; text-transform: uppercase; color: var(--standard-text-dim); }
+                        #activity .act-stat-value { display: block; font-size: 1.02rem; font-weight: 650; color: var(--text-color); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        #activity .act-stat-note { display: block; font-size: .64rem; color: var(--standard-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        #activity .act-table-wrap { overflow-x: auto; margin: 0 -.2rem; }
+                        #activity table.act-table { width: 100%; min-width: 720px; border-collapse: collapse; background: transparent; color: var(--text-color); }
+                        #activity table.act-table th { font-size: .62rem; letter-spacing: .09em; text-transform: uppercase; color: var(--standard-text-dim); font-weight: 600; text-align: left; padding: .45rem .55rem; border-bottom: 1px solid var(--glass-border); white-space: nowrap; }
+                        #activity table.act-table td { padding: .58rem .55rem; border-bottom: 1px solid var(--glass-border); vertical-align: middle; font-size: .8rem; }
+                        #activity table.act-table tbody tr:last-child td { border-bottom: none; }
+                        #activity table.act-table tbody tr:hover { background: var(--glass-bg); }
+                        #activity .act-item { max-width: 290px; }
+                        #activity .act-strong { font-weight: 600; color: var(--text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        #activity .act-dim { font-size: .67rem; color: var(--standard-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        #activity .act-nowrap { white-space: nowrap; }
+                        #activity .act-ip { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .67rem; color: var(--standard-text-dim); display: block; max-width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        #activity .act-pill { display: inline-flex; align-items: center; gap: .3rem; border-radius: 999px; padding: .12rem .55rem; font-size: .66rem; font-weight: 600; background: var(--glass-bg); color: var(--text-color); border: 1px solid var(--glass-border); white-space: nowrap; }
+                        #activity .act-pill.kind-music { color: #2f9e6e; border-color: rgba(72,199,142,.35); background: rgba(72,199,142,.12); }
+                        #activity .act-pill.kind-video { color: #357bbd; border-color: rgba(62,142,208,.35); background: rgba(62,142,208,.12); }
+                        #activity .act-pill.kind-xtream { color: #c47a2c; border-color: rgba(224,138,60,.35); background: rgba(224,138,60,.12); }
+                        #activity .act-pill.kind-live { color: #8b5cc7; border-color: rgba(160,107,216,.35); background: rgba(160,107,216,.12); }
+                        #activity .act-pill.kind-external { color: #219b9b; border-color: rgba(42,168,168,.35); background: rgba(42,168,168,.12); }
+                        #activity .act-pill.kind-login { color: var(--standard-text-dim); }
+                        [data-theme="dark"] #activity .act-pill.kind-music { color: #7ee2b8; }
+                        [data-theme="dark"] #activity .act-pill.kind-video { color: #8ec5f0; }
+                        [data-theme="dark"] #activity .act-pill.kind-xtream { color: #f0b27a; }
+                        [data-theme="dark"] #activity .act-pill.kind-live { color: #c9a6f0; }
+                        [data-theme="dark"] #activity .act-pill.kind-external { color: #7fd6d6; }
+                        #activity .act-dot { width: .45rem; height: .45rem; border-radius: 50%; display: inline-block; background: currentColor; }
+                        #activity .state-playing { color: #2f9e6e; }
+                        #activity .state-paused { color: var(--standard-text-dim); }
+                        #activity .state-stale { color: #d9822b; }
+                        [data-theme="dark"] #activity .state-playing { color: #7ee2b8; }
+                        [data-theme="dark"] #activity .state-stale { color: #f0b27a; }
+                        #activity .act-pager { display: flex; align-items: center; justify-content: flex-end; gap: .4rem; padding-top: .55rem; font-size: .7rem; color: var(--standard-text-dim); min-height: 1.6rem; }
+                        #activity .act-pager button { background: transparent; border: 1px solid var(--glass-border); color: var(--text-color); border-radius: 7px; padding: .2rem .55rem; font-size: .68rem; cursor: pointer; }
+                        #activity .act-pager button:disabled { opacity: .35; cursor: default; }
+                        #activity .act-pager strong { color: var(--text-color); font-weight: 600; }
+                        #activity .act-empty { text-align: center; color: var(--standard-text-dim); padding: .9rem; font-size: .78rem; }
+                        #activity .act-db { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .55rem; }
+                        #activity .act-db span { font-size: .64rem; color: var(--standard-text-dim); background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 999px; padding: .1rem .45rem; }
+                        #activity .act-section { margin-top: .9rem; }
+                        #activity .act-table tr.is-stale td { opacity: .62; }
+                        #activity .button.is-small { border-radius: 8px; }
+                        #activity .act-encoder { display: flex; flex-wrap: wrap; gap: .4rem; }
+                        #activity .act-encoder .act-pill { font-weight: 500; }
+                    </style>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Server &amp; Transcoding</h6><p class="act-sub">Host, JVM and active encoders</p></div>
+                            <span class="act-stamp" id="activityUpdated">Waiting…</span>
                         </div>
-                        <div class="columns is-multiline" id="activitySummary"></div>
+                        <div class="act-stats" id="activitySystem"></div>
+                        <div class="act-db" id="activityDbBreakdown"></div>
+                        <div class="act-section" id="activityTranscoders"></div>
+                    </div>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Live Activity</h6><p class="act-sub" id="activityLiveSummary">—</p></div>
+                            <button class="button is-small is-link is-light" onclick="window.ActivityDashboard && window.ActivityDashboard.load()">
+                                <i class="pi pi-refresh mr-1"></i>Refresh</button>
+                        </div>
                         <div id="activityError" style="display:none" class="notification is-danger is-light"></div>
-                        <div class="table-container">
-                            <table class="table is-fullwidth is-hoverable">
-                                <thead><tr><th>Kind</th><th>User</th><th>Item</th><th>Progress</th>
-                                    <th>Quality</th><th>Device</th><th>Activity</th><th>State</th><th>Actions</th></tr></thead>
+                        <div class="act-table-wrap">
+                            <table class="act-table">
+                                <thead><tr><th>Kind</th><th>User</th><th>Item</th><th>Progress</th><th>Quality</th><th>Device</th><th>Updated</th><th>State</th><th></th></tr></thead>
                                 <tbody id="activitySessionsBody"></tbody>
                             </table>
                         </div>
+                        <div class="act-pager" id="activitySessionsPager"></div>
                     </div>
-                    <div class="glass-box p-6 mt-5">
-                        <h6 class="title is-6">Connected Logins</h6>
-                        <div class="table-container">
-                            <table class="table is-fullwidth is-hoverable">
-                                <thead><tr><th>User</th><th>IP</th><th>Device</th><th>Created</th><th>Last Activity</th><th>Actions</th></tr></thead>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Connected Logins</h6><p class="act-sub" id="activityClientsSummary">Newest activity first</p></div>
+                        </div>
+                        <div class="act-table-wrap">
+                            <table class="act-table">
+                                <thead><tr><th>User</th><th>Type</th><th>IP</th><th>Device</th><th>Signed in</th><th>Last seen</th><th></th></tr></thead>
                                 <tbody id="activityClientsBody"></tbody>
                             </table>
                         </div>
+                        <div class="act-pager" id="activityClientsPager"></div>
                     </div>
-                    <div class="glass-box p-6 mt-5">
-                        <h6 class="title is-6">Server &amp; Transcoding</h6>
-                        <div class="columns is-multiline" id="activitySystem"></div>
-                    </div>
-                    <div class="glass-box p-6 mt-5">
-                        <div class="level">
-                            <div class="level-left"><h6 class="title is-6">Recent Admin Actions</h6></div>
-                            <div class="level-right"><span class="is-size-7 has-text-grey">Current server run only</span></div>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Last Playback per User</h6><p class="act-sub">The most recent song and video for each profile</p></div>
                         </div>
-                        <div class="table-container">
-                            <table class="table is-fullwidth is-hoverable">
+                        <div id="activityHistoryError" style="display:none" class="notification is-danger is-light"></div>
+                        <div class="act-table-wrap">
+                            <table class="act-table">
+                                <thead><tr><th>User</th><th>Last song</th><th>Last video</th></tr></thead>
+                                <tbody id="activityHistoryBody"></tbody>
+                            </table>
+                        </div>
+                        <div class="act-pager" id="activityHistoryPager"></div>
+                    </div>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Admin Actions</h6>
+                                <p class="act-sub">Stops and revokes issued from this dashboard since the server started. The full trail goes to the JMedia.Audit log.</p></div>
+                        </div>
+                        <div class="act-table-wrap">
+                            <table class="act-table">
                                 <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>IP</th></tr></thead>
                                 <tbody id="activityAuditBody"></tbody>
                             </table>
                         </div>
                     </div>
-                    <div class="glass-box p-6 mt-5">
-                        <div class="level">
-                            <div class="level-left"><h6 class="title is-6">Recent Playbacks</h6></div>
-                            <div class="level-right"><span class="is-size-7 has-text-grey" id="activityHistoryCount"></span></div>
-                        </div>
-                        <div id="activityHistoryError" style="display:none" class="notification is-danger is-light"></div>
-                        <div class="table-container">
-                            <table class="table is-fullwidth is-hoverable">
-                                <thead><tr><th>When</th><th>Kind</th><th>User</th><th>Title</th><th>Detail</th></tr></thead>
-                                <tbody id="activityHistoryBody"></tbody>
-                            </table>
-                        </div>
-                    </div>
                 </div>
+
 
                 <!-- Xtream Categories Tab -->
                 <div id="xtream-categories" class="tab-pane">
