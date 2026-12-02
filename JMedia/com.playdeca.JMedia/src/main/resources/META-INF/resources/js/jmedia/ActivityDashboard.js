@@ -191,9 +191,29 @@
             '" data-id="' + escAttr(id) + '">Stop</button>';
     }
 
+    function thumbHtml(kind, id, title) {
+        const music = kind === 'music';
+        const known = id != null && (music || kind === 'video' || kind === 'xtream');
+        const src = !known ? null
+            : music ? '/api/music/stream/artwork/' + id
+            : '/api/video/thumbnail/' + id + '?w=144';
+        return '<div class="act-thumb' + (music ? ' is-audio' : '') + '" title="' + escAttr(title || '') + '">' +
+            '<i class="pi ' + (music ? 'pi-volume-up' : 'pi-video') + '"></i>' +
+            (src ? '<img src="' + escAttr(src) + '" alt="" loading="lazy" onerror="this.remove()">' : '') +
+            '</div>';
+    }
+
+    function mediaBlock(kind, id, title, subtitle) {
+        return '<div class="act-media">' + thumbHtml(kind, id, title) +
+            '<div class="act-media-text"><div class="act-strong" title="' + escAttr(title || '') + '">' +
+            esc(title || '\u2014') + '</div>' +
+            (subtitle ? '<div class="act-dim">' + esc(subtitle) + '</div>' : '') + '</div></div>';
+    }
+
     function sessionRow(s) {
-        const title = esc(s.title || '\u2014');
-        const subtitle = s.subtitle ? '<div class="act-dim">' + esc(s.subtitle) + '</div>' : '';
+        const title = s.title || '\u2014';
+        const subtitle = s.subtitle || '';
+        const thumbId = s.kind === 'music' ? s.songId : s.videoId;
         const name = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '\u2014'));
         const ua = shortUa(s.userAgent);
         const user = '<div class="act-strong">' + name + '</div>' +
@@ -209,7 +229,7 @@
         const target = stopTarget(s);
         return '<tr class="' + (s.stale ? 'is-stale' : '') + '">' +
             '<td>' + kindPill(s.kind) + '</td>' +
-            '<td><div class="act-item"><div class="act-strong" title="' + escAttr(s.title || '') + '">' + title + '</div>' + subtitle + '</div></td>' +
+            '<td>' + mediaBlock(s.kind, thumbId, title, subtitle) + '</td>' +
             '<td>' + user + '</td>' +
             '<td class="act-nowrap">' + progress + '</td>' +
             '<td class="act-nowrap">' + esc(qualityText(s.quality, s)) + '</td>' +
@@ -234,18 +254,19 @@
             '<td>' + action + '</td></tr>';
     }
 
-    function mediaCell(media) {
+    function mediaCell(media, kind) {
         if (!media || !media.title) return '<span class="act-dim">\u2014</span>';
-        return '<div class="act-strong" title="' + escAttr(media.title) + '">' + esc(media.title) + '</div>' +
-            '<div class="act-dim">' + esc(media.subtitle || '') +
-            (media.at ? ' \u00b7 ' + esc(fmtAgo(media.at)) : '') + '</div>';
+        const id = kind === 'music' ? media.songId : media.videoId;
+        const subtitle = (media.subtitle || '') +
+            (media.at ? (media.subtitle ? ' \u00b7 ' : '') + fmtAgo(media.at) : '');
+        return mediaBlock(kind, id, media.title, subtitle);
     }
 
     function historyRow(h) {
         return '<tr>' +
             '<td class="act-nowrap">' + esc(h.user || (h.profileId != null ? '#' + h.profileId : 'Unknown')) + '</td>' +
-            '<td>' + mediaCell(h.lastMusic) + '</td>' +
-            '<td>' + mediaCell(h.lastVideo) + '</td></tr>';
+            '<td>' + mediaCell(h.lastMusic, 'music') + '</td>' +
+            '<td>' + mediaCell(h.lastVideo, 'video') + '</td></tr>';
     }
 
     function stat(label, value, note) {

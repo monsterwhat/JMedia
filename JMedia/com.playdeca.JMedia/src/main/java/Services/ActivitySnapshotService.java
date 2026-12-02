@@ -160,6 +160,7 @@ public class ActivitySnapshotService {
                 row.put("cueSize", state.get("cueSize"));
                 row.put("cueIndex", state.get("cueIndex"));
                 row.put("quality", musicQuality(asLong(state.get("currentSongId"))));
+                row.put("songId", asLong(state.get("currentSongId")));
                 sessions.add(row);
             }
         } catch (RuntimeException e) {
@@ -269,6 +270,7 @@ public class ActivitySnapshotService {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("key", "hls:" + sessionId);
             row.put("kind", "video");
+            row.put("videoId", hlsRow.get("videoId"));
             row.put("transport", "hls");
             row.put("profileId", profileId);
             row.put("profileName", profileNames.get(profileId));
@@ -311,6 +313,9 @@ public class ActivitySnapshotService {
                     row.put("xtreamType", xs.type);
                     row.put("streamId", xs.streamId);
                     row.put("xtreamSessionId", xs.sessionId);
+                    if ("movie".equals(xs.type) || "series".equals(xs.type)) {
+                        row.put("videoId", xs.streamId);
+                    }
                     row.put("title", xs.title != null && !xs.title.isBlank() ? xs.title : "#" + xs.streamId);
                     row.put("ip", xs.ipAddress);
                     row.put("userAgent", xs.userAgent);
@@ -381,6 +386,7 @@ public class ActivitySnapshotService {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("key", "progressive:" + playbackKey);
             row.put("kind", "video");
+            row.put("videoId", videoId);
             row.put("transport", "progressive");
             row.put("profileId", profileId);
             row.put("profileName", profileNames.get(profileId));

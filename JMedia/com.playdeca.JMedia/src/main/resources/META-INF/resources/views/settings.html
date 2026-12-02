@@ -526,6 +526,12 @@
                         #activity table.act-table tbody tr:last-child td { border-bottom: none; }
                         #activity table.act-table tbody tr:hover { background: var(--glass-bg); }
                         #activity .act-item { max-width: 290px; }
+                        #activity .act-media { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+                        #activity .act-thumb { position: relative; width: 64px; height: 36px; border-radius: 7px; overflow: hidden; background: var(--glass-bg); border: 1px solid var(--glass-border); flex: none; display: flex; align-items: center; justify-content: center; color: var(--standard-text-dim); }
+                        #activity .act-thumb.is-audio { width: 40px; height: 40px; border-radius: 8px; }
+                        #activity .act-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+                        #activity .act-thumb i { font-size: .85rem; opacity: .55; }
+                        #activity .act-media-text { min-width: 0; }
                         #activity .act-strong { font-weight: 600; color: var(--text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                         #activity .act-dim { font-size: .67rem; color: var(--standard-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                         #activity .act-nowrap { white-space: nowrap; }

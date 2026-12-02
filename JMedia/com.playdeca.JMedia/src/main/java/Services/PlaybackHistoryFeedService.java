@@ -64,6 +64,7 @@ public class PlaybackHistoryFeedService {
                 Song song = history.song;
                 Map<String, Object> music = new LinkedHashMap<>();
                 music.put("at", epochMillis(history.playedAt));
+                music.put("songId", song != null ? song.id : null);
                 music.put("title", song != null ? song.getTitle() : null);
                 music.put("subtitle", song != null ? song.getArtist() : null);
                 row.put("lastMusic", music);
@@ -75,16 +76,19 @@ public class PlaybackHistoryFeedService {
 
         try {
             List<VideoHistory> videos = videoHistoryService.getAllHistory(1, SCAN);
-            Map<String, String> titles = loadVideoTitles(videos);
+            Map<String, Video> videosByPath = loadVideos(videos);
             for (VideoHistory entry : videos) {
                 if (entry == null || entry.playedAt == null || entry.profileId == null) continue;
                 Map<String, Object> row = rowFor.apply(entry.profileId);
                 if (row.get("lastVideo") != null) continue;
                 MediaFile mediaFile = entry.mediaFile;
                 String path = mediaFile != null ? mediaFile.path : null;
+                Video libraryVideo = path != null ? videosByPath.get(path) : null;
                 Map<String, Object> video = new LinkedHashMap<>();
                 video.put("at", epochMillis(entry.playedAt));
-                video.put("title", path != null ? titles.getOrDefault(path, fileName(path)) : null);
+                video.put("videoId", libraryVideo != null ? libraryVideo.id : null);
+                video.put("title", libraryVideo != null && libraryVideo.title != null
+                        ? libraryVideo.title : (path != null ? fileName(path) : null));
                 video.put("subtitle", path != null ? fileName(path) : null);
                 if (mediaFile != null && mediaFile.durationSeconds > 0) {
                     video.put("durationSeconds", mediaFile.durationSeconds);
@@ -112,28 +116,28 @@ public class PlaybackHistoryFeedService {
         }
     }
 
-    /** Titles for the history rows in one query (video and history share the video unit). */
-    private Map<String, String> loadVideoTitles(List<VideoHistory> history) {
+    /** Library rows for the history paths in one query (video and history share the video unit). */
+    private Map<String, Video> loadVideos(List<VideoHistory> history) {
         Set<String> paths = new LinkedHashSet<>();
         for (VideoHistory entry : history) {
             if (entry != null && entry.mediaFile != null && entry.mediaFile.path != null) {
                 paths.add(entry.mediaFile.path);
             }
         }
-        Map<String, String> titles = new HashMap<>();
+        Map<String, Video> videos = new HashMap<>();
         if (paths.isEmpty()) {
-            return titles;
+            return videos;
         }
         try {
             for (Object item : Video.list("path in ?1", new ArrayList<>(paths))) {
-                if (item instanceof Video video && video.path != null && video.title != null) {
-                    titles.put(video.path, video.title);
+                if (item instanceof Video video && video.path != null) {
+                    videos.put(video.path, video);
                 }
             }
         } catch (RuntimeException e) {
-            LOG.warn("History: could not resolve video titles", e);
+            LOG.warn("History: could not resolve video rows", e);
         }
-        return titles;
+        return videos;
     }
 
     private Map<Long, String> loadProfileNames() {
