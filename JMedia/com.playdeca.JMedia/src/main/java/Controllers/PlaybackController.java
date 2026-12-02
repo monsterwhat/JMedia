@@ -1609,6 +1609,12 @@ public class PlaybackController {
         // history (the old clear/select path did that through selectSong()).
         Long previousSongId = st.getCurrentSongId();
         clearDjTransitionPlan(st);
+        // The explicit list is now the source of truth. A stale currentPlaylistId
+        // (set by the old playlist flow and persisted with the state) makes
+        // ensureQueueWindow() skip every refill, so a long Repeat-ALL or
+        // Smart-Shuffle queue stopped at the end of its window instead of
+        // refilling from originalCue.
+        st.setCurrentPlaylistId(null);
 
         PlaybackState.ShuffleMode mode = st.getShuffleMode() != null
                 ? st.getShuffleMode() : PlaybackState.ShuffleMode.OFF;
