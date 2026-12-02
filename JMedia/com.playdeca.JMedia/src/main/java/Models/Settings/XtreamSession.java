@@ -18,12 +18,16 @@ public class XtreamSession extends PanacheEntity {
     public Long streamId;
     public String ext;
     public String ipAddress;
+    public String userAgent;
+    public String title;
     public Instant startedAt;
     public Instant endedAt;
     public long durationSeconds;
     public String endReason;
     public boolean active;
     public Instant lastActivity;
+    /** Set when a progressive VOD response actually served the end of the file. */
+    public Boolean reachedEnd;
 
     public static XtreamSession findBySessionId(String sessionId) {
         return find("sessionId", sessionId).firstResult();
@@ -39,11 +43,14 @@ public class XtreamSession extends PanacheEntity {
         map.put("streamId", this.streamId);
         map.put("ext", this.ext);
         map.put("ipAddress", this.ipAddress);
+        map.put("userAgent", this.userAgent);
+        map.put("title", this.title);
         map.put("startedAt", this.startedAt != null ? this.startedAt.toString() : null);
         map.put("endedAt", this.endedAt != null ? this.endedAt.toString() : null);
         map.put("durationSeconds", this.durationSeconds);
         map.put("endReason", this.endReason);
         map.put("active", this.active);
+        map.put("reachedEnd", Boolean.TRUE.equals(this.reachedEnd));
         map.put("lastActivity", this.lastActivity != null ? this.lastActivity.toString() : null);
         return map;
     }

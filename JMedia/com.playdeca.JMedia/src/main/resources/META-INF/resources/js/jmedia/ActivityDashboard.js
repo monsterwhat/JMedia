@@ -85,8 +85,10 @@
         const user = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '—'));
         const title = esc(s.title || '—');
         const subtitle = s.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(s.subtitle) + '</span>' : '';
-        const position = s.positionSeconds != null ? fmtTime(s.positionSeconds) : '—';
-        const progress = s.durationSeconds ? position + ' / ' + fmtTime(s.durationSeconds) : position;
+        const position = s.positionSeconds != null ? fmtTime(s.positionSeconds) : null;
+        const progress = (position && s.durationSeconds)
+            ? position + ' / ' + fmtTime(s.durationSeconds)
+            : (position || (s.durationSeconds ? fmtTime(s.durationSeconds) : '—'));
         const deviceLabel = shortUa(s.userAgent);
         const device = (s.ip ? '<code>' + esc(s.ip) + '</code>' : '—') +
             (deviceLabel ? '<br><span class="is-size-7 has-text-grey">' + esc(deviceLabel) + '</span>' : '');

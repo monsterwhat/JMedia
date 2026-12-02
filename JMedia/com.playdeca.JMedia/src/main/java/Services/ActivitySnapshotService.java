@@ -292,8 +292,9 @@ public class ActivitySnapshotService {
                     row.put("username", xs.username);
                     row.put("xtreamType", xs.type);
                     row.put("streamId", xs.streamId);
-                    row.put("title", "#" + xs.streamId);
+                    row.put("title", xs.title != null && !xs.title.isBlank() ? xs.title : "#" + xs.streamId);
                     row.put("ip", xs.ipAddress);
+                    row.put("userAgent", xs.userAgent);
                     row.put("startedAt", xs.startedAt != null ? xs.startedAt.toEpochMilli() : null);
                     row.put("requests", 0);
                     row.put("positionSeconds", null);
@@ -328,6 +329,23 @@ public class ActivitySnapshotService {
             Object last = row.get("lastActivity");
             long threshold = "live".equals(row.get("xtreamType")) ? 180_000L : 600_000L;
             row.put("stale", last == null || now - ((Number) last).longValue() > threshold);
+
+            // VOD rows know their library item: fill the duration and, when no HLS
+            // session supplied a quality, the source the progressive path serves.
+            String type = asString(row.get("xtreamType"));
+            Long streamId = asLong(row.get("streamId"));
+            if (("movie".equals(type) || "series".equals(type)) && streamId != null) {
+                Video video = loadVideo(streamId);
+                if (video != null) {
+                    if (video.duration != null) {
+                        row.put("durationSeconds", video.duration / 1000.0);
+                    }
+                    Object quality = row.get("quality");
+                    if (!(quality instanceof Map<?, ?> q) || q.isEmpty()) {
+                        row.put("quality", qualityFromXtream(video));
+                    }
+                }
+            }
             sessions.add(row);
         }
     }
@@ -473,6 +491,23 @@ public class ActivitySnapshotService {
         source.put("codec", video.videoCodec);
         source.put("kbps", video.bitrate);
         quality.put("source", source);
+        return quality;
+    }
+
+    /** Xtream progressive serves the raw library file, so output == source. */
+    private static Map<String, Object> qualityFromXtream(Video video) {
+        Map<String, Object> quality = new LinkedHashMap<>();
+        quality.put("decision", "direct");
+        Integer height = parseHeight(video.resolution);
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("height", height);
+        source.put("codec", video.videoCodec);
+        source.put("kbps", video.bitrate);
+        quality.put("source", source);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("height", height);
+        output.put("codec", video.videoCodec);
+        quality.put("output", output);
         return quality;
     }
 

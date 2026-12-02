@@ -81,9 +81,21 @@ public class XtreamStreamAPI {
         return "m3u8".equalsIgnoreCase(ext);
     }
 
+    /** User-Agent of the IPTV client, for the activity board only. */
+    private String clientUserAgent() {
+        try {
+            return httpHeaders != null ? httpHeaders.getHeaderString("User-Agent") : null;
+        } catch (RuntimeException e) {
+            log.warnf("Could not read the client User-Agent: %s", e.getMessage());
+            return null;
+        }
+    }
+
     private Response streamVideoWithHls(Video video, Long videoId, String type, String ext, String rangeHeader, User user, String ip) {
+        String userAgent = clientUserAgent();
+        String title = video != null ? video.title : null;
         if (prefersHls(type, ext)) {
-            Models.Settings.XtreamSession rec = xtreamSessionService.startSession(type, user.getUsername(), String.valueOf(user.id), videoId, "m3u8", ip);
+            Models.Settings.XtreamSession rec = xtreamSessionService.startOrReuse(type, user.getUsername(), String.valueOf(user.id), videoId, "m3u8", ip, userAgent, title);
             try {
                 Services.HlsService.HlsSession session =
                         hlsService.createXtreamSession(videoId, 0.0, "xtream:" + rec.sessionId, rec.sessionId);
@@ -96,7 +108,7 @@ public class XtreamStreamAPI {
                 return proxyLocalVideo(video, ext, rangeHeader, rec);
             }
         }
-        Models.Settings.XtreamSession rec = xtreamSessionService.startSession(type, user.getUsername(), String.valueOf(user.id), videoId, ext, ip);
+        Models.Settings.XtreamSession rec = xtreamSessionService.startOrReuse(type, user.getUsername(), String.valueOf(user.id), videoId, ext, ip, userAgent, title);
         // Native-container plays stream the file itself: mux any missing sidecar
         // subtitles in first (1-3s, once per file) so the player offers subtitle
         // tracks with instant seeking. Never blocks playback on failure.
@@ -129,7 +141,7 @@ public class XtreamStreamAPI {
             log.warnf("Live channel not found or no URL: channelId=%d", channelId);
             return Response.status(Response.Status.NOT_FOUND).build();
         }
-        Models.Settings.XtreamSession rec = xtreamSessionService.startSession("live", userOpt.get().getUsername(), String.valueOf(userOpt.get().id), channelId, ext, resolveClientIp());
+        Models.Settings.XtreamSession rec = xtreamSessionService.startSession("live", userOpt.get().getUsername(), String.valueOf(userOpt.get().id), channelId, ext, resolveClientIp(), clientUserAgent(), ch.name);
         log.infof("Proxying live stream: channelId=%d, url=%s", channelId, ch.streamUrl);
         return proxyExternalStream(ch.streamUrl, pathUsername, pathPassword, rec);
     }
@@ -218,7 +230,7 @@ public class XtreamStreamAPI {
         }
         Models.Settings.XtreamSession rec = xtreamSessionService.startSession("timeshift",
                 userOpt.get().getUsername(), String.valueOf(userOpt.get().id), channelId, ext,
-                resolveClientIp());
+                resolveClientIp(), clientUserAgent(), ch.name);
         log.infof("Proxying timeshift: channelId=%d start=%d duration=%dm", channelId, startEpoch, minutes);
         return proxyExternalStream(url, pathUsername, pathPassword, rec);
     }
@@ -334,7 +346,14 @@ public class XtreamStreamAPI {
         else if ("avi".equalsIgnoreCase(ext)) contentType = "video/x-msvideo";
 
         final String ct = contentType;
+        // A progressive VOD playback is a chain of Range requests. A range that
+        // ends before the file does is not the end of the playback: keep the row
+        // active and let the next request (or the idle reaper) finish it.
+        final boolean servedToEnd = end >= fileLength - 1;
+        xtreamSessionService.bumpActivity(rec, java.time.Instant.now());
+
         jakarta.ws.rs.core.StreamingOutput stream = out -> {
+            long written = 0;
             try {
                 try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(videoFile, "r")) {
                     raf.seek(finalStart);
@@ -344,14 +363,22 @@ public class XtreamStreamAPI {
                         int read = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
                         if (read == -1) break;
                         out.write(buf, 0, read);
+                        written += read;
                         remaining -= read;
                     }
                 }
             } catch (Exception e) {
-                xtreamSessionService.endSession(rec, "error");
+                log.warnf("Xtream progressive stream for videoId=%d aborted after %d bytes: %s",
+                        video != null ? video.id : null, written, e.getMessage());
+                xtreamSessionService.endSession(rec, "disconnected");
                 throw e;
             }
-            xtreamSessionService.endSession(rec, "completed");
+            if (servedToEnd && written >= finalContentLength) {
+                xtreamSessionService.endSession(rec, "completed", true);
+            } else {
+                // More ranges are expected; refresh liveness without closing the row.
+                xtreamSessionService.bumpActivity(rec, java.time.Instant.now());
+            }
         };
 
         Response.ResponseBuilder rb = Response.status(rangeHeader != null ? Response.Status.PARTIAL_CONTENT : Response.Status.OK)

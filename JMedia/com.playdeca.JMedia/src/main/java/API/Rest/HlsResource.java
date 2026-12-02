@@ -25,6 +25,7 @@ public class HlsResource {
     @Inject AuthService authService;
     @Inject ProfileService profileService;
     @Inject SettingsService settingsService;
+    @Inject Services.XtreamSessionService xtreamSessionService;
 
     @Context HttpHeaders headers;
 
@@ -115,6 +116,7 @@ public class HlsResource {
             return true; // the handler below returns 404
         }
         if (session.xtreamSessionId != null) {
+            heartbeatXtreamSession(session.xtreamSessionId);
             return true;
         }
         if (session.profileId == null) {
@@ -126,6 +128,19 @@ public class HlsResource {
         }
         Profile profile = profileService.findById(session.profileId);
         return profile != null && user.id.equals(profile.userId);
+    }
+
+    /**
+     * Keeps the Xtream row behind a VOD HLS playback alive while its playlist and
+     * segments are being fetched. Session tracking is analytics: a failure here
+     * is logged and must never break playback.
+     */
+    private void heartbeatXtreamSession(String xtreamSessionId) {
+        try {
+            xtreamSessionService.bumpBySessionId(xtreamSessionId, null);
+        } catch (RuntimeException e) {
+            LOG.warn("Xtream session heartbeat failed for {}: {}", xtreamSessionId, e.toString());
+        }
     }
 
     @GET
