@@ -126,6 +126,14 @@ public class PlaybackHistoryService {
     }
 
     @Transactional(Transactional.TxType.REQUIRES_NEW)
+    public List<PlaybackHistory> getRecentForAllProfiles(int limit) {
+        int cap = Math.max(1, Math.min(limit, 200));
+        return em.createQuery("SELECT ph FROM PlaybackHistory ph ORDER BY ph.playedAt DESC", PlaybackHistory.class)
+                .setMaxResults(cap)
+                .getResultList();
+    }
+
+    @Transactional(Transactional.TxType.REQUIRES_NEW)
     public List<Long> getRecentlyPlayedSongIds(int count, Long profileId) {
         Profile profile = profileService.findById(profileId);
         if (profile == null) {

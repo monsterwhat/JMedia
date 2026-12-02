@@ -8,6 +8,7 @@ import Services.ActivitySnapshotService;
 import Services.AdminAuditService;
 import Services.AuthService;
 import Services.HlsService;
+import Services.PlaybackHistoryFeedService;
 import Services.SessionService;
 import Services.XtreamSessionService;
 import Utils.IpResolutionUtils;
@@ -19,6 +20,8 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.DefaultValue;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -60,6 +63,9 @@ public class ActivityAPI {
     AdminAuditService auditService;
 
     @Inject
+    PlaybackHistoryFeedService historyFeedService;
+
+    @Inject
     HttpServerRequest vertxRequest;
 
     @GET
@@ -68,6 +74,20 @@ public class ActivityAPI {
             return Response.status(Response.Status.FORBIDDEN).build();
         }
         return Response.ok(ApiResponse.success(snapshotService.snapshot())).build();
+    }
+
+    /**
+     * Unified recent playback history (music, video, Xtream). Loaded on demand by
+     * the board rather than on every five-second live poll.
+     */
+    @GET
+    @Path("/history")
+    public Response history(@QueryParam("limit") @DefaultValue("50") int limit,
+                            @Context HttpHeaders headers) {
+        if (!authService.isAdmin(headers)) {
+            return forbidden();
+        }
+        return Response.ok(ApiResponse.success(historyFeedService.recent(limit))).build();
     }
 
     /** Stops an HLS playback: the next playlist/segment request finds no session. */

@@ -2,7 +2,7 @@
     'use strict';
 
     const JMedia = window.JMedia = window.JMedia || {};
-    const state = { timer: null, inFlight: false };
+    const state = { timer: null, inFlight: false, historyInFlight: false };
 
     function esc(value) {
         if (JMedia.Helpers && typeof JMedia.Helpers.escapeHtml === 'function') {
@@ -201,6 +201,48 @@
         if (stamp) stamp.textContent = 'Updated ' + new Date(data.generatedAt || Date.now()).toLocaleTimeString();
     }
 
+    function renderHistory(rows) {
+        const body = document.getElementById('activityHistoryBody');
+        if (!body) return;
+        const list = rows || [];
+        body.innerHTML = list.length
+            ? list.map(h => {
+                const when = h.at ? new Date(h.at).toLocaleString() : '—';
+                const title = esc(h.title || '—') +
+                    (h.subtitle ? '<br><span class="is-size-7 has-text-grey">' + esc(h.subtitle) + '</span>' : '');
+                const detail = (h.detail || '') + (h.active ? (h.detail ? ' · ' : '') + 'live' : '');
+                return '<tr><td>' + esc(when) + '</td><td><span class="tag is-light">' + esc(h.kind || '—') +
+                    '</span></td><td>' + esc(h.user || '—') + '</td><td>' + title + '</td><td>' +
+                    (detail ? esc(detail) : '—') + '</td></tr>';
+            }).join('')
+            : '<tr><td colspan="5" class="has-text-centered has-text-grey">No playback history yet</td></tr>';
+        const count = document.getElementById('activityHistoryCount');
+        if (count) count.textContent = list.length + ' entries';
+    }
+
+    function loadHistory() {
+        if (state.historyInFlight) return;
+        state.historyInFlight = true;
+        const error = document.getElementById('activityHistoryError');
+        fetch('/api/admin/activity/history?limit=50', { credentials: 'same-origin', cache: 'no-store' })
+            .then(res => {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(json => {
+                if (error) error.style.display = 'none';
+                renderHistory((json && json.data) || []);
+            })
+            .catch(err => {
+                console.error('[Activity] history load failed:', err);
+                if (error) {
+                    error.textContent = 'Could not load history: ' + (err && err.message ? err.message : err);
+                    error.style.display = 'block';
+                }
+            })
+            .finally(() => { state.historyInFlight = false; });
+    }
+
     function isVisible() {
         const pane = document.getElementById('activity');
         return !!pane && pane.classList.contains('is-active') && pane.offsetParent !== null &&
@@ -283,6 +325,7 @@
         stop();
         bindStopHandlers();
         tick();
+        loadHistory();
         state.timer = setInterval(tick, 5000);
     }
 
@@ -293,5 +336,5 @@
         }
     }
 
-    window.ActivityDashboard = { load: start, start: start, stop: stop, stopSession: stopAction };
+    window.ActivityDashboard = { load: start, start: start, stop: stop, stopSession: stopAction, history: loadHistory };
 })(window);
