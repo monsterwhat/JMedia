@@ -145,6 +145,13 @@
             (s.transport ? '<div class="act-dim">' + esc(s.transport) + '</div>' : '');
     }
 
+    function fmtKbps(kbps) {
+        if (!kbps) return '';
+        const n = Number(kbps);
+        if (!isFinite(n) || n <= 0) return '';
+        return n >= 1000 ? (n / 1000).toFixed(1) + ' Mbps' : Math.round(n) + ' kbps';
+    }
+
     function qualityText(q, row) {
         if (!q) q = {};
         const bits = [];
@@ -156,9 +163,15 @@
         if (q.decision === 'transcode' && outputHeight && outputHeight !== sourceHeight) {
             bits.push('\u2192 ' + outputHeight + 'p');
         }
-        const kbps = (q.output && q.output.kbps) || q.kbps || (q.source && q.source.kbps);
-        if (kbps) bits.push(kbps + ' kbps');
+        if (q.output && q.output.kbps) {
+            bits.push((q.output.estimated ? '\u2248 ' : '') + fmtKbps(q.output.kbps));
+        } else if (q.kbps) {
+            bits.push((q.measured === false ? '\u2248 ' : '') + fmtKbps(q.kbps));
+        } else if (q.source && q.source.kbps) {
+            bits.push((q.source.estimated ? '\u2248 ' : '') + fmtKbps(q.source.kbps));
+        }
         if (q.format) bits.push(q.format);
+        if (row && row.encodingBitrate) bits.push('enc ' + fmtBitrate(row.encodingBitrate));
         if (row && row.transcodeSpeed) bits.push(fmtSpeed(row.transcodeSpeed));
         if (row && row.transcodeFps) bits.push(fmtFps(row.transcodeFps) + ' fps');
         return bits.length ? bits.join(' \u00b7 ') : '\u2014';

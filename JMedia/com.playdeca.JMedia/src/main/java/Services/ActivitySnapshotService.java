@@ -567,7 +567,8 @@ public class ActivitySnapshotService {
         if (video != null) {
             source.put("height", parseHeight(video.resolution));
             source.put("codec", video.videoCodec);
-            source.put("kbps", video.bitrate);
+            source.put("kbps", effectiveKbps(video));
+            source.put("estimated", estimatedKbps(video));
         }
         quality.put("source", source);
         Map<String, Object> output = new LinkedHashMap<>();
@@ -584,9 +585,29 @@ public class ActivitySnapshotService {
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("height", parseHeight(video.resolution));
         source.put("codec", video.videoCodec);
-        source.put("kbps", video.bitrate);
+        source.put("kbps", effectiveKbps(video));
+        source.put("estimated", estimatedKbps(video));
         quality.put("source", source);
         return quality;
+    }
+
+    /**
+     * Source bitrate from metadata, or an average estimated from file size and
+     * duration when the probe never stored one ({@code bitrate} defaults to 0).
+     */
+    private static Integer effectiveKbps(Video video) {
+        if (video == null) return null;
+        if (video.bitrate != null && video.bitrate > 0) return video.bitrate;
+        long size = video.size != null ? video.size : 0L;
+        long durationMs = video.duration != null ? video.duration : 0L;
+        if (size > 0 && durationMs > 0) {
+            return (int) Math.round(size * 8.0 / (durationMs / 1000.0) / 1000.0);
+        }
+        return null;
+    }
+
+    private static boolean estimatedKbps(Video video) {
+        return video != null && (video.bitrate == null || video.bitrate <= 0);
     }
 
     /** Xtream progressive serves the raw library file, so output == source. */
@@ -594,14 +615,19 @@ public class ActivitySnapshotService {
         Map<String, Object> quality = new LinkedHashMap<>();
         quality.put("decision", "direct");
         Integer height = parseHeight(video.resolution);
+        Integer kbps = effectiveKbps(video);
+        boolean estimated = estimatedKbps(video);
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("height", height);
         source.put("codec", video.videoCodec);
-        source.put("kbps", video.bitrate);
+        source.put("kbps", kbps);
+        source.put("estimated", estimated);
         quality.put("source", source);
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("height", height);
         output.put("codec", video.videoCodec);
+        output.put("kbps", kbps);
+        output.put("estimated", estimated);
         quality.put("output", output);
         return quality;
     }
@@ -614,7 +640,18 @@ public class ActivitySnapshotService {
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("height", parseHeight(asString(hls.get("sourceResolution"))));
         source.put("codec", hls.get("sourceVideoCodec"));
-        source.put("kbps", hls.get("sourceBitrate"));
+        long sourceKbps = hls.get("sourceBitrate") instanceof Number n ? n.longValue() : 0L;
+        boolean estimated = false;
+        if (sourceKbps <= 0) {
+            long size = hls.get("sourceSize") instanceof Number n ? n.longValue() : 0L;
+            double duration = hls.get("durationSeconds") instanceof Number n ? n.doubleValue() : 0.0;
+            if (size > 0 && duration > 0) {
+                sourceKbps = Math.round(size * 8.0 / duration / 1000.0);
+                estimated = true;
+            }
+        }
+        source.put("kbps", sourceKbps > 0 ? sourceKbps : null);
+        source.put("estimated", estimated);
         quality.put("source", source);
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("height", hls.get("outputHeight"));

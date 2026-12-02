@@ -453,6 +453,7 @@ public class HlsService {
                 m.put("episodeNumber", s.video.episodeNumber);
                 m.put("sourceResolution", s.video.resolution);
                 m.put("sourceBitrate", s.video.bitrate);
+                m.put("sourceSize", s.video.size);
                 m.put("sourceVideoCodec", s.video.videoCodec);
                 m.put("sourceAudioCodec", s.video.audioCodec);
                 m.put("durationSeconds", s.video.duration != null ? s.video.duration / 1000.0 : 0.0);
