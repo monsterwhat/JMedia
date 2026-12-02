@@ -1712,18 +1712,10 @@ public class VideoService {
      * Per-profile resume position for a video (VideoState.currentTime with a
      * watchProgress fallback and a >=95%-watched reset). Single source of truth
      * shared by the playback fragment (getPlaybackData), the metadata endpoint
-     * (VideoAPI.getVideoMetadata) and the session controller
-     * (VideoController.selectVideo), so every playback path — initial load,
-     * local select and WS/remote swap — agrees on where to resume.
-     */
-    @Transactional
-    public double getResumeTime(Video item) {
-        return getResumeTime(item, null);
-    }
-
-    /**
-     * Per-profile resume time. When {@code profileId} is null this falls back to the
-     * account's active profile, which is what every legacy caller gets.
+     * (VideoAPI.getVideo) and the session controller (VideoController.selectVideo),
+     * so every playback path — initial load, local select and WS/remote swap —
+     * agrees on where to resume. A null profile falls back to the account's
+     * active profile; every in-app caller passes one.
      */
     @Transactional
     public double getResumeTime(Video item, Long profileId) {

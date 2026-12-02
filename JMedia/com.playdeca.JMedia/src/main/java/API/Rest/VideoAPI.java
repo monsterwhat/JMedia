@@ -89,7 +89,26 @@ public class VideoAPI {
     @Path("/{videoId}")
     @Produces(MediaType.APPLICATION_JSON)
     public Response getVideo(@PathParam("videoId") Long videoId,
-                             @QueryParam("textOnly") @DefaultValue("false") boolean textOnly) {
+                             @QueryParam("textOnly") @DefaultValue("false") boolean textOnly,
+                             @QueryParam("profileId") Long profileId,
+                             @Context jakarta.ws.rs.core.HttpHeaders headers) {
+        // resumeTime is per profile, so an explicit profileId must belong to the
+        // caller: without this check any account could read another account's
+        // position. No id keeps the legacy active-profile behaviour for callers
+        // that do not ask for a specific profile.
+        if (profileId != null) {
+            var user = authService.getCurrentUser(headers);
+            if (user == null) {
+                throw new jakarta.ws.rs.WebApplicationException(
+                        Response.status(Response.Status.UNAUTHORIZED).build());
+            }
+            Models.Settings.Profile profile = Models.Settings.Profile.findById(profileId);
+            if (profile == null || profile.userId == null || !profile.userId.equals(user.id)) {
+                LOG.warn("Rejected video metadata for profile {} requested by user {}", profileId, user.id);
+                throw new jakarta.ws.rs.WebApplicationException(
+                        Response.status(Response.Status.FORBIDDEN).build());
+            }
+        }
         // On-demand enrichment BEFORE loading the entity
         // so the DTO is built from the enriched version
         if (!textOnly) {
@@ -128,7 +147,7 @@ public class VideoAPI {
             LOG.debug("Could not load series for video {}: {}", videoId, e.getMessage());
         }
         // Populate per-profile resume time from VideoState (single source: VideoService.getResumeTime)
-        dto.resumeTime = videoService.getResumeTime(video);
+        dto.resumeTime = videoService.getResumeTime(video, profileId);
         // Watchlist state is per-profile (VideoState.favorite); the legacy
         // global Video.favorite column is only an OR-aggregate for sync.
         dto.favorite = videoStateService.isFavorite(video);
