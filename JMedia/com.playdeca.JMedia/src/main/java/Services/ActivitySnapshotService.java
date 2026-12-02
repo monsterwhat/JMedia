@@ -70,7 +70,7 @@ public class ActivitySnapshotService {
         appendXtream(sessions, hlsByXtream);
         root.put("sessions", sessions);
 
-        List<Map<String, Object>> clients = loadClients();
+        List<Map<String, Object>> clients = loadClients(profileNames);
         root.put("clients", clients);
 
         int playing = 0;
@@ -297,7 +297,7 @@ public class ActivitySnapshotService {
         }
     }
 
-    private List<Map<String, Object>> loadClients() {
+    private List<Map<String, Object>> loadClients(Map<Long, String> profileNames) {
         List<Map<String, Object>> clients = new ArrayList<>();
         try {
             for (Session session : sessionService.getAllActiveSessions()) {
@@ -312,6 +312,23 @@ public class ActivitySnapshotService {
             }
         } catch (RuntimeException e) {
             LOG.warn("Activity: login snapshot failed", e);
+        }
+        try {
+            for (Map<String, Object> socket : webSocketManager.snapshotSessions()) {
+                Long profileId = asLong(socket.get("profileId"));
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("key", "ws:" + socket.get("endpoint") + ":" + socket.get("sessionId"));
+                row.put("kind", "ws-" + socket.get("endpoint"));
+                row.put("username", profileNames.get(profileId));
+                row.put("profileId", profileId);
+                row.put("ip", socket.get("ip"));
+                row.put("device", socket.get("userAgent"));
+                row.put("createdAt", socket.get("connectedAt"));
+                row.put("lastActivity", socket.get("lastSeen"));
+                clients.add(row);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Activity: socket snapshot failed", e);
         }
         return clients;
     }

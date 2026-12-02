@@ -4,6 +4,7 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.websocket.Session;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,19 +43,58 @@ public class WebSocketManager {
     /** Last time each music session proved it is alive (open, pong or client message). */
     private final Map<String, Long> musicLastSeen = new ConcurrentHashMap<>();
 
+    /** IP/UA/connection metadata per socket, for the activity board. */
+    private final Map<String, SessionMeta> sessionMeta = new ConcurrentHashMap<>();
+
+    public static class SessionMeta {
+        public final String endpoint;
+        public final Long profileId;
+        public final String ip;
+        public final String userAgent;
+        public final long connectedAt;
+        public volatile long lastSeen;
+
+        SessionMeta(String endpoint, Long profileId, String ip, String userAgent) {
+            this.endpoint = endpoint;
+            this.profileId = profileId;
+            this.ip = ip;
+            this.userAgent = userAgent;
+            this.connectedAt = System.currentTimeMillis();
+            this.lastSeen = this.connectedAt;
+        }
+    }
+
+    /** First value of a WebSocket handshake header, case-insensitive. */
+    public static String handshakeHeader(jakarta.websocket.server.HandshakeRequest request, String name) {
+        if (request == null || request.getHeaders() == null) return null;
+        for (Map.Entry<String, List<String>> entry : request.getHeaders().entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)
+                    && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                return entry.getValue().get(0);
+            }
+        }
+        return null;
+    }
+
 
   
     public void addSession(Session session, Long profileId) {
+        addSession(session, profileId, null, null);
+    }
+
+    public void addSession(Session session, Long profileId, String ip, String userAgent) {
         sessionProfileMap.put(session.getId(), profileId);
         profileSessionsMap.computeIfAbsent(profileId, k -> ConcurrentHashMap.newKeySet()).add(session);
         // Also add to musicSessions for compatibility until music-specific broadcasts are fully removed
         musicSessions.add(session);
         musicLastSeen.put(session.getId(), System.currentTimeMillis());
+        sessionMeta.put(session.getId(), new SessionMeta("music", profileId, ip, userAgent));
     }
 
     public void removeSession(Session session) {
         String sessionId = session.getId();
         musicLastSeen.remove(sessionId);
+        sessionMeta.remove(sessionId);
         Long profileId = sessionProfileMap.remove(sessionId);
         if (profileId != null) {
             Set<Session> sessions = profileSessionsMap.get(profileId);
@@ -95,20 +135,26 @@ public class WebSocketManager {
     }
 
     public void addVideoSession(Session session) {
-        videoSessions.add(session);
+        addVideoSession(session, null, null, null);
     }
 
     public void addVideoSession(Session session, Long profileId) {
+        addVideoSession(session, profileId, null, null);
+    }
+
+    public void addVideoSession(Session session, Long profileId, String ip, String userAgent) {
         videoSessions.add(session);
         if (profileId != null) {
             sessionProfileMap.put(session.getId(), profileId);
             profileSessionsMap.computeIfAbsent(profileId, k -> ConcurrentHashMap.newKeySet()).add(session);
         }
+        sessionMeta.put(session.getId(), new SessionMeta("video", profileId, ip, userAgent));
     }
 
     public void removeVideoSession(Session session) {
         videoSessions.remove(session);
         String sessionId = session.getId();
+        sessionMeta.remove(sessionId);
         Long profileId = sessionProfileMap.remove(sessionId);
         if (profileId != null) {
             Set<Session> sessions = profileSessionsMap.get(profileId);
@@ -207,6 +253,7 @@ public class WebSocketManager {
     private void removeSessionData(Session session) {
         String sessionId = session.getId();
         musicLastSeen.remove(sessionId);
+        sessionMeta.remove(sessionId);
         Long profileId = sessionProfileMap.remove(sessionId);
         if (profileId != null) {
             Set<Session> sessions = profileSessionsMap.get(profileId);
@@ -254,7 +301,28 @@ public class WebSocketManager {
     public void markMusicSessionAlive(Session session) {
         if (session != null) {
             musicLastSeen.put(session.getId(), System.currentTimeMillis());
+            SessionMeta meta = sessionMeta.get(session.getId());
+            if (meta != null) meta.lastSeen = System.currentTimeMillis();
         }
+    }
+
+    /** Live socket metadata for the activity board (IP/UA/connection times). */
+    public java.util.List<java.util.Map<String, Object>> snapshotSessions() {
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Map.Entry<String, SessionMeta> entry : sessionMeta.entrySet()) {
+            SessionMeta meta = entry.getValue();
+            if (meta == null) continue;
+            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("sessionId", entry.getKey());
+            row.put("endpoint", meta.endpoint);
+            row.put("profileId", meta.profileId);
+            row.put("ip", meta.ip);
+            row.put("userAgent", meta.userAgent);
+            row.put("connectedAt", meta.connectedAt);
+            row.put("lastSeen", meta.lastSeen);
+            out.add(row);
+        }
+        return out;
     }
 
     /**

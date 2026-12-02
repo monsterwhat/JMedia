@@ -78,7 +78,12 @@ public class MusicSocket {
             return;
         }
         runAsync(() -> {
-            webSocketManager.addSession(session, profileId);
+            String userAgent = WebSocketManager.handshakeHeader(handshake, "User-Agent");
+            String forwarded = WebSocketManager.handshakeHeader(handshake, "X-Forwarded-For");
+            String ip = (forwarded != null && !forwarded.isBlank())
+                    ? forwarded.split(",")[0].trim()
+                    : WebSocketManager.handshakeHeader(handshake, "X-Real-IP");
+            webSocketManager.addSession(session, profileId, ip, userAgent);
             sendCurrentState(session, profileId);
             viewSession.clientConnected();
         });

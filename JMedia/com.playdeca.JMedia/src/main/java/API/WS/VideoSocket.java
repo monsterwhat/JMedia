@@ -83,7 +83,12 @@ public class VideoSocket {
             // profile state bleed: a state broadcast for profile 2 reached profile 1's
             // tab, whose secondary player engine then swapped sources ("Remote source swap -> 3753")
             // because currentVideoId didn't match its own videoId.
-            webSocketManager.addVideoSession(session, profileId);
+            String userAgent = WebSocketManager.handshakeHeader(handshake, "User-Agent");
+            String forwarded = WebSocketManager.handshakeHeader(handshake, "X-Forwarded-For");
+            String ip = (forwarded != null && !forwarded.isBlank())
+                    ? forwarded.split(",")[0].trim()
+                    : WebSocketManager.handshakeHeader(handshake, "X-Real-IP");
+            webSocketManager.addVideoSession(session, profileId, ip, userAgent);
             sendCurrentState(session, profileId);
             viewSession.clientConnected(); // Still relevant for any client connection
         });
