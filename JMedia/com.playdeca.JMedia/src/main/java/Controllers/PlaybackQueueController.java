@@ -356,22 +356,25 @@ public void enforceQueueWindow(PlaybackState st) {
         }
 
         if (state.getRepeatMode() == PlaybackState.RepeatMode.OFF) {
-            // Remove played song
-            if (cueIndex >= 0 && cueIndex < cue.size()) {
-                cue.remove(cueIndex);
-            }
-            
-            if (cue.isEmpty()) {
+            // The finished song must hand over to the NEXT entry. When it is the
+            // last entry, the cue still holds the already-played prefix
+            // (enforceQueueWindow keeps MAX_QUEUE_BEHIND of it), so the old
+            // `Math.min(cueIndex, cue.size() - 1)` picked the PREVIOUS song: the
+            // end of a queue replayed up to 100 tracks backwards instead of
+            // stopping. With shuffle on it also skipped the refill that would
+            // have continued the selection.
+            if (cueIndex >= cue.size() - 1) {
+                cue.clear();
                 state.setCueIndex(-1);
                 return advance(state, true, skippedEarly, manualAdvance, profileId);
             }
-            
-            // Keep index at current position because list shifted
-            int nextIdx = Math.min(cueIndex, cue.size() - 1);
-            state.setCueIndex(nextIdx);
-            Long picked = resolveNextDjSong(state, cue, nextIdx, cue.get(nextIdx), manualAdvance);
+
+            // Played song is gone; the next entry shifts into its slot.
+            cue.remove(cueIndex);
+            state.setCueIndex(cueIndex);
+            Long picked = resolveNextDjSong(state, cue, cueIndex, cue.get(cueIndex), manualAdvance);
             LOG.info("[advance] index={} picked={} manual={} djMode={} cueSize={}",
-                    nextIdx, picked, manualAdvance, state.getDjModeActive(), cue.size());
+                    cueIndex, picked, manualAdvance, state.getDjModeActive(), cue.size());
             return picked;
         }
 
