@@ -576,13 +576,14 @@
                         #activity .act-title { font-size: 1rem; font-weight: 600; margin: 0; color: var(--text-color); letter-spacing: -.01em; }
                         #activity .act-sub { font-size: .72rem; color: var(--standard-text-dim); margin: .15rem 0 0; }
                         #activity .act-stamp { font-size: .7rem; color: var(--standard-text-dim); white-space: nowrap; }
-                        #activity .act-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: .6rem; }
+                        #activity .act-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+                        @media (max-width: 980px) { #activity .act-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
                         #activity .act-stat { background: var(--card-background); border: 1px solid var(--glass-border); border-radius: 10px; padding: .6rem .75rem; min-width: 0; }
                         #activity .act-stat-label { display: block; font-size: .6rem; letter-spacing: .09em; text-transform: uppercase; color: var(--standard-text-dim); }
                         #activity .act-stat-value { display: block; font-size: 1.02rem; font-weight: 650; color: var(--text-color); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                         #activity .act-stat-note { display: block; font-size: .64rem; color: var(--standard-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                         #activity .act-table-wrap { overflow-x: auto; margin: 0 -.2rem; }
-                        #activity table.act-table { width: 100%; min-width: 720px; border-collapse: collapse; background: transparent; color: var(--text-color); }
+                        #activity table.act-table { width: 100%; min-width: 640px; border-collapse: collapse; background: transparent; color: var(--text-color); }
                         #activity table.act-table th { font-size: .62rem; letter-spacing: .09em; text-transform: uppercase; color: var(--standard-text-dim); font-weight: 600; text-align: left; padding: .45rem .55rem; border-bottom: 1px solid var(--glass-border); white-space: nowrap; }
                         #activity table.act-table td { padding: .58rem .55rem; border-bottom: 1px solid var(--glass-border); vertical-align: middle; font-size: .8rem; }
                         #activity table.act-table tbody tr:last-child td { border-bottom: none; }
@@ -643,7 +644,7 @@
                         <div id="activityError" style="display:none" class="notification is-danger is-light"></div>
                         <div class="act-table-wrap">
                             <table class="act-table">
-                                <thead><tr><th>Kind</th><th>User</th><th>Item</th><th>Progress</th><th>Quality</th><th>Device</th><th>Updated</th><th>State</th><th></th></tr></thead>
+                                <thead><tr><th>Kind</th><th>Item</th><th>User</th><th>Progress</th><th>Quality</th><th>State</th><th></th></tr></thead>
                                 <tbody id="activitySessionsBody"></tbody>
                             </table>
                         </div>

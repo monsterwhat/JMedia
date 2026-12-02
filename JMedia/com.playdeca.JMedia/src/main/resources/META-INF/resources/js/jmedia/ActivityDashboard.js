@@ -181,29 +181,26 @@
     function sessionRow(s) {
         const title = esc(s.title || '\u2014');
         const subtitle = s.subtitle ? '<div class="act-dim">' + esc(s.subtitle) + '</div>' : '';
-        const user = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '\u2014'));
+        const name = esc(s.profileName || s.username || (s.profileId != null ? '#' + s.profileId : '\u2014'));
+        const ua = shortUa(s.userAgent);
+        const user = '<div class="act-strong">' + name + '</div>' +
+            (s.ip ? '<span class="act-ip" title="' + escAttr(s.ip) + '">' + esc(s.ip) + '</span>' : '') +
+            (ua ? '<div class="act-dim">' + esc(ua) + '</div>' : (s.ip ? '' : '<div class="act-dim">no address</div>'));
         const position = s.positionSeconds != null ? fmtTime(s.positionSeconds) : null;
         const progress = (position && s.durationSeconds)
             ? position + '<div class="act-dim">' + fmtTime(s.durationSeconds) + '</div>'
             : (position || (s.durationSeconds ? fmtTime(s.durationSeconds) : '\u2014'));
-        const ua = shortUa(s.userAgent);
-        const device = s.ip
-            ? '<span class="act-ip" title="' + escAttr(s.ip) + '">' + esc(s.ip) + '</span>' +
-              (ua ? '<div class="act-dim">' + esc(ua) + '</div>' : '')
-            : '\u2014';
-        const updated = '<span class="act-nowrap">' + esc(fmtAgo(s.lastActivity || s.startedAt)) + '</span>' +
+        const when = '<div class="act-dim">' + esc(fmtAgo(s.lastActivity || s.startedAt)) + '</div>' +
             (s.transportBytes ? '<div class="act-dim">' + esc(fmtBytes(s.transportBytes)) +
                 (s.transportRequests ? ' \u00b7 ' + esc(s.transportRequests) + ' req' : '') + '</div>' : '');
         const target = stopTarget(s);
         return '<tr class="' + (s.stale ? 'is-stale' : '') + '">' +
             '<td>' + kindPill(s.kind) + '</td>' +
-            '<td class="act-nowrap">' + user + '</td>' +
             '<td><div class="act-item"><div class="act-strong" title="' + escAttr(s.title || '') + '">' + title + '</div>' + subtitle + '</div></td>' +
+            '<td>' + user + '</td>' +
             '<td class="act-nowrap">' + progress + '</td>' +
             '<td class="act-nowrap">' + esc(qualityText(s.quality, s)) + '</td>' +
-            '<td>' + device + '</td>' +
-            '<td>' + updated + '</td>' +
-            '<td class="act-nowrap">' + statePill(s) + '</td>' +
+            '<td class="act-nowrap">' + statePill(s) + when + '</td>' +
             '<td>' + (target ? stopButton(target.kind, target.id) : '') + '</td></tr>';
     }
 
@@ -264,7 +261,7 @@
                 (s.availableProcessors || '?') + ' cores'),
             stat('RAM', s.ramUsedMb != null && s.ramTotalMb
                 ? fmtGb(s.ramUsedMb) + ' / ' + fmtGb(s.ramTotalMb) + ' GB' : '\u2014', ramNote),
-            stat('Heap', s.heapMaxMb ? s.heapUsedMb + ' / ' + s.heapMaxMb + ' MB' : '\u2014',
+            stat('Heap', s.heapMaxMb ? fmtGb(s.heapUsedMb) + ' / ' + fmtGb(s.heapMaxMb) + ' GB' : '\u2014',
                 heapPct != null ? heapPct + '% of max' : ''),
             stat('Transcodes', stats.activeTranscodes != null ? stats.activeTranscodes : 0,
                 (stats.activeProcesses || 0) + ' processes'),
@@ -342,7 +339,7 @@
             const rows = slicePage(sessions, 'sessions');
             body.innerHTML = rows.length
                 ? rows.map(sessionRow).join('')
-                : '<tr><td colspan="9" class="act-empty">Nothing is playing right now</td></tr>';
+                : '<tr><td colspan="7" class="act-empty">Nothing is playing right now</td></tr>';
         }
         renderPager('activitySessionsPager', 'sessions', sessions.length);
 

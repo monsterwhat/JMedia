@@ -38,6 +38,21 @@ public class SystemInfoService {
 
         OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
         m.put("availableProcessors", os.getAvailableProcessors());
+
+        // Prefer /proc/meminfo: getFreeMemorySize() excludes page cache, so the
+        // bean reports cache as used (e.g. 92% on a healthy host). MemAvailable is
+        // the kernel's own estimate and matches `free` / what users expect.
+        boolean memFromProc = false;
+        long[] mem = readMemInfoKb();
+        if (mem != null) {
+            long totalMb = mem[0] / 1024;
+            long usedMb = (mem[0] - mem[1]) / 1024;
+            m.put("ramTotalMb", totalMb);
+            m.put("ramUsedMb", usedMb);
+            m.put("ramUsedPct", totalMb > 0 ? Math.round(usedMb * 100.0 / totalMb) : null);
+            memFromProc = true;
+        }
+
         try {
             Class<?> sunOs = Class.forName("com.sun.management.OperatingSystemMXBean");
             if (sunOs.isInstance(os)) {
@@ -46,14 +61,16 @@ public class SystemInfoService {
                 if (cpuValue instanceof Number n && n.doubleValue() >= 0) {
                     m.put("cpuLoadPct", Math.round(n.doubleValue() * 1000.0) / 10.0);
                 }
-                Method total = sunOs.getMethod("getTotalMemorySize");
-                Method free = sunOs.getMethod("getFreeMemorySize");
-                Object totalValue = total.invoke(os);
-                Object freeValue = free.invoke(os);
-                if (totalValue instanceof Number t && freeValue instanceof Number f && t.longValue() > 0) {
-                    m.put("ramTotalMb", t.longValue() / (1024 * 1024));
-                    m.put("ramUsedMb", (t.longValue() - f.longValue()) / (1024 * 1024));
-                    m.put("ramUsedPct", Math.round((1.0 - f.doubleValue() / t.doubleValue()) * 100));
+                if (!memFromProc) {
+                    Method total = sunOs.getMethod("getTotalMemorySize");
+                    Method free = sunOs.getMethod("getFreeMemorySize");
+                    Object totalValue = total.invoke(os);
+                    Object freeValue = free.invoke(os);
+                    if (totalValue instanceof Number t && freeValue instanceof Number f && t.longValue() > 0) {
+                        m.put("ramTotalMb", t.longValue() / (1024 * 1024));
+                        m.put("ramUsedMb", (t.longValue() - f.longValue()) / (1024 * 1024));
+                        m.put("ramUsedPct", Math.round((1.0 - f.doubleValue() / t.doubleValue()) * 100));
+                    }
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -74,5 +91,36 @@ public class SystemInfoService {
         }
         m.put("dbBytes", db);
         return m;
+    }
+
+    /** [MemTotalKb, MemAvailableKb] from /proc/meminfo, or null off Linux. */
+    private static long[] readMemInfoKb() {
+        try {
+            long total = -1;
+            long available = -1;
+            for (String line : Files.readAllLines(Path.of("/proc/meminfo"))) {
+                if (line.startsWith("MemTotal:")) {
+                    total = memInfoKb(line);
+                } else if (line.startsWith("MemAvailable:")) {
+                    available = memInfoKb(line);
+                }
+                if (total > 0 && available >= 0) {
+                    return new long[]{total, available};
+                }
+            }
+        } catch (Exception e) {
+            LOG.debug("Could not read /proc/meminfo: {}", e.toString());
+        }
+        return null;
+    }
+
+    private static long memInfoKb(String line) {
+        String[] parts = line.trim().split("\\s+");
+        try {
+            return parts.length >= 2 ? Long.parseLong(parts[1]) : -1;
+        } catch (NumberFormatException e) {
+            LOG.debug("Unparseable /proc/meminfo line: {}", line);
+            return -1;
+        }
     }
 }
