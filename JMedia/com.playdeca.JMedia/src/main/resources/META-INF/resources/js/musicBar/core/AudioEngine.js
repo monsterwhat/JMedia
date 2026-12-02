@@ -649,8 +649,12 @@
         STREAM_ERROR_SKIP_LIMIT: 3,
         STREAM_ERROR_WINDOW_MS: 30000,
         STREAM_ERROR_RETRY_MS: 6000,
+        // While the server is unreachable a dead stream is expected; wait this
+        // long for it to come back instead of skipping through the queue.
+        STREAM_ERROR_OFFLINE_WAIT_MS: 120000,
         _streamErrorCount: 0,
         _streamErrorAt: 0,
+        _offlineResume: null,
 
         _countStreamFailure: function() {
             const now = Date.now();
@@ -727,6 +731,14 @@
 
             const failedSongId = el._currentSongId != null ? String(el._currentSongId) : null;
 
+            // While the server is unreachable (restart, network drop) a stream
+            // failure is expected; skipping would burn through the queue. Wait for
+            // the socket to come back and resume this song where it stopped.
+            if (this._isServerUnreachable()) {
+                this._waitForServerAndResume(el, failedSongId);
+                return;
+            }
+
             // One retry per song before cutting it. A successful start does not
             // clear the flag, so a file that dies repeatedly cannot loop: the
             // second failure for the same song always skips.
@@ -770,6 +782,83 @@
             }
 
             this._skipFailedSong(el, failedSongId);
+        },
+
+        /** True when the music server cannot be reached right now. */
+        _isServerUnreachable: function() {
+            const ws = window.WebSocketManager;
+            if (ws && ws.connected === false) return true;
+            return !!(window.StateManager
+                && typeof window.StateManager.isCurrentlyOffline === 'function'
+                && window.StateManager.isCurrentlyOffline());
+        },
+
+        _cancelOfflineResume: function() {
+            if (!this._offlineResume) return;
+            clearTimeout(this._offlineResume.timer);
+            window.removeEventListener('websocketConnected', this._offlineResume.onBack);
+            this._offlineResume = null;
+        },
+
+        /**
+         * Wait for the music socket to come back, then reload the failed song at
+         * the position it stopped at. Bounded: after STREAM_ERROR_OFFLINE_WAIT_MS
+         * the normal skip path runs, so a permanently dead server cannot hold the
+         * player forever.
+         */
+        _waitForServerAndResume: function(el, songId) {
+            if (!songId) return;
+            if (this._offlineResume) return;   // already waiting
+            const resumeAt = (isFinite(el.currentTime) && el.currentTime > 0)
+                ? el.currentTime
+                : Math.max(0, Number(window.StateManager ? window.StateManager.getProperty('currentTime') : 0) || 0);
+            const token = (el._streamRetryToken = (el._streamRetryToken || 0) + 1);
+            const self = this;
+
+            const finish = () => {
+                if (!self._offlineResume) return;
+                clearTimeout(self._offlineResume.timer);
+                window.removeEventListener('websocketConnected', self._offlineResume.onBack);
+                self._offlineResume = null;
+            };
+
+            const onBack = () => {
+                finish();
+                if (self._destroyed) return;
+                if (el._streamRetryToken !== token) return;
+                if (el !== self.getActivePlayer()) return;
+                if (String(el._currentSongId) !== String(songId)) return;
+                window.Helpers?.log?.('[AudioEngine] Server reachable again; resuming song ' + songId +
+                    ' at ' + resumeAt.toFixed(1) + 's');
+                try {
+                    el.onloadedmetadata = () => {
+                        try {
+                            el.currentTime = resumeAt;
+                        } catch (err) {
+                            console.warn('[AudioEngine] offline resume seek failed', err);
+                        }
+                    };
+                    el.src = self.getStreamUrl(songId);
+                    el.load();
+                } catch (err) {
+                    console.warn('[AudioEngine] offline resume reload failed', err);
+                }
+                self._startPlayback(el, 'offline-resume');
+            };
+
+            const timer = setTimeout(() => {
+                finish();
+                if (el._streamRetryToken !== token) return;
+                if (el !== self.getActivePlayer()) return;
+                if (String(el._currentSongId) !== String(songId)) return;
+                console.warn('[AudioEngine] Server did not return; falling back to stream-error recovery');
+                self._skipFailedSong(el, songId);
+            }, this.STREAM_ERROR_OFFLINE_WAIT_MS);
+
+            console.warn('[AudioEngine] Stream failed while the server is unreachable; waiting to resume song ' +
+                songId + ' at ' + resumeAt.toFixed(1) + 's');
+            this._offlineResume = { onBack, timer };
+            window.addEventListener('websocketConnected', onBack);
         },
 
         /**
@@ -972,6 +1061,7 @@
                 // Cancel any pending stream-error retry watchdog for this deck.
                 player._streamRetriedFor = null;
                 player._streamRetryToken = (player._streamRetryToken || 0) + 1;
+                this._cancelOfflineResume();
                 player.load();
             } catch (err) {
                 console.warn('AudioEngine: unload failed for ' + (player.id || 'audio element') + ' (' + (reason || 'unknown') + ')', err);
@@ -2146,6 +2236,7 @@
             if (String(player._currentSongId) !== String(currentSong.id)) {
                 player._streamRetriedFor = null;
                 player._streamRetryToken = (player._streamRetryToken || 0) + 1;
+                this._cancelOfflineResume();
             }
             player._currentSongId = currentSong.id;
             

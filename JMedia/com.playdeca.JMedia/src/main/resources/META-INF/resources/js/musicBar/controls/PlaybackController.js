@@ -545,6 +545,40 @@
         },
         
         /**
+         * The server restarted while this page kept playing. Its persisted state
+         * comes back as playing=false and its clock restarted from the last saved
+         * position, so tell it to resume and hand it the element's real position.
+         * The element is the source of truth; the position POST bumps
+         * positionVersion, so other devices follow without a rewind here.
+         */
+        reassertAfterServerRestart: function() {
+            const ae = window.AudioEngine;
+            const player = (ae && typeof ae.getActivePlayer === 'function') ? ae.getActivePlayer() : null;
+            if (!player || player.paused) return;
+            if (this._restartReassertAt && Date.now() - this._restartReassertAt < 20000) return;
+            this._restartReassertAt = Date.now();
+
+            const position = isFinite(player.currentTime) ? Math.max(0, player.currentTime) : 0;
+            const profileId = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (!profileId || profileId === 'undefined') {
+                console.warn('[PlaybackController] cannot re-assert playback after a server restart without a profile id');
+                return;
+            }
+            window.Helpers?.log?.('[PlaybackController] Server restarted while audio was playing; re-asserting play at ' + position.toFixed(1) + 's');
+
+            if (window.StateManager) {
+                window.StateManager.updateState({ playing: true }, 'playbackController');
+            }
+            this.apiCall('play', profileId).catch((err) => {
+                console.warn('[PlaybackController] Re-assert play after a server restart failed', err);
+            });
+            if (position > 0) {
+                fetch('/api/music/playback/position/' + profileId + '/' + position.toFixed(2), { method: 'POST' })
+                    .catch((err) => console.warn('[PlaybackController] Position resync after a server restart failed', err));
+            }
+        },
+
+        /**
          * Make API call with profile validation
          * @param {string} path - API path
          * @param {string} profileId - Profile ID

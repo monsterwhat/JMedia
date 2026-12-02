@@ -206,6 +206,12 @@
          */
         onOpen: function() {
             this.connected = true;
+            // A state frame that arrives right after this comes from a server
+            // that has no in-memory state yet (restart), so its forced
+            // playing=false must not be mistaken for a user pause. Recorded
+            // before wasConnected flips, so the first connect is not masked.
+            this._reconnect = this.wasConnected === true;
+            this._connectedAt = Date.now();
             this.reconnectAttempts = 0;
             this.stopPolling();
             window.Helpers.log('WebSocketManager connected');
@@ -233,6 +239,35 @@
             
             // Lightweight resync on reconnect
             this.performResync();
+        },
+
+        /**
+         * True when a state frame is the "server just restarted" snapshot: the
+         * socket reconnected moments ago and our deck is still audibly playing
+         * the same song, while the server (which lost its in-memory state and
+         * forced playing=false while loading persistence) says it is paused.
+         */
+        _isRestartResetFrame: function(state) {
+            if (!this._reconnect || !this._connectedAt) return false;
+            if (Date.now() - this._connectedAt > 15000) return false;
+            const ae = window.AudioEngine;
+            const player = (ae && typeof ae.getActivePlayer === 'function') ? ae.getActivePlayer() : null;
+            if (!player || player.paused) return false;
+            if (state && state.currentSongId != null && player._currentSongId != null
+                    && String(state.currentSongId) !== String(player._currentSongId)) return false;
+            return true;
+        },
+
+        _scheduleRestartReassert: function() {
+            if (this._restartReassertTimer) return;
+            // Run after this state frame has been applied, so the controller sees
+            // a consistent state before it re-asserts play/position.
+            this._restartReassertTimer = setTimeout(() => {
+                this._restartReassertTimer = null;
+                if (window.PlaybackController && typeof window.PlaybackController.reassertAfterServerRestart === 'function') {
+                    window.PlaybackController.reassertAfterServerRestart();
+                }
+            }, 0);
         },
         
         onClose: function(event) {
@@ -451,7 +486,16 @@
             }
 
             if (!window.videoPlaying) {
-                stateUpdates.playing = state.playing;
+                // A restarted server has no in-memory state and reloads the
+                // persisted one, forcing playing=false on first access. That frame
+                // is not a user pause: if our element is still playing the same
+                // song right after a reconnect, keep playing it and let the server
+                // be re-asserted below (play + real position).
+                const restartReset = state.playing !== true && this._isRestartResetFrame(state);
+                stateUpdates.playing = restartReset ? true : state.playing;
+                if (restartReset) {
+                    this._scheduleRestartReassert();
+                }
             } else {
                 // While video is active, never let server override local playing:false
                 window.Helpers.log('WebSocketManager: Video active — preserving local playing:' + (currentState ? currentState.playing : false));
@@ -473,7 +517,13 @@
 
                 if (serverVersion !== null) {
                     stateUpdates.positionVersion = serverVersion;
-                    if ((localVersion !== null && serverVersion !== localVersion) || songChanged) {
+                    // A DECREASE means the server restarted: its counter is
+                    // in-memory and starts over at 0. The persisted currentTime is
+                    // from before the restart, so applying it would jump the
+                    // playhead backwards by the restart duration. Later increases
+                    // are real seeks again.
+                    const increased = localVersion !== null ? serverVersion > localVersion : true;
+                    if (increased || songChanged) {
                         stateUpdates.currentTime = typeof state.currentTime === 'number' ? state.currentTime : 0;
                     }
                 } else if (songChanged) {
