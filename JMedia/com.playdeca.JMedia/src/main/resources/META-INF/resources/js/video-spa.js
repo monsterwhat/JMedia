@@ -369,7 +369,7 @@ class VideoSPA {
 
             <script src="/js/player/Utils.js?v=3"><\/script>
             <script src="/js/player/StateManager.js?v=5"><\/script>
-            <script src="/js/player/StreamManager.js?v=36"><\/script>
+            <script src="/js/player/StreamManager.js?v=37"><\/script>
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
             <script src="/js/player/ControlsManager.js?v=3"><\/script>
             <script src="/js/player/FullscreenManager.js?v=3"><\/script>
@@ -385,7 +385,7 @@ class VideoSPA {
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
             <script src="/js/player/RecoveryController.js?v=3"><\/script>
-            <script src="/js/simple-player.js?v=26"><\/script>
+            <script src="/js/simple-player.js?v=27"><\/script>
             <script>
                 (function() {
                     var requiredModules = [

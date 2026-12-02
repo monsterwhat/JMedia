@@ -1871,7 +1871,23 @@ public class VideoUiApi {
             @QueryParam("collectionId") Long collectionId,
             @QueryParam("cinema") Boolean cinema,
             @QueryParam("profileId") Long profileId,
-            @HeaderParam("User-Agent") String userAgent) {
+            @HeaderParam("User-Agent") String userAgent,
+            @Context HttpHeaders headers) {
+        // This endpoint now reads the resume position for profileId, so the profile
+        // has to belong to the caller. reportProgress guards the same parameter;
+        // without this, another account's profile id returned their position.
+        // A missing id keeps the legacy "active profile" behaviour.
+        if (profileId != null) {
+            var user = authService.getCurrentUser(headers);
+            if (user == null) {
+                throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED).build());
+            }
+            Profile profile = Profile.findById(profileId);
+            if (profile == null || profile.userId == null || !profile.userId.equals(user.id)) {
+                LOG.warn("Rejected playback fragment for profile {} requested by user {}", profileId, user.id);
+                throw new WebApplicationException(Response.status(Response.Status.FORBIDDEN).build());
+            }
+        }
         VideoService.PlaybackData data = videoService.getPlaybackData(videoId, collectionId, userAgent, profileId);
         if (data == null) return "<div class='notification is-warning'>No video available for playback</div>";
 

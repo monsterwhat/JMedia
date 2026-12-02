@@ -14,6 +14,8 @@
     const CODEC_FAILED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
     /** Repeated seek requests inside this window collapse into one (key auto-repeat). */
     const SEEK_COALESCE_MS = 250;
+    /** A raw-file mode probe must settle within this window; a deferred seek waits for it. */
+    const RAW_PROBE_TIMEOUT_MS = 5000;
 
     window.PlayerStreamManager = class {
         constructor(player) {
@@ -1222,20 +1224,31 @@
             p._rawProbeKey = key;
             p._rawProbePending = true;
             const probe = (async () => {
+                const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                // A hung /mode request would otherwise block every deferred seek
+                // forever: promises waiting on this probe must always settle.
+                const timer = controller
+                    ? setTimeout(function () { controller.abort(); }, RAW_PROBE_TIMEOUT_MS)
+                    : null;
                 try {
                     const u = new URL(url, window.location.href);
                     u.searchParams.delete('trace');
                     u.searchParams.delete('start');
                     const res = await fetch('/api/video/stream/' + p.videoId + '/mode?' + u.searchParams.toString(),
-                            { credentials: 'include', cache: 'no-store' });
+                            { credentials: 'include', cache: 'no-store', signal: controller ? controller.signal : undefined });
                     if (!res.ok) return;
                     const data = await res.json();
                     if (p._destroyed) return;
                     p._rawDirectKey = data && data.mode === 'direct' ? key : null;
                     dbg('[SimplePlayer] Stream mode for ' + key + ': ' + (data && data.mode));
                 } catch (e) {
-                    console.warn('[SimplePlayer] Stream mode probe failed:', e);
+                    if (e && e.name === 'AbortError') {
+                        console.warn('[SimplePlayer] Stream mode probe timed out after ' + RAW_PROBE_TIMEOUT_MS + 'ms');
+                    } else {
+                        console.warn('[SimplePlayer] Stream mode probe failed:', e);
+                    }
                 } finally {
+                    if (timer) clearTimeout(timer);
                     p._rawProbePending = false;
                 }
             })();

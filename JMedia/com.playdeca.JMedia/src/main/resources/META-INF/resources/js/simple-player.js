@@ -158,8 +158,9 @@ if (typeof window.SimplePlayer === 'undefined') {
             // where server playing:true instantly undid a local pause.
             this._userPaused = false;
             this._userPausedAt = 0;
-            // One-shot live-channel status latch (m3u playlists only).
-            this._liveStatusReported = false;
+            // One-shot live-channel status latch (m3u playlists only). Holds the
+            // last status sent, so working -> dead and dead -> working both work.
+            this._liveStatusReported = null;
             // Set when the media stream is opened; before that, an audio-track
             // preference is recorded rather than reloaded (see switchAudioTrack).
             this._streamOpened = false;
@@ -699,15 +700,18 @@ if (typeof window.SimplePlayer === 'undefined') {
 
         _doServerSeek(time) { this.streamMgr._doServerSeek(time); }
         /**
-         * One-shot live-channel status report (m3u playlists only).
+         * Live-channel status report (m3u playlists only).
          * Reporting "dead" is how a channel disappears from Xtream/guide lists, so
-         * it must only happen once playback has genuinely failed.
+         * it must only happen once playback has genuinely failed. The last sent
+         * value is remembered rather than "already sent once": a channel that
+         * started ('working') and then died ('dead') must still be reported, and a
+         * dead channel that plays again must be able to report 'working' back.
          */
         _reportLiveStatus(status) {
-            if (this._liveStatusReported) return;
+            if (this._liveStatusReported === status) return;
             const channelId = this.container && this.container.dataset.liveChannelId;
             if (!channelId) return;
-            this._liveStatusReported = true;
+            this._liveStatusReported = status;
             fetch('/api/video/m3u/channels/' + channelId + '/status', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
