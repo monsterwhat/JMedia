@@ -1927,7 +1927,6 @@ public class VideoUiApi {
                 .data("autoSkipIntro", data.autoSkipIntro)
                 .data("autoSkipRecap", data.autoSkipRecap)
                 .data("autoSkipOutro", data.autoSkipOutro)
-                .data("defaultPlayer", data.defaultPlayer)
                 .data("hlsStreaming", data.hlsStreaming)
                 .data("carouselItems", data.carouselItems)
                 .data("currentCarouselIndex", data.currentCarouselIndex)
@@ -2246,16 +2245,6 @@ public class VideoUiApi {
                 + "&title=" + java.net.URLEncoder.encode(
                         channel.name != null ? channel.name : "Live Channel", java.nio.charset.StandardCharsets.UTF_8);
 
-        String defaultPlayer = "simple";
-        try {
-            Models.Settings.Settings settings = settingsService.getOrCreateSettings();
-            if (settings.getDefaultPlayer() != null && !settings.getDefaultPlayer().isBlank()) {
-                defaultPlayer = settings.getDefaultPlayer();
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to resolve default player, using simple: " + e.getMessage());
-        }
-
         return liveChannelPlayerFragment
                 .data("channelId", channel.id)
                 .data("channelName", channel.name != null ? channel.name : "Live Channel")
@@ -2264,7 +2253,6 @@ public class VideoUiApi {
                 .data("groupTitle", channel.groupTitle != null ? channel.groupTitle : "")
                 .data("groupTitles", String.join(";", channel.allGroupTitles()))
                 .data("country", channel.country != null ? channel.country : "")
-                .data("defaultPlayer", defaultPlayer)
                 .render();
     }
 

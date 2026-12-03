@@ -1795,7 +1795,6 @@ public class VideoService {
         boolean autoSkipIntro = settings.getAutoSkipIntro();
         boolean autoSkipRecap = settings.getAutoSkipRecap();
         boolean autoSkipOutro = settings.getAutoSkipOutro();
-        String defaultPlayer = settings.getDefaultPlayer();
 
         List<Map<String, Object>> carouselItems = new ArrayList<>();
         int currentCarouselIndex = 0;
@@ -1898,7 +1897,7 @@ public class VideoService {
             conversionJobId, conversionStatus,
             nextEpisode != null ? nextEpisode.id : null,
             prevEpisode != null ? prevEpisode.id : null,
-            autoSkipIntro, autoSkipRecap, autoSkipOutro, defaultPlayer,
+            autoSkipIntro, autoSkipRecap, autoSkipOutro,
             carouselItems, currentCarouselIndex, carouselTitle, hasCarousel, collectionId, collectionName, infoSection,
             hlsStreaming);
     }
@@ -1974,7 +1973,6 @@ public class VideoService {
         public final boolean autoSkipIntro;
         public final boolean autoSkipRecap;
         public final boolean autoSkipOutro;
-        public final String defaultPlayer;
         public final List<Map<String, Object>> carouselItems;
         public final int currentCarouselIndex;
         public final String carouselTitle;
@@ -1986,7 +1984,7 @@ public class VideoService {
 
         public PlaybackData(Video item, double resumeTime, boolean needsTranscoding, boolean needsConversion,
                             String conversionJobId, String conversionStatus, Long nextEpisodeId, Long prevEpisodeId,
-                            boolean autoSkipIntro, boolean autoSkipRecap, boolean autoSkipOutro, String defaultPlayer,
+                            boolean autoSkipIntro, boolean autoSkipRecap, boolean autoSkipOutro,
                             List<Map<String, Object>> carouselItems, int currentCarouselIndex, String carouselTitle,
                             boolean hasCarousel, Long collectionId, String collectionName,
                             Map<String, Object> infoSection, boolean hlsStreaming) {
@@ -2001,7 +1999,6 @@ public class VideoService {
             this.autoSkipIntro = autoSkipIntro;
             this.autoSkipRecap = autoSkipRecap;
             this.autoSkipOutro = autoSkipOutro;
-            this.defaultPlayer = defaultPlayer;
             this.carouselItems = carouselItems;
             this.currentCarouselIndex = currentCarouselIndex;
             this.carouselTitle = carouselTitle;
