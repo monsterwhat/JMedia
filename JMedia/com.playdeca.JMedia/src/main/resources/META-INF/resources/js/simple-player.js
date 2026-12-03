@@ -763,8 +763,15 @@ if (typeof window.SimplePlayer === 'undefined') {
             // with that recording — exactly the "I clicked a channel and it
             // played the film I was watching" bug. Live also has no position to
             // restore and no progress to report, so it stays out of state sync.
-            if (this._isLive) {
-                window.__jmediaDbg('[SimplePlayer] Live channel — server state sync disabled');
+            // Live channels and external links have no Video row for the profile
+            // session to point at. Live broadcasts a "live-<id>" and external an
+            // "ext-<id>", which VideoSocket parses with asLong() to 0: the T1 lock
+            // then drops every report (an existing session keeps showing the
+            // previous video) or a fresh session adopts a bogus video id 0 that
+            // findVideo() cannot resolve. Both already have their own progress
+            // endpoints, so they stay out of server state sync entirely.
+            if (this._isLive || this.externalUrl || this.externalId) {
+                window.__jmediaDbg('[SimplePlayer] Live/external source - server state sync disabled');
                 this._wsInitialized = true;
                 return;
             }
