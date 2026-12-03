@@ -190,6 +190,12 @@
                 + (action === 'fail' ? '' : ' (attempt ' + (this.attempts + 1) + '/' + MAX_ATTEMPTS + ')'));
             if (action === 'fail') {
                 this.state = 'failed';
+                // A quality the viewer just picked that never played must not become
+                // the saved preference for the next open.
+                if (p._qualitySwitchPending != null && typeof p._revertQualityPreference === 'function') {
+                    p._revertQualityPreference();
+                    if (window.Toast) window.Toast.warning('That quality could not play; reverted to the previous one');
+                }
                 // Only now is the channel really dead: the server hides a "dead"
                 // channel from Xtream/guide lists, and a transient error that we
                 // just repaired must not take it out of the guide for hours.

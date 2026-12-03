@@ -432,14 +432,16 @@
                             const label = qualityBtn.textContent.trim();
                             p._previousQuality = p._preferredQuality;
                             p._preferredQuality = quality;
-                            // Remember the choice for this profile (restored in initState).
-                            try {
-                                localStorage.setItem('jmedia_video_quality_' + p.profileId, String(quality));
-                            } catch (e) {
-                                console.warn('[SimplePlayer] Could not persist the quality preference:', e);
-                            }
-                            p.container.querySelectorAll('.quality-btn').forEach(b => b.classList.remove('active'));
-                            qualityBtn.classList.add('active');
+                            // The saved preference only changes once this quality has
+                            // actually played (see _confirmQualityPreference), so a
+                            // reload that cannot play it does not come back next time.
+                            p._qualitySwitchPending = quality;
+                            p.video.addEventListener('playing', () => {
+                                if (p._qualitySwitchPending === quality) {
+                                    p._confirmQualityPreference(quality);
+                                }
+                            }, { once: true });
+                            p._markQualityButton(quality);
                             if (window.Toast) window.Toast.info('Quality: ' + label);
 
                             const absTime = p.video.currentTime + (p.streamStartOffset || 0);
@@ -453,10 +455,8 @@
                         } catch (err) {
                             console.error('[SimplePlayer] Quality switch failed:', err);
                             if (window.Toast) window.Toast.error('Quality switch failed, reverting...');
-                            p._preferredQuality = p._previousQuality;
-                            p.container.querySelectorAll('.quality-btn').forEach(b => b.classList.remove('active'));
-                            const fallbackBtn = p.container.querySelector(`.quality-btn[data-quality="${p._preferredQuality}"]`);
-                            if (fallbackBtn) fallbackBtn.classList.add('active');
+                            // Reverts memory, the menu and storage together.
+                            p._revertQualityPreference();
                         }
                     })();
                     return;

@@ -36,6 +36,10 @@
             // Quality is a per-profile preference: it used to reset to "Source" on
             // every page load, so a viewer on a metered link re-picked it constantly.
             p._preferredQuality = parseInt(localStorage.getItem('jmedia_video_quality_' + p.profileId) || '0', 10) || 0;
+            // Last quality that actually played. A switch only overwrites the stored
+            // preference once its stream starts, and reverts here if it never does.
+            p._qualityPersisted = p._preferredQuality;
+            p._qualitySwitchPending = null;
             p._previousQuality = 0;
             p._qualitySwitching = false;
             p._hasPlayedData = false;

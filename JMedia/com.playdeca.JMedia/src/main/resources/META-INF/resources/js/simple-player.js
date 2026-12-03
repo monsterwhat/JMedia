@@ -725,6 +725,49 @@ if (typeof window.SimplePlayer === 'undefined') {
             });
         }
 
+        /** Mark the quality button that matches the given height (0 = Source). */
+        _markQualityButton(quality) {
+            if (!this.container) return;
+            this.container.querySelectorAll('.quality-btn').forEach((b) => {
+                b.classList.toggle('active', parseInt(b.dataset.quality, 10) === quality);
+            });
+        }
+
+        /** Persist the quality preference for this profile. */
+        _persistQualityPreference(quality) {
+            try {
+                localStorage.setItem('jmedia_video_quality_' + this.profileId, String(quality));
+            } catch (e) {
+                console.warn('[SimplePlayer] Could not persist the quality preference:', e);
+            }
+        }
+
+        /**
+         * A quality switch only becomes the saved preference once its stream has
+         * actually played: persisting it up front restored a quality that could not
+         * play on the next open, with no way to tell why.
+         */
+        _confirmQualityPreference(quality) {
+            this._qualitySwitchPending = null;
+            this._qualityPersisted = quality;
+            this._persistQualityPreference(quality);
+        }
+
+        /**
+         * Undo a quality switch that never proved itself (routing threw, or
+         * PlayerRecovery gave up on the reloaded stream). Reverts to the last
+         * quality that did play, in memory, in the menu and in storage.
+         */
+        _revertQualityPreference() {
+            const persisted = (this._qualityPersisted != null) ? this._qualityPersisted : 0;
+            this._qualitySwitchPending = null;
+            this._preferredQuality = persisted;
+            this._markQualityButton(persisted);
+            this._persistQualityPreference(persisted);
+            console.warn('[SimplePlayer] Reverted the quality preference to', persisted,
+                '(the selected quality did not play)');
+        }
+
         _showLoading(msg) {
             if (!window.Toast) return;
             // Keep at most one player toast. Without this every state change

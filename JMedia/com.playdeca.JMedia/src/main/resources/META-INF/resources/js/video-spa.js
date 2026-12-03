@@ -368,7 +368,7 @@ class VideoSPA {
             </div>
 
             <script src="/js/player/Utils.js?v=3"><\/script>
-            <script src="/js/player/StateManager.js?v=5"><\/script>
+            <script src="/js/player/StateManager.js?v=6"><\/script>
             <script src="/js/player/StreamManager.js?v=38"><\/script>
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
             <script src="/js/player/ControlsManager.js?v=3"><\/script>
@@ -377,15 +377,15 @@ class VideoSPA {
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js"><\/script>
             <script src="/js/player/StoryboardManager.js?v=3"><\/script>
-            <script src="/js/player/EventBinder.js?v=17"><\/script>
+            <script src="/js/player/EventBinder.js?v=18"><\/script>
             <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
             <script src="/js/player/SkipController.js?v=9"><\/script>
             <script src="/js/player/ProgressReporter.js?v=6"><\/script>
             <script src="/js/player/NavigationManager.js?v=7"><\/script>
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
-            <script src="/js/player/RecoveryController.js?v=3"><\/script>
-            <script src="/js/simple-player.js?v=29"><\/script>
+            <script src="/js/player/RecoveryController.js?v=4"><\/script>
+            <script src="/js/simple-player.js?v=30"><\/script>
             <script>
                 (function() {
                     var requiredModules = [
