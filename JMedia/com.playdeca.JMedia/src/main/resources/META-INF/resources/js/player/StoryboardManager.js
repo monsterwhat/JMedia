@@ -86,6 +86,21 @@
             });
         }
 
+        /**
+         * Hide the hover preview and drop any frame that was coalesced but not
+         * applied yet: a mousemove already queued when the pointer left the bar
+         * would otherwise re-add `active` and leave the card stuck on screen.
+         */
+        hidePreview() {
+            if (this._moveRaf != null) {
+                cancelAnimationFrame(this._moveRaf);
+                this._moveRaf = null;
+            }
+            this._pendingClientX = null;
+            const p = this.player;
+            if (p.preview) p.preview.classList.remove('active');
+        }
+
         _applyHover(clientX) {
             const p = this.player;
             if (!p.progressContainer || !p.preview || !p.previewTime) return;

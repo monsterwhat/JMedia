@@ -891,6 +891,10 @@
             };
             const onSeekReady = () => {
                 if (!guard()) return;
+                // First frame is decoded (or the load failed): the spinner has
+                // nothing left to wait for. Without this, a seek whose resume
+                // autoplay is blocked kept the spinner over a playable frame.
+                if (p.buffering) p.buffering.style.display = 'none';
                 p._clearSwapInProgress();
             };
             p.video.addEventListener('playing', onSeekPlaying, { once: true });
@@ -981,6 +985,10 @@
             // (simple-player resume uses client-side seek for the same reason), so load from
             // 0 (absolute timeline) and seek client-side once metadata is ready.
             const wasPlaying = !p.video.paused;
+            // Pending listeners from this reload must not act once an in-place
+            // swap has moved the element to another episode.
+            const swapGen = p._swapGen || 0;
+            const swapVideoId = p.videoId;
 
             this._beginSwapGuard();
             this._teardownSource({ keepHlsSession: false });
@@ -992,7 +1000,8 @@
                 p.streamStartOffset = 0;
                 p.video.src = this.buildStreamUrl(null);
                 p.video.addEventListener('loadedmetadata', () => {
-                    if (!p._destroyed && savedTime > 0) {
+                    const sameSwap = (p._swapGen || 0) === swapGen && p.videoId === swapVideoId;
+                    if (!p._destroyed && sameSwap && savedTime > 0) {
                         const target = Math.min(savedTime, (isFinite(p.video.duration) ? p.video.duration : savedTime) || savedTime);
                         try { p.video.currentTime = target; } catch (e) {
                             console.warn('[SimplePlayer] seek to saved position after audio switch failed', e);
@@ -1517,7 +1526,10 @@
             // go to PlayerRecovery, which retries at the current (= seek) position.
             if (p.recovery) p.recovery.reset();
 
-            if (p.buffering) p.buffering.style.display = 'block';
+            // A paused viewer stays paused across the reload, so no `playing` event
+            // will ever fire to hide the spinner: only show it when we will resume.
+            const resumeAfterSeek = !p.video.paused && !p.video.ended;
+            if (resumeAfterSeek && p.buffering) p.buffering.style.display = 'block';
 
             // The new element sits at 0 (relative) while the server timer may still
             // broadcast the OLD absolute position — drift-sync would seek-yank it into
@@ -1525,7 +1537,6 @@
             // window, exactly like the remote-swap path; cleared on playing/loadeddata/error.
             this._beginSwapGuard();
 
-            const resumeAfterSeek = !p.video.paused && !p.video.ended;
             this._teardownSource({ keepHlsSession: false });
 
             p.streamStartOffset = Math.max(0, time);

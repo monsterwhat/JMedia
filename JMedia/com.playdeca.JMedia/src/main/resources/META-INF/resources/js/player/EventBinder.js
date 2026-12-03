@@ -357,7 +357,13 @@
                 p.streamMgr.performServerSeek(Math.max(0, Math.min(dur, target)));
                 p.controlsManager.showControls();
             });
-            p.progressContainer.onmouseleave = () => p.preview.classList.remove('active');
+            p.progressContainer.onmouseleave = () => {
+                if (p.storyboard && typeof p.storyboard.hidePreview === 'function') {
+                    p.storyboard.hidePreview();
+                } else {
+                    p.preview.classList.remove('active');
+                }
+            };
 
             p.speedBtn.onclick = (e) => {
                 e.stopPropagation();

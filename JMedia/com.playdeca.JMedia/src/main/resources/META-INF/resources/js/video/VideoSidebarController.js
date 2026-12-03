@@ -276,7 +276,11 @@
                         html += '<option value="-1">Off</option>';
                         this.subtitleTracks.forEach(function(t, i) {
                             var name = t.displayName || t.languageName || 'Track ' + (i + 1);
-                            html += '<option value="' + i + '">' + escHtmlStatic(name) + '</option>';
+                            // Carry the track id: this list comes from a different
+                            // endpoint than the player's menu, whose order is
+                            // preference-sorted, so the index alone can select the
+                            // wrong track on the other side.
+                            html += '<option value="' + i + '" data-track-id="' + escHtmlStatic(String(t.id || '')) + '">' + escHtmlStatic(name) + '</option>';
                         });
                         html += '</select>';
                         subtitleListEl.innerHTML = html;
@@ -430,7 +434,11 @@
             if (subSelect && this.state) {
                 subSelect.onchange = function() {
                     var idx = parseInt(subSelect.value);
-                    self.sendCommand('/api/video/playback/select-subtitle?videoId=' + self.state.id, 'POST', { index: idx });
+                    var chosen = subSelect.options[subSelect.selectedIndex];
+                    var trackId = chosen ? chosen.getAttribute('data-track-id') : null;
+                    var payload = { index: idx };
+                    if (trackId) payload.id = trackId;
+                    self.sendCommand('/api/video/playback/select-subtitle?videoId=' + self.state.id, 'POST', payload);
                 };
             }
 

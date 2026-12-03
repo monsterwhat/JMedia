@@ -92,6 +92,56 @@
             return p._assChain;
         }
 
+        /** Remove every <track> element and hide all text tracks. */
+        _clearSubtitleTracks() {
+            const p = this.player;
+            p.video.querySelectorAll('track').forEach((el) => {
+                if (el.track) el.track.mode = 'hidden';
+                el.remove();
+            });
+            if (p.video.textTracks) {
+                for (let i = 0; i < p.video.textTracks.length; i++) {
+                    p.video.textTracks[i].mode = 'hidden';
+                }
+            }
+        }
+
+        /**
+         * Build the <track> element for a server-converted subtitle track. Apple
+         * platforms need this element just as much as the others: their textTracks
+         * list is populated from it, which is why the old "toggle modes only"
+         * branch had nothing to switch on.
+         */
+        _buildTrackElement(t) {
+            const p = this.player;
+            const track = document.createElement('track');
+            track.kind = 'subtitles';
+            const correction = localStorage.getItem('jmedia_subtitle_correction') || 0;
+            const startOffset = p.streamStartOffset || 0;
+            let src;
+            if (window.SubtitleApi) {
+                src = window.SubtitleApi.trackSrc(p.videoId, t, {
+                    start: startOffset,
+                    exact: !!p._streamOriginAuthoritative,
+                    correction: parseFloat(correction) !== 0 ? correction : undefined
+                });
+            } else {
+                warnSubtitleApiOnce();
+                src = `/api/video/subtitles/track/${t.id}?start=${startOffset}&v=6`;
+                // When the offset came from the stream's own X-Stream-Origin it is
+                // already where the picture begins (a fragment boundary). Re-snapping
+                // it to a keyframe would shift the cues by the gap between the two.
+                if (p._streamOriginAuthoritative) src += '&exact=1';
+                if (parseFloat(correction) !== 0) src += `&correction=${correction}`;
+            }
+            track.src = src;
+            track.srclang = t.language || 'en';
+            track.label = t.displayName || 'Subtitle';
+            track.default = true;
+            track.id = 'subtitle-track-' + t.id;
+            return track;
+        }
+
         /**
          * Whether ASS tracks are drawn by JASSUB (positioning, fonts, signs,
          * karaoke) instead of the server's plain WebVTT conversion. On by default
@@ -432,176 +482,113 @@
 
                         this.destroyAssSubtitle();
 
-                        const isAppleSafari = p.utils.isIOS() || (/Safari/i.test(navigator.userAgent) && !/Chrome/i.test(navigator.userAgent));
-                            if (isAppleSafari) {
-                                if (t.id !== 'off' && p.video.textTracks) {
-                                    for (let i = 0; i < p.video.textTracks.length; i++) {
-                                        const tr = p.video.textTracks[i];
-                                        const trackEl = p.video.querySelector(`track[id="subtitle-track-${t.id}"]`);
-                                        const isSelected = trackEl && (tr.label === trackEl.label);
-                                        tr.mode = isSelected ? 'showing' : 'hidden';
-                                    }
-                                } else if (p.video.textTracks) {
-                                    for (let i = 0; i < p.video.textTracks.length; i++) {
-                                        p.video.textTracks[i].mode = 'hidden';
-                                    }
-                                }
+                        // Apple platforms need the <track> element too: their
+                        // textTracks list is populated from it, so the previous
+                        // "toggle modes only" branch had no element to enable, and
+                        // every subtitle selection there silently did nothing.
+                        this._clearSubtitleTracks();
+
+                        if (t.id !== 'off') {
+                            const isAss = t.format === 'ass' || t.format === 'ssa';
+                            // ASS/SSA are drawn by JASSUB on desktop; iOS keeps the
+                            // server's WebVTT conversion (native fullscreen shows text
+                            // tracks, never a canvas overlay).
+                            const useAssCanvas = isAss && !p.utils.isIOS() && this.assCanvasEnabled();
+                            if (useAssCanvas) {
+                                this.initAssSubtitle(t.id);
                             } else {
-                                p.video.querySelectorAll('track').forEach(el => {
-                                    if (el.track) el.track.mode = 'hidden';
-                                    el.remove();
-                                });
-                                if (p.video.textTracks) {
-                                    for (let i = 0; i < p.video.textTracks.length; i++) {
-                                        p.video.textTracks[i].mode = 'hidden';
-                                    }
-                                }
+                                const track = this._buildTrackElement(t);
+                                p.video.appendChild(track);
+                                    // The <track> now carries this stream's ?start=.
+                                    this._lastSubtitleBuildKey = this._subtitleBuildKey();
 
-                                if (t.id !== 'off') {
-                                    const isAss = t.format === 'ass' || t.format === 'ssa';
-                                    // ASS/SSA are drawn by JASSUB (lib/jassub, 2.5.36), which
-                                    // keeps positioning, fonts, signs and karaoke. iOS keeps
-                                    // the server's WebVTT conversion: its native fullscreen
-                                    // shows text tracks but never a canvas overlay. Opt out
-                                    // anywhere with localStorage.jmedia_ass_renderer='false'.
-                                    const useAssCanvas = isAss && !p.utils.isIOS() && this.assCanvasEnabled();
-                                    if (useAssCanvas) {
-                                        this.initAssSubtitle(t.id);
-                                    } else {
-                                        // Drop any previous <track> elements first. They hold the OLD
-                                        // ?start= offset, and because the new track reuses the same id
-                                        // ("subtitle-track-<id>"), a re-select after a seek matched the
-                                        // stale element and the fresh one never showed — which is why
-                                        // subtitles disappeared on a forward skip until you toggled them.
-                                        p.video.querySelectorAll('track').forEach(el => el.remove());
-
-                                        const track = document.createElement('track');
-                                        track.kind = 'subtitles';
-
-                                        const correction = localStorage.getItem('jmedia_subtitle_correction') || 0;
-
-                                        const startOffset = p.streamStartOffset || 0;
-                                        let src;
-                                        if (window.SubtitleApi) {
-                                            src = window.SubtitleApi.trackSrc(p.videoId, t, {
-                                                start: startOffset,
-                                                exact: !!p._streamOriginAuthoritative,
-                                                correction: parseFloat(correction) !== 0 ? correction : undefined
-                                            });
-                                        } else {
-                                            warnSubtitleApiOnce();
-                                            src = `/api/video/subtitles/track/${t.id}?start=${startOffset}&v=6`;
-                                            // When the offset came from the stream's own
-                                            // X-Stream-Origin it is already where the picture
-                                            // begins (a fragment boundary). Re-snapping it to a
-                                            // keyframe on the server shifts the cues by the gap
-                                            // between the two — the few-tenths-of-a-second drift
-                                            // that only some titles show.
-                                            if (p._streamOriginAuthoritative) {
-                                                src += '&exact=1';
+                                    const capturedVideoId = p.videoId;
+                                    let setupAttempts = 0;
+                                    const MAX_SETUP_ATTEMPTS = 25;
+                                    let setupWarned = false;
+                                    const scheduleSetup = (delay) => {
+                                        if (p._destroyed) return;
+                                        if (p.videoId !== capturedVideoId) return;
+                                        if (setupAttempts >= MAX_SETUP_ATTEMPTS) {
+                                            if (!setupWarned) {
+                                                setupWarned = true;
+                                                console.warn('[SimplePlayer] Subtitle track setup exceeded max attempts (' + MAX_SETUP_ATTEMPTS + '), stopping');
                                             }
-                                            if (parseFloat(correction) !== 0) {
-                                                src += `&correction=${correction}`;
-                                            }
+                                            return;
+                                        }
+                                        setupAttempts++;
+                                        p._setupTrackTimer = setTimeout(setupTrack, delay);
+                                    };
+                                    const setupTrack = () => {
+                                        if (p._destroyed) return;
+                                        if (p.videoId !== capturedVideoId) return;
+                                        const tracksArr = Array.from(p.video.textTracks || []);
+                                        dbg('[SimplePlayer] Available textTracks:', tracksArr.map(tr => ({ label: tr.label, mode: tr.mode, kind: tr.kind })));
+
+                                        // Match by the appended <track> element's id (unique per subtitle id) so two
+                                        // tracks sharing a displayName (e.g. "Español" vs "Español (LATAM)") resolve to
+                                        // the exact track the user clicked. Fall back to label matching if the element's
+                                        // textTrack isn't exposed yet.
+                                        let textTrack = Array.from(p.video.querySelectorAll('track')).find(el => el.id === 'subtitle-track-' + t.id)?.track;
+
+                                        if (!textTrack) {
+                                            textTrack = tracksArr.find(tr => tr.label === (t.displayName || 'Subtitle'));
                                         }
 
-                                        track.src = src;
-                                        track.srclang = t.language || 'en';
-                                        track.label = t.displayName || 'Subtitle';
-                                        track.default = true;
-                                        track.id = 'subtitle-track-' + t.id;
-                                        p.video.appendChild(track);
-                                        // The <track> now carries this stream's ?start=.
-                                        this._lastSubtitleBuildKey = this._subtitleBuildKey();
+                                        if (!textTrack) {
+                                            textTrack = tracksArr.find(tr => tr.kind === 'subtitles' && tr.mode !== 'disabled');
+                                        }
 
-                                        const capturedVideoId = p.videoId;
-                                        let setupAttempts = 0;
-                                        const MAX_SETUP_ATTEMPTS = 25;
-                                        let setupWarned = false;
-                                        const scheduleSetup = (delay) => {
-                                            if (p._destroyed) return;
-                                            if (p.videoId !== capturedVideoId) return;
-                                            if (setupAttempts >= MAX_SETUP_ATTEMPTS) {
-                                                if (!setupWarned) {
-                                                    setupWarned = true;
-                                                    console.warn('[SimplePlayer] Subtitle track setup exceeded max attempts (' + MAX_SETUP_ATTEMPTS + '), stopping');
-                                                }
-                                                return;
-                                            }
-                                            setupAttempts++;
-                                            p._setupTrackTimer = setTimeout(setupTrack, delay);
-                                        };
-                                        const setupTrack = () => {
-                                            if (p._destroyed) return;
-                                            if (p.videoId !== capturedVideoId) return;
-                                            const tracksArr = Array.from(p.video.textTracks || []);
-                                            dbg('[SimplePlayer] Available textTracks:', tracksArr.map(tr => ({ label: tr.label, mode: tr.mode, kind: tr.kind })));
+                                        if (textTrack) {
+                                            dbg('[SimplePlayer] Setting textTrack to showing:', textTrack.label);
+                                            textTrack.mode = 'showing';
 
-                                            // Match by the appended <track> element's id (unique per subtitle id) so two
-                                            // tracks sharing a displayName (e.g. "Español" vs "Español (LATAM)") resolve to
-                                            // the exact track the user clicked. Fall back to label matching if the element's
-                                            // textTrack isn't exposed yet.
-                                            let textTrack = Array.from(p.video.querySelectorAll('track')).find(el => el.id === 'subtitle-track-' + t.id)?.track;
-
-                                            if (!textTrack) {
-                                                textTrack = tracksArr.find(tr => tr.label === (t.displayName || 'Subtitle'));
-                                            }
-
-                                            if (!textTrack) {
-                                                textTrack = tracksArr.find(tr => tr.kind === 'subtitles' && tr.mode !== 'disabled');
-                                            }
-
-                                            if (textTrack) {
-                                                dbg('[SimplePlayer] Setting textTrack to showing:', textTrack.label);
-                                                textTrack.mode = 'showing';
-
-                                                const updateFF = () => {
-                                                    if (window.subtitleManager && /Firefox/i.test(navigator.userAgent)) {
-                                                        const activeCues = textTrack.activeCues;
-                                                        const overlay = (p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null);
-                                                        if (overlay) {
-                                                            if (activeCues && activeCues.length > 0) {
-                                                                // Cue payload is untrusted (downloaded/AI subtitles).
-                                                                // textContent + tag stripping: never parse it as HTML.
-                                                                overlay.textContent = Array.from(activeCues)
-                                                                    .map(c => String(c.text || '').replace(/<[^>]*>/g, ''))
-                                                                    .join('\n');
-                                                                overlay.classList.add('active');
-                                                            } else {
-                                                                overlay.classList.remove('active');
-                                                            }
+                                            const updateFF = () => {
+                                                if (window.subtitleManager && /Firefox/i.test(navigator.userAgent)) {
+                                                    const activeCues = textTrack.activeCues;
+                                                    const overlay = (p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null);
+                                                    if (overlay) {
+                                                        if (activeCues && activeCues.length > 0) {
+                                                            // Cue payload is untrusted (downloaded/AI subtitles).
+                                                            // textContent + tag stripping: never parse it as HTML.
+                                                            overlay.textContent = Array.from(activeCues)
+                                                                .map(c => String(c.text || '').replace(/<[^>]*>/g, ''))
+                                                                .join('\n');
+                                                            overlay.classList.add('active');
+                                                        } else {
+                                                            overlay.classList.remove('active');
                                                         }
                                                     }
-                                                };
+                                                }
+                                            };
 
-                                                textTrack.oncuechange = (e) => {
-                                                    updateFF();
-                                                    if (textTrack.activeCues && textTrack.activeCues.length > 0) {
-                                                        dbg('[SimplePlayer] Active cues:', Array.from(textTrack.activeCues).map(c => c.text));
-                                                    }
-                                                };
-
+                                            textTrack.oncuechange = (e) => {
                                                 updateFF();
-                                            } else {
-                                                dbg('[SimplePlayer] TextTrack not found yet, retrying... Available:', tracksArr.length);
-                                                scheduleSetup(200);
-                                            }
-                                        };
+                                                if (textTrack.activeCues && textTrack.activeCues.length > 0) {
+                                                    dbg('[SimplePlayer] Active cues:', Array.from(textTrack.activeCues).map(c => c.text));
+                                                }
+                                            };
 
-                                        track.addEventListener('load', () => {
-                                            dbg('[SimplePlayer] Track element loaded');
-                                            scheduleSetup(100);
-                                        });
+                                            updateFF();
+                                        } else {
+                                            dbg('[SimplePlayer] TextTrack not found yet, retrying... Available:', tracksArr.length);
+                                            scheduleSetup(200);
+                                        }
+                                    };
 
-                                        track.addEventListener('error', (err) => {
-                                            console.error('[SimplePlayer] Track load error:', err);
-                                        });
+                                    track.addEventListener('load', () => {
+                                        dbg('[SimplePlayer] Track element loaded');
+                                        scheduleSetup(100);
+                                    });
 
-                                        scheduleSetup(500);
-                                    }
-                                } else {
-                                    dbg('[SimplePlayer] Subtitles turned OFF');
+                                    track.addEventListener('error', (err) => {
+                                        console.error('[SimplePlayer] Track load error:', err);
+                                    });
+
+                                    scheduleSetup(500);
                                 }
+                            } else {
+                                dbg('[SimplePlayer] Subtitles turned OFF');
                             }
 
                         p.container.querySelectorAll('.subtitle-option').forEach(el => el.classList.remove('active'));

@@ -369,15 +369,15 @@ class VideoSPA {
 
             <script src="/js/player/Utils.js?v=3"><\/script>
             <script src="/js/player/StateManager.js?v=6"><\/script>
-            <script src="/js/player/StreamManager.js?v=38"><\/script>
+            <script src="/js/player/StreamManager.js?v=39"><\/script>
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
-            <script src="/js/player/ControlsManager.js?v=3"><\/script>
+            <script src="/js/player/ControlsManager.js?v=4"><\/script>
             <script src="/js/player/FullscreenManager.js?v=3"><\/script>
-            <script src="/js/player/SubtitleController.js?v=12"><\/script>
+            <script src="/js/player/SubtitleController.js?v=13"><\/script>
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js"><\/script>
-            <script src="/js/player/StoryboardManager.js?v=3"><\/script>
-            <script src="/js/player/EventBinder.js?v=18"><\/script>
+            <script src="/js/player/StoryboardManager.js?v=4"><\/script>
+            <script src="/js/player/EventBinder.js?v=19"><\/script>
             <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
             <script src="/js/player/SkipController.js?v=9"><\/script>
             <script src="/js/player/ProgressReporter.js?v=6"><\/script>
@@ -385,7 +385,7 @@ class VideoSPA {
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
             <script src="/js/player/RecoveryController.js?v=4"><\/script>
-            <script src="/js/simple-player.js?v=30"><\/script>
+            <script src="/js/simple-player.js?v=31"><\/script>
             <script>
                 (function() {
                     var requiredModules = [
@@ -960,7 +960,7 @@ class VideoSPA {
         if (window.__npControllerScriptLoading) return;
         window.__npControllerScriptLoading = true;
         const s = document.createElement('script');
-        s.src = '/js/video/VideoSidebarController.js?v=3';
+        s.src = '/js/video/VideoSidebarController.js?v=4';
         document.head.appendChild(s);
         let attempts = 0;
         const pollId = setInterval(() => {

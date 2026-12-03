@@ -285,6 +285,10 @@ if (typeof window.SimplePlayer === 'undefined') {
          * took the HLS route.
          */
         async _reopenForVideo(newId, startAt) {
+            // Bumped for every in-place swap. Late handlers from the previous
+            // stream (e.g. the audio switch's pending loadedmetadata seek) use it
+            // to tell that they no longer own the element.
+            this._swapGen = (this._swapGen || 0) + 1;
             // Stop the old video now; the new page data arrives asynchronously.
             if (this._hlsInstance) {
                 try { this._hlsInstance.destroy(); } catch (e) { window.__jmediaDbg('[SimplePlayer] hls.destroy() while re-opening failed:', e); }
@@ -349,10 +353,18 @@ if (typeof window.SimplePlayer === 'undefined') {
             this.lastKnownGoodPosition = 0;
             this._hasPlayedData = false;
             if (this.recovery) this.recovery.reset();
+            // The type decides UI and behavior (episode marker refresh, subtitle
+            // line, live-state sync), and _reopenForVideo used to leave the old
+            // value in place for the whole new episode.
+            this.videoType = this.container.dataset.type || this.videoType;
+            this._isLive = String(this.videoType).toLowerCase() === 'live';
             // Direct files resume with a client-side seek on loadedmetadata; the
             // transcode and HLS routes start the stream at dataset.startTime.
             this.initialResumeTime = start;
             this._applyRoutingFlags();
+            // Title/logo/SxxExx come from the new fragment's datasets; UIBuilder
+            // only ran once, at mount.
+            this.controlsManager.refreshVideoChrome();
 
             // Not open yet: the saved audio preference for the new video is then
             // recorded and carried by the single open request, instead of
@@ -971,14 +983,24 @@ if (typeof window.SimplePlayer === 'undefined') {
                     try {
                     if (ctype === 'select-subtitle') {
                         const idx = cmd.payload && cmd.payload.index;
-                        if (idx == null) return;
+                        // The remote sidebar resolves tracks from a different endpoint
+                        // than this player's menu (its order is preference-sorted), so
+                        // its index could point at another track. Prefer the track id
+                        // when the command carries one and fall back to the index.
+                        const trackId = (cmd.payload && cmd.payload.id != null) ? String(cmd.payload.id) : null;
+                        if (idx == null && trackId == null) return;
                         const maxAttempts = 25;
                         let attempt = 0;
                         const trySelect = () => {
                             if (this._destroyed) return;
+                            if (trackId != null) {
+                                const byId = Array.from(this.container.querySelectorAll('.subtitle-option'))
+                                    .find(el => el.dataset.id === trackId);
+                                if (byId) { byId.click(); return; }
+                            }
                             if (idx === -1) { this.turnOffSubtitles && this.turnOffSubtitles(); return; }
                             const options = this.container.querySelectorAll('.subtitle-option:not(#sub-off)');
-                            if (options.length > 0 && options[idx]) {
+                            if (Number.isInteger(idx) && options.length > 0 && options[idx]) {
                                 options[idx].click();
                                 return;
                             }

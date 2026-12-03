@@ -59,10 +59,15 @@
             if (!dur || dur === Infinity) return;
             const showMarker = (m, start, end) => {
                 const el = p.container.querySelector(m);
-                if (el && start > 0 && end > 0) {
+                if (!el) return;
+                if (start > 0 && end > 0) {
                     el.style.left = (start / dur * 100) + '%';
                     el.style.width = ((end - start) / dur * 100) + '%';
                     el.style.display = 'block';
+                } else {
+                    // Markers survive an in-place video swap; without this the
+                    // previous episode's recap/intro/outro bands stay on the bar.
+                    el.style.display = 'none';
                 }
             };
             showMarker('.progress-recap-marker', p.markers.recapStart, p.markers.recapEnd);
@@ -110,7 +115,45 @@
                 const season = p.container.dataset.seasonNumber || '';
                 const episode = p.container.dataset.episodeNumber || '';
                 subtitleEl.textContent = `${series} • S${season}E${episode}`;
+            } else {
+                // The element is reused across an in-place swap; leaving the old
+                // episode line here showed the previous show under a movie.
+                subtitleEl.textContent = '';
             }
+        }
+
+        /**
+         * Re-render the title/logo/subtitle chrome from the container datasets.
+         * UIBuilder only runs once, so after an in-place video swap the bar kept
+         * the previous episode's title, logo and SxxExx line.
+         */
+        refreshVideoChrome() {
+            const p = this.player;
+            const title = p.container.dataset.title || 'Video';
+            const titleLink = p.container.querySelector('#videoTitleLink');
+            if (titleLink) titleLink.textContent = title;
+            const titleFallback = p.container.querySelector('.series-title-fallback');
+            if (titleFallback) titleFallback.textContent = title;
+            const seriesLogo = p.container.querySelector('.series-logo');
+            if (seriesLogo) {
+                const logoPath = p.container.dataset.logoPath || '';
+                const logoWrap = seriesLogo.parentElement;
+                if (logoPath) {
+                    // A previous logo's onerror hid the whole overlay; restore it.
+                    if (logoWrap) logoWrap.style.display = '';
+                    seriesLogo.style.display = '';
+                    seriesLogo.setAttribute('src', logoPath);
+                    // The old logo's onload hid the text fallback; a new load must
+                    // be allowed to take the same path (or be hidden if broken).
+                    if (titleFallback) titleFallback.style.display = 'inline';
+                    const info = p.container.querySelector('.media-info');
+                    if (info) info.style.display = '';
+                } else if (logoWrap) {
+                    logoWrap.style.display = 'none';
+                }
+            }
+            this.updateSubtitle();
+            this.updatePageTitle();
         }
 
         switchSettingsPage(page) {

@@ -483,6 +483,12 @@ public class VideoPlaybackAPI {
             
             com.fasterxml.jackson.databind.node.ObjectNode payload = objMapper.createObjectNode();
             payload.put("index", index);
+            // Forward the track id when the caller has one: the sidebar's list is
+            // not in the player menu's (preference-sorted) order, so the index
+            // alone can identify a different track on the receiving side.
+            if (bodyNode.hasNonNull("id")) {
+                payload.put("id", bodyNode.get("id").asText());
+            }
             videoSocket.broadcastCommand("select-subtitle", payload);
             
             return Response.ok("{\"success\":true}").build();
