@@ -158,6 +158,18 @@
                 }
             }
 
+            // Leaving the settings view: stop the video scan poll and release any
+            // per-view state. teardownVideoSettingsView existed but was never
+            // called, so a scan poll outlived the view it belonged to.
+            if (this.currentView === 'settings' && viewName !== 'settings'
+                    && typeof window.teardownVideoSettingsView === 'function') {
+                try {
+                    window.teardownVideoSettingsView();
+                } catch (e) {
+                    console.warn('[App] video settings teardown failed:', e);
+                }
+            }
+
             const container = document.getElementById('app-content');
 
             const navGen = (this._navGen = (this._navGen || 0) + 1);

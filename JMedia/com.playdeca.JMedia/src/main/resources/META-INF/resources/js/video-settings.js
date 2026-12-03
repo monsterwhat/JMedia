@@ -1,19 +1,24 @@
 window.initVideoSettingsView = function() {
-    if (window.__videoSettingsInitialized) {
-        console.log("[VideoSettings] Already initialized; skipping");
-        return;
-    }
-    window.__videoSettingsInitialized = true;
+    // No once-only guard: App.loadView re-fetches and re-injects the settings
+    // markup every time the view is entered from another view, so a global
+    // "initialized" flag left the freshly rendered Browse/Scan/Reload buttons
+    // without handlers. Every binding below is attached to the current elements,
+    // so re-running this function is idempotent.
     console.log("[VideoSettings] Initializing...");
-    
+
     const browseVideoFolderBtn = document.getElementById("browseVideoFolderBtn");
     if (browseVideoFolderBtn) {
         browseVideoFolderBtn.onclick = async () => {
+            const profileId = window.globalActiveProfileId || localStorage.getItem('activeProfileId');
+            if (!profileId) {
+                Toast.error("No active profile yet");
+                return;
+            }
             try {
-                const res = await fetch(`/api/settings/${window.globalActiveProfileId}/browse-video-folder`);
+                const res = await fetch(`/api/settings/${encodeURIComponent(profileId)}/browse-video-folder`);
                 if (res.status === 204) return;
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                
+
                 const json = await res.json();
                 if (json.data) {
                     const input = document.getElementById("videoLibraryPathInput");
@@ -186,5 +191,4 @@ window.teardownVideoSettingsView = function() {
         clearInterval(window.scanPollingInterval);
         window.scanPollingInterval = null;
     }
-    window.__videoSettingsInitialized = false;
 };
