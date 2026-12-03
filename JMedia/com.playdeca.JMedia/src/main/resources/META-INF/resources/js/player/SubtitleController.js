@@ -261,6 +261,9 @@
                     console.warn('[SimplePlayer] JASSUB ready hook failed:', e);
                 }
                 p.lastSelectedTrackId = trackId;
+                // Record what this renderer was built for, so a seek that keeps the
+                // same stream origin can skip the rebuild (see rebuildNeededForSeek).
+                this._lastSubtitleBuildKey = this._subtitleBuildKey();
             } catch (e) {
                 console.error('[SimplePlayer] ASS subtitle init failed:', e);
             }
@@ -322,6 +325,35 @@
                 dbg('[SimplePlayer] Reapplying ASS subtitle styles');
                 this.initAssSubtitle(p.lastSelectedTrackId);
             }
+        }
+
+        /**
+         * Identity of the subtitle surface currently built for this stream: the
+         * <track> src carries ?start=, and the JASSUB renderer fixes its timeOffset
+         * at construction, so both are derived from these values. A seek only needs
+         * a rebuild when one of them changed.
+         */
+        _subtitleBuildKey() {
+            const p = this.player;
+            let correction = 0;
+            try {
+                correction = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0') || 0;
+            } catch (e) {
+                correction = 0;
+            }
+            return [
+                p.lastSelectedTrackId == null ? '' : String(p.lastSelectedTrackId),
+                (Number(p.streamStartOffset) || 0).toFixed(2),
+                p._streamOriginAuthoritative ? 'exact' : 'snap',
+                String(correction)
+            ].join('|');
+        }
+
+        /** True when a seek changed the offset/track the active subtitle was built for. */
+        rebuildNeededForSeek() {
+            const p = this.player;
+            if (!p.lastSelectedTrackId || p.lastSelectedTrackId === 'off') return false;
+            return this._lastSubtitleBuildKey !== this._subtitleBuildKey();
         }
 
         async loadSubtitles(keepMenuOpen = false) {
@@ -479,6 +511,8 @@
                                         track.default = true;
                                         track.id = 'subtitle-track-' + t.id;
                                         p.video.appendChild(track);
+                                        // The <track> now carries this stream's ?start=.
+                                        this._lastSubtitleBuildKey = this._subtitleBuildKey();
 
                                         const capturedVideoId = p.videoId;
                                         let setupAttempts = 0;

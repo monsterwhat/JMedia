@@ -944,7 +944,14 @@
                 if (subtitleReloadTimer) clearTimeout(subtitleReloadTimer);
                 subtitleReloadTimer = setTimeout(() => {
                     subtitleReloadTimer = null;
-                    if (!p._destroyed) p.loadSubtitles();
+                    if (p._destroyed) return;
+                    // Only rebuild when the swap changed the offset the subtitle
+                    // surface was built for: a direct-stream audio switch keeps
+                    // streamStartOffset at 0, so the rebuild was pure churn.
+                    const needsRebuild = !p.subtitleController
+                        || typeof p.subtitleController.rebuildNeededForSeek !== 'function'
+                        || p.subtitleController.rebuildNeededForSeek();
+                    if (needsRebuild) p.loadSubtitles();
                 }, 300);
             };
             p.video.addEventListener('loadedmetadata', reloadSubtitlesAfterSwap, { once: true });
@@ -1573,10 +1580,21 @@
                 // ?start= of the previous stream, so its cues stay offset by the seek
                 // delta and nothing shows until the user re-toggles the track.
                 if (p.lastSelectedTrackId && p.lastSelectedTrackId !== 'off' && p.loadSubtitles) {
-                    // loadSubtitles() rebuilds the menu and re-clicks the entry for
-                    // p.lastSelectedTrackId, which recreates the <track> with the new
-                    // streamStartOffset.
-                    p.loadSubtitles(true);
+                    // Rebuild only when the stream origin the subtitle surface was
+                    // built for actually changed: every server seek used to tear
+                    // down and recreate the <track>/JASSUB renderer, twice when the
+                    // origin probe agreed with the keyframe correction.
+                    const needsRebuild = !p.subtitleController
+                        || typeof p.subtitleController.rebuildNeededForSeek !== 'function'
+                        || p.subtitleController.rebuildNeededForSeek();
+                    if (needsRebuild) {
+                        // loadSubtitles() rebuilds the menu and re-clicks the entry for
+                        // p.lastSelectedTrackId, which recreates the <track> with the new
+                        // streamStartOffset.
+                        p.loadSubtitles(true);
+                    } else {
+                        dbg('[SimplePlayer] Subtitle surface already matches this stream origin');
+                    }
                 }
             };
             p.video.addEventListener('loadeddata', onLoadedDataCorrectOffset, { once: true });
