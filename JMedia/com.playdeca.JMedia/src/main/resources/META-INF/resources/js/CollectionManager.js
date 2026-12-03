@@ -546,7 +546,10 @@
                 });
                 const json = await res.json();
                 if (json.success && json.data && json.data.videoId) {
-                    this.videoSPA.playVideo(json.data.videoId, {collectionId: collectionId, entryId: json.data.videoId});
+                    // The play endpoint returns the video id, total and startIndex -
+                    // it has no entry id, and the playback fragment accepts none.
+                    // Passing json.data.videoId as "entryId" was invented and wrong.
+                    this.videoSPA.playVideo(json.data.videoId, { collectionId: collectionId });
                 } else {
                     if (window.showToast) window.showToast(json.error || 'Failed to play collection', 'danger');
                     this.videoSPA.hideLoading();
