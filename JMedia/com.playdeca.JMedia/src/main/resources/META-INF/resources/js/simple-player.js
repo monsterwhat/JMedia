@@ -457,6 +457,10 @@ if (typeof window.SimplePlayer === 'undefined') {
             // New video/open: drop stale per-stream flags from any previous load.
             this._truncatedStream = false;
             this._streamOriginAuthoritative = false;
+            // The iOS native-HLS flag describes the *previous* stream: left set, a
+            // later direct open is still treated as a growing playlist (duration
+            // adoption skipped, early end escalated as an HLS failure).
+            this._hlsNative = false;
             const savedTime = parseFloat(this.container.dataset.startTime || 0);
             // Hybrid routing:
             //  - faststart H.264/AAC MP4 -> progressive <video src> (works everywhere)

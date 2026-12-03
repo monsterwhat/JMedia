@@ -385,7 +385,7 @@ class VideoSPA {
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
             <script src="/js/player/RecoveryController.js?v=3"><\/script>
-            <script src="/js/simple-player.js?v=28"><\/script>
+            <script src="/js/simple-player.js?v=29"><\/script>
             <script>
                 (function() {
                     var requiredModules = [
