@@ -252,8 +252,11 @@ class VideoSPA {
                  hx-swap="innerHTML">
             </div>
         `);
-        if (window.htmx) {
-            htmx.process(document.getElementById('spa-content'));
+        const homeContent = document.getElementById('spa-content');
+        if (window.htmx && homeContent) {
+            htmx.process(homeContent);
+        } else if (window.htmx) {
+            console.warn('[VideoSPA] Home content container is not in the DOM yet; skipping htmx processing');
         }
 
         if (!bypassHistory) {
