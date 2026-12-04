@@ -4,7 +4,11 @@
 function openSettingsModal() {
   document.getElementById('settings-modal-backdrop').classList.add('active');
   document.getElementById('settings-modal').classList.add('active');
-  document.body.style.overflow = 'hidden';
+  // Cinema mode scrolls the document, and on many browsers that scroller is
+  // <html> rather than <body>. Lock both so the page behind the dialog cannot
+  // move while the settings view is open.
+  document.documentElement.classList.add('cinema-settings-open');
+  document.body.classList.add('cinema-settings-open');
   loadSettings();
   // The full Settings page is loaded on demand, exactly like the music
   // player's settings dialog, so the video dialog exposes every section
@@ -15,7 +19,8 @@ function openSettingsModal() {
 function closeSettingsModal() {
   document.getElementById('settings-modal-backdrop').classList.remove('active');
   document.getElementById('settings-modal').classList.remove('active');
-  document.body.style.overflow = '';
+  document.documentElement.classList.remove('cinema-settings-open');
+  document.body.classList.remove('cinema-settings-open');
 }
 
 /* ============================================================

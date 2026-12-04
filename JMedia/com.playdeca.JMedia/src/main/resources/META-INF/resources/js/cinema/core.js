@@ -67,6 +67,8 @@ window._cinemaListeners = _cinemaListeners;
    * body.cinema-mode class, so both must be cleared when leaving /video.
    */
   function clearCinemaOverrides() {
+    document.documentElement.classList.remove('cinema-settings-open');
+    document.body.classList.remove('cinema-settings-open');
     document.body.classList.remove('cinema-mode');
     document.body.classList.remove('video-active');
     document.body.setAttribute('data-video-active', 'false');

@@ -1943,6 +1943,13 @@ html, body {
    Full settings fragment embedded in the video settings dialog
    (mirrors the music dock settings dialog).
    ============================================================ */
+/* Lock the document scroller while the dialog is open. Cinema mode scrolls
+   both <html> and <body> depending on the browser, so both are locked. */
+html.cinema-settings-open,
+body.cinema-settings-open {
+  overflow: hidden !important;
+}
+
 #settings-modal {
   height: 85vh;
 }
@@ -1954,7 +1961,9 @@ html, body {
 }
 
 #settings-modal .cinema-settings-main {
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -2029,17 +2038,45 @@ html, body {
   max-height: none !important;
 }
 
+/* Every level of the embedded settings view must be allowed to shrink so the
+   table containers can scroll instead of pushing the dialog content past the
+   modal border. */
+#cinemaSettingsContent,
+#cinemaSettingsContent .settings-main-wrapper,
+#cinemaSettingsContent .settings-main,
+#cinemaSettingsContent .tab-content,
 #cinemaSettingsContent .tab-pane,
-#cinemaSettingsContent .glass-box {
+#cinemaSettingsContent .glass-box,
+#cinemaSettingsContent .table-container {
   min-width: 0;
+  max-width: 100%;
 }
 
-#cinemaSettingsContent table.table {
-  min-width: 640px;
+/* Let each settings card scroll its own wide tables sideways. Scrolling the
+   whole dialog put the scrollbar below every card and made the last columns
+   look clipped by the rounded border. */
+#cinemaSettingsContent .glass-box {
+  overflow-x: auto;
+  overflow-y: visible;
+}
+
+/* The users table has three columns and fits the card; forcing a 640px
+   minimum made it overflow and clip on the right. Activity's .act-table keeps
+   its own 640px minimum inside its own scroll container. */
+#cinemaSettingsContent #user-management table.table {
+  min-width: 0;
+  width: 100%;
+}
+
+#cinemaSettingsContent #user-management table.table th:last-child,
+#cinemaSettingsContent #user-management table.table td:last-child {
+  width: 1%;
+  white-space: nowrap;
 }
 
 #cinemaSettingsContent .table-container {
   overflow-x: auto;
+  overflow-y: hidden;
 }
 
 #cinemaSettingsContent .glass-box code,
