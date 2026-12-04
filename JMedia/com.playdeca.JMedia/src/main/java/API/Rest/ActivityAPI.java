@@ -9,6 +9,7 @@ import Services.AdminAuditService;
 import Services.AuthService;
 import Services.HlsService;
 import Services.PlaybackHistoryFeedService;
+import Services.PlayerFailureService;
 import Services.SessionService;
 import Services.XtreamSessionService;
 import Utils.IpResolutionUtils;
@@ -66,6 +67,9 @@ public class ActivityAPI {
     PlaybackHistoryFeedService historyFeedService;
 
     @Inject
+    PlayerFailureService playerFailureService;
+
+    @Inject
     HttpServerRequest vertxRequest;
 
     @GET
@@ -88,6 +92,22 @@ public class ActivityAPI {
             return forbidden();
         }
         return Response.ok(ApiResponse.success(historyFeedService.latestPerUser(limit))).build();
+    }
+
+    /**
+     * Recent client-side video-player failure dumps. These carry the browser's
+     * media error, decode capabilities, recovery history and resource timings,
+     * which the server cannot reconstruct from a healthy-looking stream log.
+     */
+    @GET
+    @Path("/player-failures")
+    public Response playerFailures(@QueryParam("limit") @DefaultValue("50") int limit,
+                                   @Context HttpHeaders headers) {
+        if (!authService.isAdmin(headers)) {
+            return forbidden();
+        }
+        int safeLimit = Math.max(1, Math.min(200, limit));
+        return Response.ok(ApiResponse.success(playerFailureService.recent(safeLimit))).build();
     }
 
     /** Stops an HLS playback: the next playlist/segment request finds no session. */

@@ -31,7 +31,7 @@ function makeSandbox() {
         },
         document: {},
         setTimeout, clearTimeout, setInterval, clearInterval,
-        URL, Math, JSON, Date, performance: { now: () => Date.now() },
+        URL, URLSearchParams, Intl, Math, JSON, Date, performance: { now: () => Date.now() },
     };
     sandbox.window = sandbox;
     vm.createContext(sandbox);
@@ -72,7 +72,185 @@ function check(name, actual, expected) {
     check('start timeout without escalation -> fail', decide('start-timeout', { ...base, attempts: 0, canEscalate: false }), 'fail');
     check('hls gave up -> escalate', decide('hls', { ...base, attempts: 0 }), 'escalate');
     check('hls already escalated -> fail', decide('hls', { ...base, attempts: 0, escalated: true }), 'fail');
+    check('no decoded frames on a copy -> escalate', decide('no-frames', { ...base, attempts: 0 }), 'escalate');
+    check('no frames on a transcode -> reconnect first', decide('no-frames', { ...base, attempts: 0, serverTranscoded: true }), 'reconnect');
+    check('no frames after reconnect -> escalate', decide('no-frames', { ...base, attempts: 1 }), 'escalate');
+    check('no frames after escalation -> fail', decide('no-frames', { ...base, attempts: 1, escalated: true }), 'fail');
+    check('no frames without escalation -> fail', decide('no-frames', { ...base, attempts: 0, canEscalate: false }), 'fail');
     check('budget exhausted -> fail', decide('stall', { ...base, attempts: 2 }), 'fail');
+}
+
+// ── PlayerRecovery first-frame check ────────────────────────────────────────
+{
+    const sandbox = makeSandbox();
+    load(sandbox, 'player/RecoveryController.js');
+
+    function recoveryWith(video) {
+        const player = {
+            video,
+            utils: { isIOS: () => false },
+            externalUrl: null,
+            _isLive: false,
+        };
+        const recovery = new sandbox.PlayerRecovery(player);
+        recovery.state = 'playing';
+        recovery._frameGen = 1;
+        recovery._label = 'test';
+        let failedAs = null;
+        recovery.fail = (kind) => { failedAs = kind; };
+        return { recovery, failed: () => failedAs };
+    }
+
+    const baseVideo = {
+        paused: false,
+        ended: false,
+        seeking: false,
+        readyState: 4,
+        currentTime: 2,
+        videoWidth: 0,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+    };
+
+    console.log('PlayerRecovery first-frame check');
+    {
+        const { recovery, failed } = recoveryWith({
+            ...baseVideo,
+            getVideoPlaybackQuality: () => ({ totalVideoFrames: 0 }),
+        });
+        recovery._checkFirstFrame(1, true);
+        check('advancing clock + zero frames -> no-frames', failed(), 'no-frames');
+    }
+    {
+        const { recovery, failed } = recoveryWith({
+            ...baseVideo,
+            videoWidth: 1280,
+            getVideoPlaybackQuality: () => ({ totalVideoFrames: 3 }),
+        });
+        recovery._checkFirstFrame(1, true);
+        check('decoded frames -> no failure', failed(), null);
+    }
+    {
+        const { recovery, failed } = recoveryWith({
+            ...baseVideo,
+            paused: true,
+            videoWidth: 0,
+            getVideoPlaybackQuality: () => ({ totalVideoFrames: 0 }),
+        });
+        recovery._checkFirstFrame(1, true);
+        check('paused before first frame -> no failure', failed(), null);
+    }
+}
+
+// ── PlayerRecovery HLS escalation ────────────────────────────────────────────
+{
+    const sandbox = makeSandbox();
+    load(sandbox, 'player/RecoveryController.js');
+
+    function escalationRecovery(hlsSupported) {
+        const calls = [];
+        const player = {
+            video: {
+                src: '',
+                paused: false,
+                addEventListener: () => {},
+                removeEventListener: () => {},
+            },
+            utils: { isIOS: () => false },
+            externalUrl: null,
+            _isLive: false,
+            videoId: 77,
+            needsTranscode: false,
+            _canNativeHevc: true,
+            _canNativeAv1: true,
+            streamStartOffset: 5,
+            initialResumeTime: 5,
+            lastKnownGoodPosition: 3,
+            _hasPlayedData: true,
+            streamMgr: {
+                disableClientCodecs: () => calls.push('disable'),
+                initLocalHlsStream: (t) => calls.push('hls:' + t),
+                fallbackToDirectStream: (a, b) => calls.push('progressive:' + a + ':' + b),
+            },
+        };
+        sandbox.Hls = { isSupported: () => hlsSupported };
+        const recovery = new sandbox.PlayerRecovery(player);
+        recovery._startHlsEscalation(42);
+        return { player, calls };
+    }
+
+    console.log('PlayerRecovery HLS escalation');
+    {
+        const { player, calls } = escalationRecovery(true);
+        check('escalation disables client codecs', calls.includes('disable'), true);
+        check('escalation starts HLS at the absolute position', calls.includes('hls:42'), true);
+        check('escalation clears native HEVC', player._canNativeHevc, false);
+        check('escalation marks the route as transcoded', player.needsTranscode, true);
+    }
+    {
+        const { calls } = escalationRecovery(false);
+        check('unsupported HLS -> progressive fallback', calls.includes('progressive:42:42'), true);
+    }
+}
+
+// ── PlayerFailureReporter payload ────────────────────────────────────────────
+{
+    const sandbox = makeSandbox();
+    let sent = null;
+    sandbox.location = { href: 'http://test/video' };
+    sandbox.fetch = (url, opts) => {
+        sent = { url, opts };
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: { id: 1 } }) });
+    };
+    sandbox.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24 };
+    sandbox.devicePixelRatio = 1;
+    sandbox.MediaSource = { isTypeSupported: () => true };
+    sandbox.Hls = { isSupported: () => true, version: '1.6.0' };
+    sandbox.PlayerStreamManager = {
+        _decodeCaps: { hevcMain10Hw: false },
+        hasNativeHevcSupport: () => false,
+        hasNativeAv1Support: () => false,
+        hasNativeAc3Support: () => false,
+        hasNativeEac3Support: () => false
+    };
+    sandbox.__jmediaVideoDiagLog = [{ type: 'error', t: 2, readyState: 4 }];
+    load(sandbox, 'player/PlayerFailureReporter.js');
+
+    const video = {
+        currentSrc: '/api/video/stream/7.mp4?start=10&trace=abc&profileId=2',
+        src: 'http://test/api/video/stream/7.mp4?start=10&trace=abc&profileId=2',
+        getAttribute: () => '/api/video/stream/7.mp4?start=10&trace=abc&profileId=2',
+        paused: false, ended: false, seeking: false, readyState: 4, networkState: 2,
+        currentTime: 12.5, duration: 3600, videoWidth: 1920, videoHeight: 1080,
+        buffered: { length: 0 }, seekable: { length: 0 },
+        error: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' },
+        preload: 'auto', crossOrigin: 'anonymous',
+        getVideoPlaybackQuality: () => ({ totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0, creationTime: 1 })
+    };
+    const player = {
+        video, videoId: 7, profileId: 2, videoType: 'episode',
+        container: { dataset: { title: 'Archer', seriesTitle: 'Archer', seasonNumber: '1',
+            episodeNumber: '2', videoCodec: 'hevc', audioCodec: 'aac', hlsEnabled: 'false', profileId: '2' } },
+        needsTranscode: false, needsConversion: false, _canNativeHevc: true, _canNativeAv1: false,
+        _preferredQuality: 0, currentAudioTrackIndex: null, streamStartOffset: 0,
+        lastKnownGoodPosition: 12.5, _hasPlayedData: true, _isLive: false, _userPaused: false,
+        _swapInProgress: false, _hlsInstance: null, _hlsNative: false, _hlsSessionPending: false,
+        externalUrl: null, externalId: null, externalOriginalUrl: null,
+        recovery: { snapshot: () => ({ state: 'recovering', attempts: 1, escalated: true, history: [] }) },
+        _lastFailure: { kind: 'no-frames', action: 'escalate' }
+    };
+    const reporter = new sandbox.PlayerFailureReporter(player);
+    reporter.report('no-frames', 'escalate', { attempts: 1, escalated: true, position: 12.5 });
+
+    console.log('PlayerFailureReporter payload');
+    check('posts to the authenticated failure endpoint', sent && sent.url, '/api/video/playback/failure?profileId=2');
+    const body = sent ? JSON.parse(sent.opts.body) : {};
+    check('carries kind/action', [body.kind, body.action], ['no-frames', 'escalate']);
+    check('carries video/profile identity', [body.videoId, body.profileId], ['7', 2]);
+    check('carries trace for server-log correlation', body.trace, 'abc');
+    check('carries the media error', body.media.error.code, 4);
+    check('does not leak an HLS session id', sent.opts.body.includes('hlsSessionId'), false);
+    check('does not leak the profile query in the stream url', body.media.src.includes('profileId='), false);
 }
 
 // ── PlayerUtils.formatTime ───────────────────────────────────────────────────

@@ -18,6 +18,12 @@
     const HEALTHY_MS = 30000;
     /** "Server is preparing your video" after this long without a frame. */
     const PREPARING_TOAST_MS = 10000;
+    /**
+     * A source that advances the clock but presents no decoded video frame is a
+     * black player (the Windows Chromium HEVC false-positive case). Give the
+     * decoder this long before escalating to a server transcode.
+     */
+    const FRAME_DEADLINE_MS = 12000;
 
     /**
      * One recovery state machine for the video player.
@@ -38,6 +44,7 @@
      *   'stall'         - playback stopped mid-way and no data is arriving
      *   'error'         - the element raised a media error
      *   'hls'           - hls.js gave up after its own in-place recovery
+     *   'no-frames'     - the clock advances but no decoded video frame appears
      *
      * Actions use the player's existing reload paths: reconnect at the current
      * position on the same route (HLS rebuild, ?start= reload, or raw-file reload
@@ -56,6 +63,11 @@
             this._healthySince = 0;
             this._label = '';
             this._destroyed = false;
+            this._frameGen = 0;
+            this._frameTimer = null;
+            this._frameCallbackId = null;
+            this._frameSeen = false;
+            this._history = [];
 
             const v = player.video;
             this._onPlaying = () => this.onPlaying();
@@ -68,6 +80,39 @@
             v.addEventListener('timeupdate', this._onTime);
             v.addEventListener('waiting', this._onWaiting);
             v.addEventListener('error', this._onError);
+            // A hidden tab can advance the clock without presenting frames;
+            // resume the first-frame check when it becomes visible again.
+            this._onVisibility = () => {
+                if (this._destroyed || typeof document === 'undefined') return;
+                if (document.visibilityState === 'visible'
+                        && !this.player.video.paused && !this._frameSeen) {
+                    this._armFrameWatchdog();
+                }
+            };
+            if (typeof document !== 'undefined' && document.addEventListener) {
+                document.addEventListener('visibilitychange', this._onVisibility);
+            }
+        }
+
+        // ── history / diagnostics ───────────────────────────────────────
+
+        /** Bounded recovery timeline included in a failure report. */
+        _record(event) {
+            const entry = Object.assign({ at: Date.now() }, event || {});
+            this._history.push(entry);
+            while (this._history.length > 30) this._history.shift();
+        }
+
+        /** Immutable-ish state snapshot for PlayerFailureReporter. */
+        snapshot() {
+            return {
+                state: this.state,
+                attempts: this.attempts,
+                escalated: this.escalated,
+                label: this._label,
+                frameSeen: this._frameSeen,
+                history: this._history.slice()
+            };
         }
 
         // ── inputs ─────────────────────────────────────────────────────
@@ -90,6 +135,13 @@
                     window.Toast.info('Server is preparing your video, please wait...');
                 }
             }, PREPARING_TOAST_MS);
+            this._armFrameWatchdog();
+            this._record({
+                event: 'begin',
+                label: this._label,
+                videoId: this.player.videoId != null ? String(this.player.videoId) : null,
+                needsTranscode: this.player.needsTranscode === true
+            });
             dbg('[Recovery] begin', label, 'attempts', this.attempts);
         }
 
@@ -103,6 +155,7 @@
         /** Stop watching (the caller is tearing the source down itself). */
         cancel() {
             this._clearTimers();
+            this._clearFrameWatchdog();
             if (this.state !== 'failed') this.state = 'idle';
         }
 
@@ -111,16 +164,30 @@
          * was skipped during a pause, or a start that waited for a gesture).
          */
         onPlay() {
-            if (this._destroyed || this.state !== 'idle') return;
+            if (this._destroyed) return;
+            if (this.state !== 'idle') {
+                // A viewer who paused during the first-frame window gets the check
+                // re-armed when playback resumes.
+                if (!this._frameSeen && !this._frameTimer) this._armFrameWatchdog();
+                return;
+            }
             if (!this.player.video.getAttribute('src') && !this.player._hlsInstance) return;
             this.begin(this._label || 'resume');
         }
 
         onPlaying() {
             if (this._destroyed) return;
+            const was = this.state;
             this._clearTimers();
             this.state = 'playing';
+            if (was !== 'playing') {
+                this._record({ event: 'playing', t: this.player.video ? this.player.video.currentTime : null });
+            }
             if (!this._healthySince) this._healthySince = Date.now();
+            // `playing` means the clock runs, not that a frame was decoded. The
+            // first-frame check started in begin() still owns the black-player
+            // decision; re-arm it only when a pause skipped that window.
+            if (!this._frameSeen && !this._frameTimer) this._armFrameWatchdog();
             if (typeof this.player._hideLoading === 'function') this.player._hideLoading();
         }
 
@@ -173,6 +240,7 @@
             const p = this.player;
             if (this._destroyed || p._destroyed || this.state === 'failed') return;
             this._clearTimers();
+            this._clearFrameWatchdog();
             if (p._userPaused) {
                 // The viewer paused: never reload under them. Watch again on play.
                 dbg('[Recovery] ' + kind + ' while user-paused - not recovering');
@@ -188,6 +256,21 @@
             });
             console.warn('[Recovery] ' + kind + ' on ' + (this._label || 'stream') + ' -> ' + action
                 + (action === 'fail' ? '' : ' (attempt ' + (this.attempts + 1) + '/' + MAX_ATTEMPTS + ')'));
+            const pos = typeof p._currentAbsolutePosition === 'function' ? p._currentAbsolutePosition() : 0;
+            const failure = {
+                kind: kind,
+                action: action,
+                attempts: this.attempts,
+                attemptNumber: this.attempts + 1,
+                escalated: this.escalated || action === 'escalate',
+                label: this._label,
+                position: pos,
+                at: Date.now()
+            };
+            this._record({ event: 'fail', kind: kind, action: action, attempts: failure.attempts,
+                escalated: failure.escalated, label: failure.label, position: pos });
+            p._lastFailure = failure;
+            if (action === 'escalate' || action === 'fail') this._reportFailure(failure);
             if (action === 'fail') {
                 this.state = 'failed';
                 // A quality the viewer just picked that never played must not become
@@ -209,7 +292,6 @@
             }
             this.attempts++;
             this.state = 'recovering';
-            const pos = typeof p._currentAbsolutePosition === 'function' ? p._currentAbsolutePosition() : 0;
             if (action === 'reconnect') {
                 if (window.Toast) window.Toast.warning('Playback stalled - reconnecting...');
                 this._reconnect(pos);
@@ -226,12 +308,17 @@
          */
         static decide(kind, s) {
             if (s.attempts >= s.maxAttempts) return 'fail';
-            // A source that never started, or HLS that gave up after its own
-            // in-place recovery, is a compatibility problem: retrying the same
-            // route only repeats it.
-            if (kind === 'start-timeout' || kind === 'hls') {
-                if (!s.canEscalate || s.escalated) return 'fail';
-                return 'escalate';
+            // A source that never started, HLS that gave up after its own
+            // in-place recovery, or a clock that advances with no decoded frame
+            // is a compatibility problem: retrying the same route only repeats it.
+            if (kind === 'start-timeout' || kind === 'hls' || kind === 'no-frames') {
+                if (!s.canEscalate) return 'fail';
+                // A server transcode that yields no frames gets one reconnect
+                // before the H.264 escalation: the writer may simply have failed.
+                if (kind === 'no-frames' && s.serverTranscoded && s.attempts === 0) {
+                    return 'reconnect';
+                }
+                return s.escalated ? 'fail' : 'escalate';
             }
             // An error on a copied/remuxed stream usually means this browser cannot
             // decode it; a server transcode is retried once at the same place first.
@@ -241,6 +328,17 @@
             // 'stall', or an error on a transcoded stream: reconnect first, then escalate.
             if (s.attempts === 0 || s.escalated || !s.canEscalate) return 'reconnect';
             return 'escalate';
+        }
+
+        /** Send one diagnostic dump to the server; must never break recovery. */
+        _reportFailure(failure) {
+            const p = this.player;
+            if (!p || !p.failureReporter || typeof p.failureReporter.report !== 'function') return;
+            try {
+                p.failureReporter.report(failure.kind, failure.action, failure);
+            } catch (e) {
+                console.error('[Recovery] Could not hand the failure to the reporter:', e);
+            }
         }
 
         // ── actions ────────────────────────────────────────────────────
@@ -287,8 +385,59 @@
         _escalate(pos) {
             const p = this.player;
             p._fallbackInProgress = false;
+            // Chromium cannot start the server's growing fragmented MP4 through a
+            // plain <video src>; the normal transcode route is HLS for that reason.
+            // When this escalation is not itself recovering from a failed HLS
+            // session, rebuild the forced transcode as HLS so a direct HEVC copy
+            // that produced a black picture actually recovers. Firefox keeps the
+            // progressive route; it demuxes the same output correctly.
+            const isFirefox = /Firefox\//i.test(navigator.userAgent || '');
+            const canUseHls = !isFirefox
+                && !p._hlsInstance && !p._hlsSessionId && !p._hlsSessionPending
+                && p.streamMgr && typeof p.streamMgr.initLocalHlsStream === 'function';
+            if (canUseHls) {
+                this._startHlsEscalation(pos);
+                return;
+            }
             p.streamMgr.fallbackToDirectStream(pos, pos);
             // fallbackToDirectStream assigns the source and calls begin('fallback').
+        }
+
+        /** Start the forced transcode on the HLS route, loading hls.js first. */
+        _startHlsEscalation(pos) {
+            const p = this.player;
+            const escalationVideoId = p.videoId;
+            const start = Number.isFinite(pos) && pos > 0 ? pos : 0;
+            const startHls = () => {
+                if (this._destroyed || p._destroyed || p.videoId !== escalationVideoId) return;
+                if (typeof Hls === 'undefined' || !Hls.isSupported()) {
+                    p.streamMgr.fallbackToDirectStream(start, start);
+                    return;
+                }
+                p.streamMgr.disableClientCodecs();
+                p.needsTranscode = true;
+                p._canNativeHevc = false;
+                p._canNativeAv1 = false;
+                p.streamStartOffset = start;
+                p.initialResumeTime = 0;
+                p.lastKnownGoodPosition = 0;
+                p._hasPlayedData = false;
+                p.streamMgr.initLocalHlsStream(start);
+            };
+            if (typeof Hls !== 'undefined' && Hls.isSupported()) {
+                startHls();
+                return;
+            }
+            if (typeof window.ensureHlsLoaded === 'function') {
+                window.ensureHlsLoaded().then(startHls).catch((e) => {
+                    console.error('[Recovery] hls.js unavailable for the escalation; using the progressive route', e);
+                    if (!this._destroyed && !p._destroyed && p.videoId === escalationVideoId) {
+                        p.streamMgr.fallbackToDirectStream(start, start);
+                    }
+                });
+                return;
+            }
+            p.streamMgr.fallbackToDirectStream(start, start);
         }
 
         // ── timers ─────────────────────────────────────────────────────
@@ -341,6 +490,108 @@
             this.fail('start-timeout');
         }
 
+        /**
+         * Arms a one-shot check that the source presents a decoded video frame.
+         * `playing` and an advancing currentTime are not proof of video: a
+         * copy the GPU cannot decode (the Windows Chromium HEVC false positive)
+         * keeps audio and the clock running over a black picture and raises no
+         * media error. requestVideoFrameCallback is the authoritative signal;
+         * frame counters cover engines that expose them without the callback.
+         */
+        _armFrameWatchdog() {
+            this._clearFrameWatchdog();
+            const p = this.player;
+            const v = p && p.video;
+            if (!v) return;
+            // Live/external sources have their own loaders and may be audio-only.
+            // iOS has its own native-HLS first-frame watchdog and no usable MSE.
+            if (p.externalUrl || p._isLive) return;
+            if (p.utils && typeof p.utils.isIOS === 'function' && p.utils.isIOS()) return;
+            const gen = ++this._frameGen;
+            this._frameSeen = false;
+            // A callback can fire for the frame still displayed from the previous
+            // source; only accept one from the source this watchdog owns.
+            const srcAtArm = v.src;
+            const hasRvfc = typeof v.requestVideoFrameCallback === 'function';
+            if (hasRvfc) {
+                this._frameCallbackId = v.requestVideoFrameCallback(() => {
+                    this._frameCallbackId = null;
+                    if (this._destroyed || gen !== this._frameGen) return;
+                    if (srcAtArm && v.src !== srcAtArm) return;
+                    this._frameSeen = true;
+                    this._clearFrameTimer();
+                });
+            }
+            this._frameTimer = setTimeout(() => {
+                this._frameTimer = null;
+                this._checkFirstFrame(gen, hasRvfc);
+            }, FRAME_DEADLINE_MS);
+        }
+
+        /** Decide whether the source has actually decoded video by the deadline. */
+        _checkFirstFrame(gen, hasRvfc) {
+            if (this._destroyed || gen !== this._frameGen || this._frameSeen) return;
+            if (this.state === 'failed' || this.state === 'idle') return;
+            // Hidden tabs may throttle rendering and never present a frame.
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            const p = this.player;
+            const v = p && p.video;
+            if (!v || v.paused || v.ended) return;
+            // A seek or an unfinished buffer is not a decoder verdict yet; check
+            // again once the element has data instead of losing the watchdog.
+            if (v.seeking || v.readyState < 2) { this._retryFrameCheck(gen, hasRvfc); return; }
+            // Audio-only progress does not count; wait for a real position.
+            if (!(v.currentTime > 1)) { this._retryFrameCheck(gen, hasRvfc); return; }
+            let frames = null;
+            try {
+                if (typeof v.getVideoPlaybackQuality === 'function') {
+                    const q = v.getVideoPlaybackQuality();
+                    frames = q ? q.totalVideoFrames : null;
+                }
+            } catch (e) {
+                console.warn('[Recovery] Could not read the video frame counter:', e);
+            }
+            if (frames !== null && frames !== undefined && frames > 0) {
+                this._frameSeen = true;
+                return;
+            }
+            // Without rVFC or a frame counter, videoWidth is the only signal a
+            // browser gives us. Do not guess when it reports a decoded size.
+            if (!hasRvfc && (frames === null || frames === undefined) && v.videoWidth > 0) {
+                this._frameSeen = true;
+                return;
+            }
+            console.warn('[Recovery] ' + (this._label || 'stream') +
+                ' advanced to ' + v.currentTime.toFixed(1) + 's without a decoded video frame' +
+                ' (vw=' + v.videoWidth + ', frames=' + frames + ')');
+            this.fail('no-frames');
+        }
+
+        _retryFrameCheck(gen, hasRvfc) {
+            if (this._destroyed || gen !== this._frameGen || this._frameSeen) return;
+            this._clearFrameTimer();
+            this._frameTimer = setTimeout(() => {
+                this._frameTimer = null;
+                this._checkFirstFrame(gen, hasRvfc);
+            }, 3000);
+        }
+
+        _clearFrameTimer() {
+            if (this._frameTimer) { clearTimeout(this._frameTimer); this._frameTimer = null; }
+        }
+
+        _clearFrameWatchdog() {
+            this._clearFrameTimer();
+            const v = this.player && this.player.video;
+            if (this._frameCallbackId != null && v && typeof v.cancelVideoFrameCallback === 'function') {
+                try { v.cancelVideoFrameCallback(this._frameCallbackId); } catch (e) {
+                    console.warn('[Recovery] cancelVideoFrameCallback failed (source already detached):', e);
+                }
+            }
+            this._frameCallbackId = null;
+            this._frameGen++;
+        }
+
         _clearTimers() {
             if (this._timer) { clearTimeout(this._timer); this._timer = null; }
             if (this._toastTimer) { clearTimeout(this._toastTimer); this._toastTimer = null; }
@@ -349,6 +600,10 @@
         destroy() {
             this._destroyed = true;
             this._clearTimers();
+            this._clearFrameWatchdog();
+            if (typeof document !== 'undefined' && document.removeEventListener && this._onVisibility) {
+                document.removeEventListener('visibilitychange', this._onVisibility);
+            }
             const v = this.player && this.player.video;
             if (v) {
                 v.removeEventListener('play', this._onPlay);

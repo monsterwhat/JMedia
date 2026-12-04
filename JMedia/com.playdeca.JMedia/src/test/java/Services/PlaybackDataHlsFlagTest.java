@@ -25,7 +25,7 @@ public class PlaybackDataHlsFlagTest {
         return new VideoService.PlaybackData(
                 new Video(), 0.0, false, false,
                 null, null, null, null,
-                false, false, false, "simple",
+                false, false, false,
                 new ArrayList<>(), 0, "", false, null, null,
                 new LinkedHashMap<>(), hlsStreaming);
     }

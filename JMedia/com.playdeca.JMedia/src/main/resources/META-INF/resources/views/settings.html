@@ -566,6 +566,10 @@
                         #activity .button.is-small { border-radius: 8px; }
                         #activity .act-encoder { display: flex; flex-wrap: wrap; gap: .4rem; }
                         #activity .act-encoder .act-pill { font-weight: 500; }
+                        #activity .act-dump { max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .64rem; line-height: 1.35; background: var(--card-background); border: 1px solid var(--glass-border); border-radius: 8px; padding: .6rem; margin: .35rem 0 0; color: var(--standard-text-dim); }
+                        #activity .act-failure-error { font-size: .7rem; color: #b34242; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                        [data-theme="dark"] #activity .act-failure-error { color: #ff9b9b; }
+                        #activity .act-failure details summary { cursor: pointer; color: var(--link-color, #357bbd); font-size: .68rem; }
                     </style>
 
                     <div class="act-card">
@@ -618,6 +622,22 @@
                             </table>
                         </div>
                         <div class="act-pager" id="activityHistoryPager"></div>
+                    </div>
+
+                    <div class="act-card">
+                        <div class="act-head">
+                            <div><h6 class="act-title">Player Failures</h6>
+                                <p class="act-sub" id="activityFailuresSummary">Recent diagnostics sent by the video player</p></div>
+                            <button class="button is-small is-link is-light" onclick="window.ActivityDashboard && window.ActivityDashboard.refreshFailures()">
+                                <i class="pi pi-refresh mr-1"></i>Refresh</button>
+                        </div>
+                        <div id="activityFailuresError" style="display:none" class="notification is-danger is-light"></div>
+                        <div class="act-table-wrap">
+                            <table class="act-table">
+                                <thead><tr><th>When</th><th>User</th><th>Video</th><th>Failure</th><th>Browser</th></tr></thead>
+                                <tbody id="activityFailuresBody"></tbody>
+                            </table>
+                        </div>
                     </div>
 
                     <div class="act-card">

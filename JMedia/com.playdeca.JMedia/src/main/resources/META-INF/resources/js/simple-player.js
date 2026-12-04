@@ -185,6 +185,9 @@ if (typeof window.SimplePlayer === 'undefined') {
             this.mediaSession = window.PlayerMediaSession ? new window.PlayerMediaSession(this) : null;
             // The one place that decides when playback has failed and how to recover.
             this.recovery = window.PlayerRecovery ? new window.PlayerRecovery(this) : null;
+            // Client-side failure dump: only the browser knows a decoder rendered
+            // no frames while the server-side stream looked healthy.
+            this.failureReporter = window.PlayerFailureReporter ? new window.PlayerFailureReporter(this) : null;
 
             window.currentPlayerInstance = this;
             window.player = this;

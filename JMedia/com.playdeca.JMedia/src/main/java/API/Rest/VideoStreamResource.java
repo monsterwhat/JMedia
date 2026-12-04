@@ -173,7 +173,7 @@ public class VideoStreamResource {
 
     private String getMimeType(String filename) {
         if (filename == null) return "video/mp4";
-        String lower = filename.toLowerCase();
+        String lower = filename.toLowerCase(java.util.Locale.ROOT);
         if (lower.endsWith(".mp4")) return "video/mp4";
         if (lower.endsWith(".mkv")) return "video/x-matroska";
         if (lower.endsWith(".webm")) return "video/webm";
@@ -183,6 +183,33 @@ public class VideoStreamResource {
         if (lower.endsWith(".flv")) return "video/x-flv";
         if (lower.endsWith(".m4v")) return "video/x-m4v";
         if (lower.endsWith(".ts")) return "video/mp2t";
+        return "video/mp4";
+    }
+
+    /**
+     * True for containers a browser can demux from a raw progressive response.
+     * MKV, AVI, WMV and FLV must go through the remux/transcode path even when
+     * the file happens to have its index at the front.
+     */
+    static boolean isDirectPlayableContainer(String filename) {
+        if (filename == null) return false;
+        String lower = filename.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov");
+    }
+
+    /**
+     * MIME type for a raw progressive stream. The player URL always ends in
+     * .mp4, and Chromium treats the legacy {@code video/x-m4v} and
+     * {@code video/quicktime} names as H.264/AAC-only: serving HEVC or AV1
+     * under them makes Chrome reject a file it can actually decode. MP4, M4V
+     * and MOV are all ISO base media here, so they are all served as
+     * {@code video/mp4}. The download endpoint keeps the original type.
+     */
+    static String getStreamMimeType(String filename) {
+        if (filename == null) return "video/mp4";
+        String lower = filename.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mov")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
         return "video/mp4";
     }
 
@@ -211,10 +238,13 @@ public class VideoStreamResource {
      * machines without the OS Dolby codec), and when no specific audio track or
      * quality is requested.
      */
-    private boolean servesRawFile(Models.Video.Video video, String userAgent, boolean isFastStart,
-                                  boolean transcodeNeeded, int qualityHeight, int audioTrackIndex,
-                                  String audioCodecsParam) {
+    private boolean servesRawFile(Models.Video.Video video, File videoFile, String userAgent,
+                                  boolean isFastStart, boolean transcodeNeeded, int qualityHeight,
+                                  int audioTrackIndex, String audioCodecsParam) {
         if (qualityHeight > 0 || !isFastStart || transcodeNeeded || audioTrackIndex >= 0) {
+            return false;
+        }
+        if (!isDirectPlayableContainer(videoFile != null ? videoFile.getName() : null)) {
             return false;
         }
         if (parseSourceHeight(video.resolution) <= 0) {
@@ -265,7 +295,7 @@ public class VideoStreamResource {
         String outputCodec = transcodingService.resolveOutputCodec(
                 video, userAgent, clientCodecs, qualityHeight, isTruthy(forceTranscodeParam));
         boolean transcodeNeeded = !TranscodingService.CODEC_COPY.equals(outputCodec);
-        boolean raw = servesRawFile(video, userAgent, isFastStart, transcodeNeeded, qualityHeight,
+        boolean raw = servesRawFile(video, videoFile, userAgent, isFastStart, transcodeNeeded, qualityHeight,
                 audioTrackIndex, audioCodecsParam);
         return Response.ok(raw ? "{\"mode\":\"direct\"}" : "{\"mode\":\"stream\"}").build();
     }
@@ -391,7 +421,7 @@ public class VideoStreamResource {
 
         if (qualityHeight <= 0) {
             int sourceHeight = parseSourceHeight(video.resolution);
-            if (servesRawFile(video, userAgent, isFastStart, transcodeNeeded, qualityHeight,
+            if (servesRawFile(video, videoFile, userAgent, isFastStart, transcodeNeeded, qualityHeight,
                     audioTrackIndex, audioCodecsParam)) {
                 // Faststart + natively playable codec → serve directly at source
                 // resolution. No re-encoding to downscale is CPU-intensive and
@@ -1533,7 +1563,7 @@ public class VideoStreamResource {
                             .header("Content-Range", "bytes */" + fileLength)
                             .header("Content-Length", "0")
                     .header("Accept-Ranges", "bytes")
-                    .header("Content-Type", getMimeType(videoFile.getName()))
+                    .header("Content-Type", getStreamMimeType(videoFile.getName()))
                     .build();
                 }
             } catch (Exception e) {
@@ -1552,7 +1582,7 @@ public class VideoStreamResource {
         long contentLength = end - start + 1;
         final long finalStart = start;
         final long finalContentLength = contentLength;
-        final String mimeType = getMimeType(videoFile.getName());
+        final String mimeType = getStreamMimeType(videoFile.getName());
 
         StreamingOutput streamingOutput = output -> {
             try (RandomAccessFile raf = new RandomAccessFile(videoFile, "r")) {

@@ -7,9 +7,12 @@
         timer: null,
         inFlight: false,
         historyInFlight: false,
+        failuresInFlight: false,
+        failuresTimer: null,
         snapshot: null,
         clients: [],
         history: [],
+        failures: [],
         page: { sessions: 1, clients: 1, history: 1 }
     };
 
@@ -407,6 +410,69 @@
         renderPager('activityHistoryPager', 'history', state.history.length);
     }
 
+    function failureRow(entry) {
+        const report = entry.report || {};
+        const media = report.media || {};
+        const error = entry.errorMessage ||
+            (media.error && media.error.message) || '';
+        const failure = (entry.kind || report.kind || 'failure') +
+            (entry.action ? ' \u00b7 ' + entry.action : '');
+        const title = entry.title || report.title ||
+            (entry.videoId ? 'Video ' + entry.videoId : '\u2014');
+        const dump = JSON.stringify(Object.keys(report).length ? report : entry, null, 2);
+        const when = entry.receivedAt ? new Date(entry.receivedAt).toLocaleString() : '\u2014';
+        return '<tr class="act-failure"><td class="act-nowrap">' + esc(when) + '</td><td>' +
+            esc(entry.username || '\u2014') +
+            (entry.profileId != null ? '<div class="act-dim">profile ' + esc(entry.profileId) + '</div>' : '') +
+            '</td><td class="act-item"><div class="act-strong" title="' + escAttr(title) + '">' +
+            esc(title) + '</div><div class="act-dim">video ' + esc(entry.videoId || '\u2014') + '</div></td>' +
+            '<td><div class="act-strong">' + esc(failure) + '</div><div class="act-failure-error" title="' +
+            escAttr(error) + '">' + esc(error || '\u2014') + '</div>' +
+            '<details><summary>Dump</summary><pre class="act-dump">' + esc(dump) + '</pre></details></td>' +
+            '<td class="act-item"><div class="act-strong">' + esc(shortUa(entry.userAgent)) + '</div>' +
+            '<div class="act-dim">' + esc(entry.clientIp || '\u2014') + '</div></td></tr>';
+    }
+
+    function renderFailures() {
+        const body = document.getElementById('activityFailuresBody');
+        if (!body) return;
+        const rows = state.failures || [];
+        body.innerHTML = rows.length
+            ? rows.slice(0, 20).map(failureRow).join('')
+            : '<tr><td colspan="5" class="act-empty">No player failure reports yet</td></tr>';
+        const summary = document.getElementById('activityFailuresSummary');
+        if (summary) {
+            summary.textContent = rows.length + ' report' + (rows.length === 1 ? '' : 's') +
+                ' \u00b7 stored on the server \u00b7 newest first';
+        }
+    }
+
+    function loadFailures() {
+        if (state.failuresInFlight) return;
+        state.failuresInFlight = true;
+        const error = document.getElementById('activityFailuresError');
+        fetch('/api/admin/activity/player-failures?limit=20', {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+        }).then(function (json) {
+            if (error) error.style.display = 'none';
+            state.failures = (json && json.data) || [];
+            renderFailures();
+        }).catch(function (err) {
+            console.error('[Activity] player failure load failed:', err);
+            if (error) {
+                error.textContent = 'Could not load player failures: ' +
+                    (err && err.message ? err.message : err);
+                error.style.display = 'block';
+            }
+        }).finally(function () {
+            state.failuresInFlight = false;
+        });
+    }
+
     function renderAudit(entries) {
         const el = document.getElementById('activityAuditBody');
         if (!el) return;
@@ -532,13 +598,21 @@
         bindStopHandlers();
         tick();
         loadHistory();
+        loadFailures();
         state.timer = setInterval(tick, 5000);
+        state.failuresTimer = setInterval(function () {
+            if (isVisible()) loadFailures();
+        }, 30000);
     }
 
     function stop() {
         if (state.timer) {
             clearInterval(state.timer);
             state.timer = null;
+        }
+        if (state.failuresTimer) {
+            clearInterval(state.failuresTimer);
+            state.failuresTimer = null;
         }
     }
 
@@ -548,6 +622,7 @@
         stop: stop,
         stopSession: stopAction,
         page: page,
-        history: loadHistory
+        history: loadHistory,
+        refreshFailures: loadFailures
     };
 })(window);

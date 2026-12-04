@@ -1,5 +1,6 @@
 package API.Rest;
 
+import API.ApiResponse;
 import Controllers.VideoController;
 import Models.Settings.Profile;
 import Models.Settings.Session;
@@ -7,31 +8,47 @@ import Models.Settings.User;
 import Models.Video.ProfileSessionState;
 import Models.Video.Video;
 import Models.Video.VideoState;
+import Services.PlayerFailureService;
 import Services.ProfileService;
 import Services.ProfileSessionStateService;
 import Services.SessionService;
 import Services.UserService;
 import Services.VideoStateService;
+import Utils.IpResolutionUtils;
 import io.smallrye.common.annotation.Blocking;
+import io.vertx.core.http.HttpServerRequest;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Path("/api/video/playback")
 @Produces(MediaType.APPLICATION_JSON)
 public class VideoPlaybackAPI {
 
+    private static final Logger LOG = LoggerFactory.getLogger(VideoPlaybackAPI.class);
+
     @Inject
     private VideoController videoController;
+
+    @Inject
+    private PlayerFailureService playerFailureService;
+
+    @Inject
+    private HttpServerRequest vertxRequest;
 
     @Inject
     private VideoStateService videoStateService;
@@ -305,6 +322,59 @@ public class VideoPlaybackAPI {
         } catch (Exception e) {
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                        .entity("{\"success\":false,\"error\":\"Internal server error\"}").build();
+        }
+    }
+
+    /**
+     * Client-side player failure dump. The player cannot report a decoder that
+     * shows a black picture while the server believes the stream is healthy, so
+     * it sends the media state, recovery history, browser capabilities and
+     * recent resource timings. Stored by {@link PlayerFailureService} for the
+     * admin Activity board.
+     */
+    @POST
+    @Path("/failure")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Blocking
+    public Response reportPlayerFailure(Map<String, Object> body,
+                                        @QueryParam("profileId") Long profileId,
+                                        @Context HttpHeaders headers,
+                                        @Context ContainerRequestContext requestContext) {
+        User user = currentUser(headers);
+        if (user == null) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(ApiResponse.error("Authentication required")).build();
+        }
+        if (profileId == null && body != null && body.get("profileId") != null) {
+            try {
+                profileId = Long.parseLong(String.valueOf(body.get("profileId")));
+            } catch (NumberFormatException e) {
+                LOG.debug("Player failure report carried a non-numeric profileId: {}", body.get("profileId"));
+            }
+        }
+        Response denied = requireProfileAccess(profileId, user);
+        if (denied != null) return denied;
+        if (body == null || body.isEmpty()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(ApiResponse.error("Failure report body required")).build();
+        }
+        String clientIp = null;
+        try {
+            clientIp = IpResolutionUtils.getClientIp(requestContext, vertxRequest);
+        } catch (RuntimeException e) {
+            LOG.warn("Player failure: could not resolve the client IP for user {}: {}", user.id, e.getMessage());
+        }
+        try {
+            Map<String, Object> stored = playerFailureService.record(
+                    user, profileId, body, clientIp, headers.getHeaderString("User-Agent"));
+            return Response.ok(ApiResponse.success(Map.of(
+                    "id", stored.get("id"),
+                    "receivedAt", stored.get("receivedAt")))).build();
+        } catch (RuntimeException e) {
+            LOG.error("Player failure report could not be stored for user={} profile={} video={}: {}",
+                    user.id, profileId, body.get("videoId"), e.getMessage(), e);
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                    .entity(ApiResponse.error("Could not store the failure report")).build();
         }
     }
 
