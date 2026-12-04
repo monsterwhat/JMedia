@@ -74,15 +74,49 @@
         });
 
         // A frozen element fires no waiting event when the main thread is the
-        // problem: timeupdate simply stops arriving. Measure the gap.
-        var lastTick = 0;
+        // problem. Measure how long the media clock has actually been still,
+        // not the gap between timeupdate callbacks: browsers throttle that
+        // event to ~1.5-2 s under normal load, and a pause/resume used to look
+        // like a freeze. Reset the probe on every state transition that stops
+        // or restarts the clock.
+        var lastMediaTime = video.currentTime || 0;
+        var lastAdvanceAt = 0;
+        var armFreezeProbe = function () {
+            lastMediaTime = video.currentTime || 0;
+            lastAdvanceAt = performance.now();
+        };
+        ['play', 'pause', 'seeking', 'seeked', 'waiting', 'stalled',
+            'loadedmetadata', 'ratechange', 'ended'].forEach(function (type) {
+            video.addEventListener(type, armFreezeProbe);
+        });
         video.addEventListener('timeupdate', function () {
             var now = performance.now();
-            if (lastTick && !video.paused && !video.seeking && now - lastTick > 1500) {
-                var entry = push(video, 'judder', { gapMs: Math.round(now - lastTick) });
-                console.warn('[VideoPlayer] playback froze for ' + entry.gapMs + ' ms', entry);
+            var t = video.currentTime || 0;
+            if (video.paused || video.seeking) {
+                armFreezeProbe();
+                return;
             }
-            lastTick = now;
+            if (!lastAdvanceAt) {
+                armFreezeProbe();
+                return;
+            }
+            // Timeupdate callbacks may be sparse while the clock is moving; only
+            // a media clock that has not moved for several seconds is a freeze.
+            if (Math.abs(t - lastMediaTime) >= 0.05) {
+                lastMediaTime = t;
+                lastAdvanceAt = now;
+                return;
+            }
+            if (now - lastAdvanceAt > 4000) {
+                var entry = push(video, 'judder', {
+                    gapMs: Math.round(now - lastAdvanceAt),
+                    mediaTime: t
+                });
+                console.warn('[VideoPlayer] playback froze for ' + entry.gapMs + ' ms', entry);
+                // Report at most once per freeze window; a later timeupdate can
+                // prove the clock resumed and arm a fresh window.
+                lastAdvanceAt = now;
+            }
         });
     }
 

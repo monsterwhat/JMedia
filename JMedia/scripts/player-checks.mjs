@@ -142,6 +142,28 @@ function check(name, actual, expected) {
     }
 }
 
+// ── PlayerRecovery pause/stall guard ─────────────────────────────────────────
+{
+    const sandbox = makeSandbox();
+    load(sandbox, 'player/RecoveryController.js');
+    const player = {
+        video: {
+            paused: true, seeking: false,
+            addEventListener: () => {}, removeEventListener: () => {},
+        },
+        utils: { isIOS: () => false },
+        externalUrl: null, _isLive: false, _userPaused: true,
+    };
+    const recovery = new sandbox.PlayerRecovery(player);
+    recovery.state = 'playing';
+    let failedAs = null;
+    recovery.fail = (kind) => { failedAs = kind; };
+    recovery.onWaiting();
+    console.log('PlayerRecovery pause guard');
+    check('paused waiting does not enter buffering', recovery.state, 'playing');
+    check('paused waiting does not fail', failedAs, null);
+}
+
 // ── PlayerRecovery HLS escalation ────────────────────────────────────────────
 {
     const sandbox = makeSandbox();

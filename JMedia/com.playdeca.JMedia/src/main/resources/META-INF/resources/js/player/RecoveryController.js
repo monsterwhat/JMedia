@@ -207,11 +207,20 @@
 
         onWaiting() {
             if (this._destroyed || this.state !== 'playing') return;
+            // A pause can emit `waiting` before the `pause` event. Do not start a
+            // stall clock for a source the viewer just stopped.
+            if (this.player._userPaused || this.player.video.paused) return;
             this.state = 'buffering';
             this._healthySince = 0;
             this._armWindow(STALL_DEADLINE_MS, () => {
                 if (this.state !== 'buffering') return;
                 const p = this.player;
+                // The viewer may have paused during the stall window; that is not
+                // a freeze and must not trigger the "Playback stalled" reload.
+                if (p._userPaused || p.video.paused || p.video.seeking) {
+                    this.state = 'idle';
+                    return;
+                }
                 if (!p._hasPlayedData || !(p.lastKnownGoodPosition > 0)) return;
                 this.fail('stall');
             });
@@ -270,7 +279,9 @@
             this._record({ event: 'fail', kind: kind, action: action, attempts: failure.attempts,
                 escalated: failure.escalated, label: failure.label, position: pos });
             p._lastFailure = failure;
-            if (action === 'escalate' || action === 'fail') this._reportFailure(failure);
+            // Report every recovery decision, including a reconnect. A decode
+            // error that a reconnect repairs still needs its browser-side dump.
+            this._reportFailure(failure);
             if (action === 'fail') {
                 this.state = 'failed';
                 // A quality the viewer just picked that never played must not become
