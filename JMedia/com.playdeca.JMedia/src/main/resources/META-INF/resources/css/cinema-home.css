@@ -1939,6 +1939,130 @@ html, body {
   display: block;
 }
 
+/* ============================================================
+   Full settings fragment embedded in the video settings dialog
+   (mirrors the music dock settings dialog).
+   ============================================================ */
+#settings-modal {
+  height: 85vh;
+}
+
+#settings-modal .cinema-modal-content,
+#settings-modal .cinema-settings-layout {
+  height: 100%;
+  min-height: 0;
+}
+
+#settings-modal .cinema-settings-main {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+@media (min-width: 768px) {
+  #settings-modal .cinema-settings-nav {
+    max-height: 100%;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 767px) {
+  #settings-modal {
+    height: 90vh;
+  }
+}
+
+.cinema-settings-embed {
+  min-width: 0;
+}
+
+#settings-modal #settings-panel-embed.active {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.cinema-settings-loading,
+.cinema-settings-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 2rem 1rem;
+  color: var(--cinema-text-dim);
+  font-size: 0.875rem;
+}
+
+.cinema-settings-retry {
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: transparent;
+  color: var(--cinema-text);
+  border-radius: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  cursor: pointer;
+  font: inherit;
+}
+
+#cinemaSettingsContent .settings-main-wrapper {
+  overflow: visible !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+}
+
+#cinemaSettingsContent .standard-content {
+  overflow: visible !important;
+}
+
+#cinemaSettingsContent .settings-main {
+  max-width: 100% !important;
+  margin: 0 !important;
+}
+
+#cinemaSettingsContent .settings-main > h1.title,
+#cinemaSettingsContent #breadcrumb-nav {
+  display: none !important;
+}
+
+#cinemaSettingsContent .tab-content,
+#cinemaSettingsContent .tab-pane,
+#cinemaSettingsContent .glass-box {
+  height: auto !important;
+  max-height: none !important;
+}
+
+#cinemaSettingsContent .tab-pane,
+#cinemaSettingsContent .glass-box {
+  min-width: 0;
+}
+
+#cinemaSettingsContent table.table {
+  min-width: 640px;
+}
+
+#cinemaSettingsContent .table-container {
+  overflow-x: auto;
+}
+
+#cinemaSettingsContent .glass-box code,
+#cinemaSettingsContent .glass-box pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#cinemaSettingsContent #aiVideoGrid {
+  max-height: none !important;
+  overflow: visible !important;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)) !important;
+  gap: 0.75rem !important;
+}
+
+#cinemaSettingsContent #aiShowEpisodesGrid {
+  max-height: none !important;
+  overflow: visible !important;
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)) !important;
+  gap: 0.5rem !important;
+}
+
 .cinema-settings-section {
   display: flex;
   flex-direction: column;

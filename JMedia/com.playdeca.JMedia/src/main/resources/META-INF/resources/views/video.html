@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMedia">
-<link rel="stylesheet" href="/css/cinema-home.css?v=4">
+<link rel="stylesheet" href="/css/cinema-home.css?v=5">
 <link rel="stylesheet" href="/css/player-modal.css">
 <link rel="stylesheet" href="/css/episode-sidebar.css">
 <link rel="stylesheet" href="/css/subtitle-search-sidebar.css">
@@ -194,7 +194,7 @@
           <div class="cinema-settings-avatar"><i class="fa-solid fa-user"></i></div>
           <span class="cinema-settings-username" id="settings-username">User</span>
         </div>
-        <nav class="cinema-settings-nav">
+        <nav class="cinema-settings-nav" id="cinemaSettingsNav">
           <button class="cinema-settings-tab cinema-settings-nav-item active" data-tab="playback" data-click="switchSettingsTab:playback"><i class="fa-solid fa-forward"></i> <span>Playback</span></button>
 
           <button class="cinema-settings-tab cinema-settings-nav-item" data-tab="about" data-click="switchSettingsTab:about"><i class="fa-solid fa-circle-info"></i> <span>About</span></button>
@@ -280,6 +280,15 @@
   </div>
 </div>
 
+    <!-- Full app settings (same fragment as the music player dialog) -->
+    <div class="cinema-settings-panel cinema-settings-embed" id="settings-panel-embed">
+      <div class="cinema-settings-loading" id="cinemaSettingsLoading">
+        <i class="pi pi-spin pi-spinner"></i>
+        <span>Loading settings…</span>
+      </div>
+      <div id="cinemaSettingsContent"></div>
+    </div>
+
       </div>
     </div>
   </div>
@@ -320,7 +329,7 @@
 <script src="/js/cinema/collections.js?v=23"></script>
 <script src="/js/cinema/home.js?v=23"></script>
 <script src="/js/cinema/detail.js?v=23"></script>
-<script src="/js/cinema/settings.js?v=23"></script>
+<script src="/js/cinema/settings.js?v=24"></script>
 <script src="/js/cinema/player.js?v=23"></script>
 <script src="/js/cinema/sidebars.js?v=23"></script>
 <script src="/js/cinema/subtitles.js?v=23"></script>

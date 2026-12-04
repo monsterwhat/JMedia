@@ -6,6 +6,10 @@ function openSettingsModal() {
   document.getElementById('settings-modal').classList.add('active');
   document.body.style.overflow = 'hidden';
   loadSettings();
+  // The full Settings page is loaded on demand, exactly like the music
+  // player's settings dialog, so the video dialog exposes every section
+  // (library, import, playlists, users, activity, subtitles, sync, system).
+  loadEmbeddedSettings().then(buildEmbeddedSettingsTabs);
 }
 
 function closeSettingsModal() {
@@ -14,9 +18,167 @@ function closeSettingsModal() {
   document.body.style.overflow = '';
 }
 
+/* ============================================================
+   Embedded full-settings dialog (parity with the music player)
+   ============================================================ */
+var _cinemaSettingsLoaded = false;
+var _cinemaSettingsLoading = null;
+
+function embeddedSettingsTabItems() {
+  var items = document.querySelectorAll('#settingsSideTabs .nav-item[data-tab]');
+  var visible = [];
+  for (var i = 0; i < items.length; i++) {
+    if (window.getComputedStyle(items[i]).display === 'none') continue;
+    visible.push(items[i]);
+  }
+  return visible;
+}
+
+function buildEmbeddedSettingsTabs() {
+  var nav = document.getElementById('cinemaSettingsNav');
+  if (!nav) return;
+
+  var items = embeddedSettingsTabItems();
+  var ids = [];
+  for (var i = 0; i < items.length; i++) ids.push(items[i].getAttribute('data-tab'));
+  var signature = ids.join('|');
+
+  if (nav.dataset.embeddedSignature === signature) {
+    syncEmbeddedTabState();
+    return;
+  }
+
+  nav.querySelectorAll('.cinema-settings-tab[data-generated="1"]').forEach(function(btn) {
+    btn.remove();
+  });
+
+  items.forEach(function(item) {
+    var tab = item.getAttribute('data-tab');
+    if (!tab) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cinema-settings-tab cinema-settings-nav-item';
+    btn.setAttribute('data-tab', tab);
+    btn.setAttribute('data-generated', '1');
+    btn.setAttribute('data-click', 'switchSettingsTab:' + tab);
+
+    var icon = item.querySelector('i');
+    if (icon) btn.appendChild(icon.cloneNode(true));
+
+    var label = item.querySelector('span');
+    var span = document.createElement('span');
+    span.textContent = (label ? label.textContent : item.textContent || '').trim();
+    btn.appendChild(span);
+
+    nav.appendChild(btn);
+  });
+
+  nav.dataset.embeddedSignature = signature;
+  syncEmbeddedTabState();
+}
+
+function syncEmbeddedTabState() {
+  var embed = document.getElementById('settings-panel-embed');
+  var embedActive = !!(embed && embed.classList.contains('active'));
+  var active = document.querySelector('#settingsSideTabs .nav-item.active');
+  var activeTab = active ? active.getAttribute('data-tab') : null;
+  document.querySelectorAll('#cinemaSettingsNav .cinema-settings-tab[data-generated="1"]').forEach(function(btn) {
+    btn.classList.toggle('active', embedActive && btn.getAttribute('data-tab') === activeTab);
+  });
+}
+
+function loadEmbeddedSettings() {
+  if (_cinemaSettingsLoaded) return Promise.resolve();
+  if (_cinemaSettingsLoading) return _cinemaSettingsLoading;
+
+  var content = document.getElementById('cinemaSettingsContent');
+  if (!content) {
+    console.warn('[Cinema] embedded settings container is missing');
+    return Promise.resolve();
+  }
+
+  var loading = document.getElementById('cinemaSettingsLoading');
+  if (loading) loading.style.display = '';
+
+  _cinemaSettingsLoading = fetch('/views/settings.html?v=12', { credentials: 'same-origin' })
+    .then(function(res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.text();
+    })
+    .then(function(html) {
+      content.innerHTML = html;
+      if (loading) loading.style.display = 'none';
+
+      var init = (window.JMedia && window.JMedia.Settings && window.JMedia.Settings.initSettingsView)
+        || window.initSettingsView;
+      var initPromise = typeof init === 'function'
+        ? Promise.resolve(init.call(window.JMedia ? window.JMedia.Settings : null))
+        : Promise.resolve();
+
+      return initPromise
+        .catch(function(e) {
+          console.error('[Cinema] initSettingsView failed:', e);
+        })
+        .then(function() {
+          if (typeof window.initVideoSettingsView === 'function') {
+            try {
+              window.initVideoSettingsView();
+            } catch (e) {
+              console.error('[Cinema] initVideoSettingsView failed:', e);
+            }
+          }
+          _cinemaSettingsLoaded = true;
+          buildEmbeddedSettingsTabs();
+        });
+    })
+    .catch(function(e) {
+      console.error('[Cinema] failed to load embedded settings:', e);
+      if (loading) loading.style.display = 'none';
+      content.innerHTML = '<div class="cinema-settings-error">Failed to load settings.'
+        + ' <button type="button" class="cinema-settings-retry" data-click="reloadEmbeddedSettings">Retry</button></div>';
+    })
+    .then(function() {
+      _cinemaSettingsLoading = null;
+    });
+
+  return _cinemaSettingsLoading;
+}
+
+function reloadEmbeddedSettings() {
+  _cinemaSettingsLoaded = false;
+  _cinemaSettingsLoading = null;
+  var content = document.getElementById('cinemaSettingsContent');
+  if (content) content.innerHTML = '';
+  loadEmbeddedSettings().then(buildEmbeddedSettingsTabs);
+}
+
+function activateEmbeddedTab(tabName) {
+  var item = document.querySelector('#settingsSideTabs .nav-item[data-tab="' + tabName + '"]');
+  if (!item) {
+    console.warn('[Cinema] settings tab is missing:', tabName);
+    return;
+  }
+  item.click(); // Settings.js switches the .tab-pane and runs its loader
+  document.querySelectorAll('.cinema-settings-panel').forEach(function(p) { p.classList.remove('active'); });
+  var embed = document.getElementById('settings-panel-embed');
+  if (embed) embed.classList.add('active');
+  syncEmbeddedTabState();
+}
+
 function switchSettingsTab(tabName) {
+  var sharedItem = document.querySelector('#settingsSideTabs .nav-item[data-tab="' + tabName + '"]');
   document.querySelectorAll('.cinema-settings-tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.cinema-settings-panel').forEach(p => p.classList.remove('active'));
+
+  if (sharedItem) {
+    var tabBtn = document.querySelector('#cinemaSettingsNav .cinema-settings-tab[data-tab="' + tabName + '"]');
+    var embed = document.getElementById('settings-panel-embed');
+    if (tabBtn) tabBtn.classList.add('active');
+    if (embed) embed.classList.add('active');
+    loadEmbeddedSettings().then(function() { activateEmbeddedTab(tabName); });
+    return;
+  }
+
   const tab = document.querySelector(`.cinema-settings-tab[data-tab="${tabName}"]`);
   const panel = document.getElementById(`settings-panel-${tabName}`);
   if (tab) tab.classList.add('active');
