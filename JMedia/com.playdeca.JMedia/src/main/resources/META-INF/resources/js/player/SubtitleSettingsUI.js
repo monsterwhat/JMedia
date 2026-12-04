@@ -11,6 +11,15 @@
     window.PlayerSubtitleSettingsUI = class {
         constructor(player) {
             this.player = player;
+            this._overlayHome = null;
+            // Native fullscreen (and the CSS fallback) paints only the player
+            // container and its descendants. The settings overlay lives outside
+            // that container in the fragment, so it was invisible until the
+            // viewer left fullscreen. Move it into the fullscreen host while the
+            // dialog is open, and put it back afterwards.
+            this._onFullscreenChange = () => this._syncOverlayHost();
+            document.addEventListener('fullscreenchange', this._onFullscreenChange);
+            document.addEventListener('webkitfullscreenchange', this._onFullscreenChange);
 
             window.initializeSubtitleSettings = () => this.init();
             window.saveSubtitleSettings = () => this.save();
@@ -285,12 +294,73 @@
             this.toggle();
         }
 
+        /** The element that owns the viewport while fullscreen, if any. */
+        _fullscreenHost() {
+            const native = document.fullscreenElement || document.webkitFullscreenElement;
+            // A native <video> fullscreen root cannot contain HTML children.
+            if (native && native.tagName !== 'VIDEO') return native;
+            const container = this.player && this.player.container;
+            if (container && container.classList.contains('is-css-fullscreen')) return container;
+            return null;
+        }
+
+        /** Keep the open settings dialog inside the fullscreen element. */
+        _syncOverlayHost() {
+            const overlay = document.getElementById('subtitleSettingsOverlay');
+            if (!overlay) return;
+            const host = this._fullscreenHost();
+            if (host && !host.contains(overlay)) {
+                if (!this._overlayHome) {
+                    this._overlayHome = { parent: overlay.parentNode, next: overlay.nextSibling };
+                }
+                // The dialog is fixed to the viewport; make sure it is above the
+                // controls (which use z-index 2147483646 in CSS fullscreen).
+                // Absolute (not fixed) so the player container's overflow and
+                // stacking context cannot clip the dialog in native fullscreen.
+                overlay.style.position = 'absolute';
+                overlay.style.top = '0';
+                overlay.style.left = '0';
+                overlay.style.width = '100%';
+                overlay.style.height = '100%';
+                overlay.style.zIndex = '2147483647';
+                host.appendChild(overlay);
+                return;
+            }
+            if (!host && this._overlayHome) this._restoreOverlayHome();
+        }
+
+        _restoreOverlayHome() {
+            const overlay = document.getElementById('subtitleSettingsOverlay');
+            const home = this._overlayHome;
+            this._overlayHome = null;
+            if (!overlay) return;
+            if (home && home.parent && home.parent.isConnected) {
+                if (home.next && home.next.parentNode === home.parent) {
+                    home.parent.insertBefore(overlay, home.next);
+                } else {
+                    home.parent.appendChild(overlay);
+                }
+            }
+            overlay.style.removeProperty('position');
+            overlay.style.removeProperty('top');
+            overlay.style.removeProperty('left');
+            overlay.style.removeProperty('width');
+            overlay.style.removeProperty('height');
+            overlay.style.removeProperty('z-index');
+        }
+
         toggle() {
             const overlay = document.getElementById('subtitleSettingsOverlay');
             if (overlay) {
                 const isVisible = overlay.style.display !== 'none';
-                overlay.style.display = isVisible ? 'none' : 'flex';
-                if (!isVisible) this.init();
+                if (isVisible) {
+                    overlay.style.display = 'none';
+                    this._restoreOverlayHome();
+                } else {
+                    this._syncOverlayHost();
+                    overlay.style.display = 'flex';
+                    this.init();
+                }
             }
         }
     };
