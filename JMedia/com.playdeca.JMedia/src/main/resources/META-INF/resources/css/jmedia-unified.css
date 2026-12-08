@@ -4952,6 +4952,13 @@ input[type="range"]::-webkit-slider-thumb {
 #editVideoModal.modal.is-active {
     z-index: 2000 !important;
 }
+/* The Scan Videos dialog is created inside document.body while a settings
+   dialog may already be open (cinema settings z-index 201, music dock
+   settings z-index 1401). Bulma's .modal is only z-index 40, so without
+   this it renders behind the settings overlay and cannot be clicked. */
+#videoScanModal .modal.is-active {
+    z-index: 2000 !important;
+}
 /* Bulma's tab strip is a nowrap flex row inside a 246px scroll container, so on
    a phone Manual/AI pushed "Style" and "Upload" past the modal edge and the
    style screen was unreachable. Make the strip a wrapping 2x2 grid. */
