@@ -135,8 +135,34 @@ public class PlayerFailureService {
                 logSafe(entry.get("severity"), 40), logSafe(entry.get("trace"), 120),
                 logSafe(entry.get("errorMessage"), 500), clientIp, logSafe(userAgent, 180));
 
+        logDump(entry, report);
         append(entry);
         return entry;
+    }
+
+    /**
+     * Always write the complete client dump to the server log. The one-line
+     * summary cannot explain why a browser rejected a stream, and the JSONL
+     * store is not available while tailing the log during an incident. The
+     * report is serialized, so client-supplied text cannot forge log lines.
+     */
+    private void logDump(Map<String, Object> entry, Map<String, Object> report) {
+        Object id = entry.get("id");
+        String dump;
+        try {
+            dump = mapper.writeValueAsString(report);
+        } catch (Exception e) {
+            FAILURE_LOG.error("player failure dump id={} could not be serialized: {}", id, e.getMessage(), e);
+            return;
+        }
+        if (dump.length() > MAX_REPORT_BYTES) {
+            FAILURE_LOG.error("player failure dump id={} video={} was {} chars, truncated to {}: {}",
+                    id, logSafe(entry.get("videoId"), 80), dump.length(), MAX_REPORT_BYTES,
+                    dump.substring(0, MAX_REPORT_BYTES));
+            return;
+        }
+        FAILURE_LOG.error("player failure dump id={} video={} report={}",
+                id, logSafe(entry.get("videoId"), 80), dump);
     }
 
     /** Newest first, for the admin Activity board. */

@@ -94,9 +94,42 @@ public class VideoStreamResource {
     private static final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> RESTART_IN_FLIGHT = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> RESTART_GENERATION = new ConcurrentHashMap<>();
 
+    // Writer launches that have started but are not registered with TranscodingService
+    // yet: registration happens only after the transcode permit is granted and ffmpeg
+    // has started, so two requests that both check "no writer" in that window would
+    // otherwise launch two writers into one segment. Interleaved moof/mdat boxes make
+    // the stream undecodable (Firefox reports MediaError code 3 after a single frame).
+    private static final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> LAUNCH_IN_FLIGHT = new ConcurrentHashMap<>();
+
     // Segment writer lock map: keyed by absolute path string so concurrent requests
     // for the same segment use the same lock even if Path object identity differs.
     private static final ConcurrentHashMap<String, Object> segmentLocks = new ConcurrentHashMap<>();
+
+    private static String launchKey(java.nio.file.Path cacheFile) {
+        return cacheFile.toAbsolutePath().normalize().toString();
+    }
+
+    /** True while a writer launch for this segment has started but not registered yet. */
+    private static boolean launchInFlight(java.nio.file.Path cacheFile) {
+        if (cacheFile == null) return false;
+        java.util.concurrent.atomic.AtomicInteger count = LAUNCH_IN_FLIGHT.get(launchKey(cacheFile));
+        return count != null && count.get() > 0;
+    }
+
+    /** A registered writer exists, or a launch for one is still starting up. */
+    private boolean isWriterActive(java.nio.file.Path cacheFile) {
+        return transcodingService.isCacheBeingWritten(cacheFile) || launchInFlight(cacheFile);
+    }
+
+    private static void markLaunchStarted(String key) {
+        LAUNCH_IN_FLIGHT.computeIfAbsent(key, k -> new java.util.concurrent.atomic.AtomicInteger())
+                .incrementAndGet();
+    }
+
+    private static void markLaunchFinished(String key) {
+        LAUNCH_IN_FLIGHT.computeIfPresent(key,
+                (k, count) -> count.decrementAndGet() <= 0 ? null : count);
+    }
 
     /** A cached unreadable-file failure: expires, and is invalidated when the file changes. */
     private static final class StreamFailure {
@@ -667,7 +700,7 @@ public class VideoStreamResource {
         Object lock = segmentLocks.computeIfAbsent(
                 cacheFile.toAbsolutePath().normalize().toString(), k -> new Object());
         synchronized (lock) {
-            if (!transcodingService.isCacheBeingWritten(cacheFile)) {
+            if (!isWriterActive(cacheFile)) {
                 launchSegmentWriter("direct-transcode-" + videoId, null, null,
                         video, videoFile, startSeconds, userAgent, audioTrackIndex, qualityHeight, cacheFile, outputCodec, audioCodecsParam);
             }
@@ -1011,7 +1044,7 @@ public class VideoStreamResource {
                     if (System.currentTimeMillis() > deadline) {
                         throw new IOException("Timeout waiting for fragment containing byte " + startFileByte);
                     }
-                    boolean beingWritten = transcodingService.isCacheBeingWritten(tempFile);
+                    boolean beingWritten = isWriterActive(tempFile);
                     if (beingWritten) {
                         // The writer (original or restart) is registered and working again.
                         writerGoneSince = 0;
@@ -1180,7 +1213,7 @@ public class VideoStreamResource {
                                     LOG.debug("Segment writer finished, stopping stream for video {}", videoId);
                                     break;
                                 }
-                                boolean beingWritten = transcodingService.isCacheBeingWritten(tempFile);
+                                boolean beingWritten = isWriterActive(tempFile);
                                 if (!beingWritten && !restartInFlight.get()) {
                                     // Writer gone but the segment is not complete. Ending the body
                                     // here truncates the media mid-file, and the browser answers a
@@ -1205,7 +1238,7 @@ public class VideoStreamResource {
                                     // gone/complete, or a writer registered while we were deciding
                                     // (the direct path can launch one concurrently). Wait for that
                                     // writer instead of ending the body.
-                                    if (transcodingService.isCacheBeingWritten(tempFile)) {
+                                    if (isWriterActive(tempFile)) {
                                         noGrowthSince = 0;
                                         try {
                                             Thread.sleep(200);
@@ -1356,6 +1389,11 @@ public class VideoStreamResource {
                                      int audioTrackIndex, int qualityHeight, java.nio.file.Path cacheFile,
                                      String outputCodec, String audioCodecsParam) {
         final Long videoId = video.id;
+        final String cacheKey = launchKey(cacheFile);
+        // Mark the launch before the thread starts: registration with the transcoder
+        // happens much later (permit + ffmpeg startup), and readers checking in that
+        // window must wait for this writer instead of starting a second one.
+        markLaunchStarted(cacheKey);
         Thread writerThread = new Thread(() -> {
             try {
                 if (preLaunch != null) {
@@ -1379,11 +1417,20 @@ public class VideoStreamResource {
                         LOG.warn("Segment writer cleanup for video {} failed: {}", videoId, e.getMessage());
                     }
                 }
-                transcodingService.releaseTranscode(videoId, segmentStart, audioTrackIndex, qualityHeight, false, outputCodec);
+                try {
+                    transcodingService.releaseTranscode(videoId, segmentStart, audioTrackIndex, qualityHeight, false, outputCodec);
+                } finally {
+                    markLaunchFinished(cacheKey);
+                }
             }
         }, threadName);
         writerThread.setDaemon(true);
-        writerThread.start();
+        try {
+            writerThread.start();
+        } catch (RuntimeException | Error e) {
+            markLaunchFinished(cacheKey);
+            throw e;
+        }
     }
 
     /**
@@ -1440,6 +1487,11 @@ public class VideoStreamResource {
         if (transcodingService.isCacheFileComplete(cacheFile)) {
             return false;
         }
+        if (launchInFlight(cacheFile)) {
+            // A launch is already starting up (initial or restart); keep waiting for it
+            // rather than starting a second writer into the same segment.
+            return true;
+        }
         if (transcodingService.isCacheBeingWritten(cacheFile)) {
             return false;
         }
@@ -1456,6 +1508,10 @@ public class VideoStreamResource {
         Object lock = segmentLocks.computeIfAbsent(
                 cacheFile.toAbsolutePath().normalize().toString(), k -> new Object());
         synchronized (lock) {
+            if (launchInFlight(cacheFile)) {
+                // A launch started while we waited for the lock — let it register.
+                return true;
+            }
             if (transcodingService.isCacheBeingWritten(cacheFile)) {
                 // A writer registered while we waited for the lock — nothing to do.
                 if (restartGeneration.get() == generation) {
