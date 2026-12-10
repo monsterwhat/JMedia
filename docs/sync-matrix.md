@@ -1,7 +1,7 @@
 # Sync Matrix
 
-Metadata exchange between JMedia instances. Paths are relative to
-`JMedia/com.playdeca.JMedia/`.
+Metadata exchange between JMedia instances. Paths are relative to the repository
+root.
 
 All rows travel through `POST /api/sync/exchange`
 (`src/main/java/API/Rest/SyncExchangeAPI.java`), which calls

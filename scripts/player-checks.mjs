@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const JS = join(here, '..', 'com.playdeca.JMedia', 'src', 'main', 'resources',
+const JS = join(here, '..', 'src', 'main', 'resources',
                 'META-INF', 'resources', 'js');
 
 function makeSandbox() {

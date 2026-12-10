@@ -3,16 +3,12 @@ name: Build
 on:
   push:
     branches: [main]
-    paths:
-      - 'JMedia/com.playdeca.JMedia/**'
-      - '.github/workflows/ci.yml'
-      - '!**/*.md'
+    paths-ignore:
+      - '**/*.md'
   pull_request:
     branches: [main]
-    paths:
-      - 'JMedia/com.playdeca.JMedia/**'
-      - '.github/workflows/ci.yml'
-      - '!**/*.md'
+    paths-ignore:
+      - '**/*.md'
 
 jobs:
   build:
@@ -20,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: JMedia/com.playdeca.JMedia
+        working-directory: .
 
     steps:
       - name: Checkout
@@ -44,7 +40,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: JMedia-runner
-          path: JMedia/com.playdeca.JMedia/target/JMedia-runner.jar
+          path: target/JMedia-runner.jar
           if-no-files-found: error
           retention-days: 30
 
@@ -54,7 +50,7 @@ jobs:
       - name: Smoke test the uber jar
         working-directory: .
         timeout-minutes: 5
-        run: bash JMedia/scripts/smoke-jar.sh JMedia/com.playdeca.JMedia/target/JMedia-runner.jar
+        run: bash scripts/smoke-jar.sh target/JMedia-runner.jar
 
   integration:
     name: Integration (packaged runtime)
@@ -95,14 +91,14 @@ jobs:
         timeout-minutes: 6
         env:
           JAR: ${{ env.JAR_PATH }}
-        run: bash JMedia/scripts/it/it-bootstrap.sh
+        run: bash scripts/it/it-bootstrap.sh
 
       - name: Multi-profile isolation
         working-directory: .
         timeout-minutes: 8
         env:
           JAR: ${{ env.JAR_PATH }}
-        run: bash JMedia/scripts/it/it-profiles.sh
+        run: bash scripts/it/it-profiles.sh
 
       - name: 3.3 migration from the previous release
         working-directory: .
@@ -113,21 +109,21 @@ jobs:
         run: |
           curl -fsSL -o /tmp/previous.jar \
             "https://github.com/monsterwhat/JMedia/releases/download/v${PREVIOUS_VERSION}/JMedia-runner.jar"
-          OLD_JAR=/tmp/previous.jar bash JMedia/scripts/it/it-migration.sh
+          OLD_JAR=/tmp/previous.jar bash scripts/it/it-migration.sh
 
       - name: Two-instance sync exchange
         working-directory: .
         timeout-minutes: 10
         env:
           JAR: ${{ env.JAR_PATH }}
-        run: bash JMedia/scripts/it/it-sync-exchange.sh
+        run: bash scripts/it/it-sync-exchange.sh
 
       - name: 3.5 sync authentication matrix
         working-directory: .
         timeout-minutes: 6
         env:
           JAR: ${{ env.JAR_PATH }}
-        run: bash JMedia/scripts/it/it-sync.sh
+        run: bash scripts/it/it-sync.sh
 
       - name: 3.4 HLS session lifecycle
         working-directory: .
@@ -139,4 +135,4 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           ffmpeg -version | head -1
-          bash JMedia/scripts/it/it-hls.sh
+          bash scripts/it/it-hls.sh

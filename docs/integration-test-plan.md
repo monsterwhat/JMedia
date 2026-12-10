@@ -36,13 +36,13 @@ them is covered today:
 7. Multi-profile isolation (two profiles playing at once).
 8. Sync exchange against a second instance.
 
-Two of these now have a harness outside Maven: `JMedia/scripts/smoke-jar.sh`
-(covered 2 and 6 in CI) and `JMedia/scripts/dj-fade-check.mjs` (DJ fade
+Two of these now have a harness outside Maven: `scripts/smoke-jar.sh`
+(covered 2 and 6 in CI) and `scripts/dj-fade-check.mjs` (DJ fade
 execution, including the stale-clock fixture). Neither replaces items 3-5 or 7-8.
 
 ## 2a. Implemented (packaged runtime)
 
-`JMedia/scripts/it/` runs against the built uber-jar in the
+`scripts/it/` runs against the built uber-jar in the
 `Integration (packaged runtime)` CI job:
 
 | Test | Covers item | Assertions |
@@ -76,7 +76,7 @@ scripts/smoke-jar.sh target/JMedia-runner.jar
 Acceptance: exits 0 in under 90 s, and the log contains no `ERROR` line during
 startup.
 
-Implemented in `JMedia/scripts/smoke-jar.sh`; it redirects `user.home` and the
+Implemented in `scripts/smoke-jar.sh`; it redirects `user.home` and the
 log path into a temp directory, so the real `~/.jmedia` is never read or written.
 It must not run on the developer's machine.
 

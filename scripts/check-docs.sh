@@ -8,7 +8,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1 && pwd)"
 cd "$ROOT"
 
 README="README.md"
-MATRIX="JMedia/com.playdeca.JMedia/docs/sync-matrix.md"
+MATRIX="docs/sync-matrix.md"
 WORKFLOWS_DIR=".github/workflows"
 failures=0
 
@@ -32,7 +32,7 @@ if [ -f "$README" ]; then
     version_lines="$(grep -nE 'Version [0-9]+\.[0-9]+' "$README" | cut -d: -f1 || true)"
     while IFS= read -r line_number; do
         [ -n "$line_number" ] || continue
-        fail "$README:$line_number states a hardcoded version; derive it from JMedia/com.playdeca.JMedia/pom.xml"
+        fail "$README:$line_number states a hardcoded version; derive it from pom.xml"
     done <<<"$version_lines"
 
     for claim in "serverless" "zero external dependencies" "50%" "42 API"; do
@@ -41,19 +41,13 @@ if [ -f "$README" ]; then
         fi
     done
 
-    # Local paths quoted in the README must exist. The mandated version line uses
-    # the module name without its JMedia/ prefix, so try that prefix as a fallback.
-    refs="$(grep -oE '(JMedia/)?com\.playdeca\.JMedia/[A-Za-z0-9._/-]+|\.github/[A-Za-z0-9._/-]+|scripts/[A-Za-z0-9._/-]+' "$README" | sort -u || true)"
+    # Local paths quoted in the README must exist.
+    refs="$(grep -oE '(docs|scripts|src|\.github)/[A-Za-z0-9._/-]+' "$README" | sort -u || true)"
     while IFS= read -r ref; do
         [ -n "$ref" ] || continue
         ref="$(printf '%s' "$ref" | sed -E 's/[.,;:)]+$//')"
         [ -n "$ref" ] || continue
         if [ -e "$ref" ]; then
-            continue
-        fi
-        # The README quotes module-relative paths both with and without the
-        # JMedia/ prefix; accept either form.
-        if [ -e "JMedia/$ref" ]; then
             continue
         fi
         fail "$README references a missing path: $ref"
@@ -74,7 +68,7 @@ if [ -f "$README" ]; then
     while IFS= read -r doc; do
         [ -n "$doc" ] || continue
         doc_files+=("$doc")
-    done < <(find JMedia/com.playdeca.JMedia/docs -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort || true)
+    done < <(find docs -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort || true)
 
     for doc in "${doc_files[@]}"; do
         [ -f "$doc" ] || continue

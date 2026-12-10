@@ -5,7 +5,7 @@ library, and IPTV sources exposed over the Xtream Codes API. It is a Quarkus
 (Java) application with a browser UI for desktop and mobile. Media files stay on
 the host and are streamed by the server.
 
-Version: derived from com.playdeca.JMedia/pom.xml (see that file for the current release).
+Version: derived from pom.xml (see that file for the current release).
 
 Playback of local media is served by this host and does not require a cloud
 account. Optional metadata lookups, IPTV providers, update checks, and AI
@@ -28,10 +28,9 @@ subtitle generation do contact external services; see
 
 ## Quick start
 
-Build the runnable uber-jar from the Maven module:
+Build the runnable uber-jar from the repository root:
 
 ```bash
-cd JMedia/com.playdeca.JMedia
 mvn -o package
 java -jar target/JMedia-runner.jar
 ```
@@ -67,10 +66,10 @@ The server listens on `0.0.0.0:8080` by default (`quarkus.http.port`).
 | Video library and scanning | Stable | Recursive scanning, episode/season naming, thumbnails, and storyboards. Naming and season logic have unit tests. |
 | Xtream live TV, VOD, series | Stable | `/player_api.php`, `/get.php`, and `/xmltv.php`. M3U parsing, catch-up, and live groups have unit tests. |
 | Transcoding and HLS | Stable | FFmpeg-backed. Command construction and HLS session cleanup have unit tests. |
-| DJ Mode | Experimental | Beat-aligned crossfade and scoring. Open work is tracked in the [DJ Mode plan](JMedia/com.playdeca.JMedia/docs/dj-mode-plan.md). |
+| DJ Mode | Experimental | Beat-aligned crossfade and scoring. Open work is tracked in the [DJ Mode plan](docs/dj-mode-plan.md). |
 | AI subtitle generation | Experimental | NVIDIA Parakeet TDT plus NLLB translation through a local Python process. Optional dependencies; no automated coverage. |
 | PGS subtitle OCR | Experimental | Tesseract conversion of image-based subtitles. Requires a separate Tesseract install. |
-| Cross-server sync | Experimental | Partial: songs, videos, collections, and subtitle tracks only. Playlists, playback progress, watch progress, and timelines are NOT synced. See the [sync matrix](JMedia/com.playdeca.JMedia/docs/sync-matrix.md). |
+| Cross-server sync | Experimental | Partial: songs, videos, collections, and subtitle tracks only. Playlists, playback progress, watch progress, and timelines are NOT synced. See the [sync matrix](docs/sync-matrix.md). |
 | Native image build | Planned | A `native` Maven profile and `build-native.bat` exist, but CI publishes only the uber-jar and does not build or test a native image. |
 
 "Stable" means the main path has automated unit coverage, not that every
@@ -146,18 +145,17 @@ URL imports pass the URL to yt-dlp or spotDL, which contact the source service.
 
 | Path | Contents |
 | --- | --- |
-| `JMedia/com.playdeca.JMedia/src/main/java` | Quarkus application code |
-| `JMedia/com.playdeca.JMedia/src/main/resources` | Configuration, Qute pages, static assets, helper scripts |
-| `JMedia/com.playdeca.JMedia/src/test/java` | Unit tests |
-| `JMedia/com.playdeca.JMedia/docs` | Design notes, plans, the sync matrix, and the integration test plan |
+| `src/main/java` | Quarkus application code |
+| `src/main/resources` | Configuration, Qute pages, static assets, helper scripts |
+| `src/test/java` | Unit tests |
+| `docs` | Design notes, plans, the sync matrix, and the integration test plan |
 | `scripts/check-docs.sh` | Documentation consistency check used by CI |
-| `JMedia/scripts/smoke-jar.sh` | Uber-jar startup smoke test (CI only; it uses a throwaway home directory) |
-| `JMedia/scripts/dj-fade-check.mjs` | Browser gate for DJ Mode fades (Playwright, dev-only; see below) |
+| `scripts/smoke-jar.sh` | Uber-jar startup smoke test (CI only; it uses a throwaway home directory) |
+| `scripts/dj-fade-check.mjs` | Browser gate for DJ Mode fades (Playwright, dev-only; see below) |
 
 ## Development
 
 ```bash
-cd JMedia/com.playdeca.JMedia
 mvn -o test
 ```
 
@@ -173,11 +171,11 @@ the published jar name drifts from the workflows, or when banned claims appear.
 The same script runs in the `Build` workflow before the Maven package step.
 
 DJ Mode has its own browser gate. It needs a running instance and Playwright
-(`cd JMedia/scripts && npm install && npx playwright install chromium`):
+(`cd scripts && npm install && npx playwright install chromium`):
 
 ```bash
-node JMedia/scripts/dj-fade-check.mjs --base http://127.0.0.1:8080 --password '...'
-node JMedia/scripts/dj-fade-check.mjs --base http://127.0.0.1:8080 --password '...' --mode drift
+node scripts/dj-fade-check.mjs --base http://127.0.0.1:8080 --password '...'
+node scripts/dj-fade-check.mjs --base http://127.0.0.1:8080 --password '...' --mode drift
 ```
 
 It asserts that the fade lasts the planned duration within 250 ms, that both
@@ -187,7 +185,7 @@ for 14 s so the server clock runs ahead, then verifies the planned mix still
 executes; that is the failure mode that used to turn a beat-aligned transition
 into a manual fade.
 
-The packaged-runtime integration tests live in `JMedia/scripts/it/` and run as the
+The packaged-runtime integration tests live in `scripts/it/` and run as the
 `Integration (packaged runtime)` CI job. Each one starts the uber-jar against a
 throwaway home directory on port 8099 and exercises one boundary:
 
@@ -200,10 +198,11 @@ throwaway home directory on port 8099 and exercises one boundary:
 | `it/it-sync-exchange.sh` | Two instances: mutual keys, delivery, idempotency by row count, partial failure, key-is-not-a-session |
 | `it/it-hls.sh` | Real ffmpeg: scan a clip, create an HLS session, serve segments, destroy the session |
 
-Run one locally with `JAR=path/to/JMedia-runner.jar bash JMedia/scripts/it/it-sync.sh`
+Run one locally with `JAR=path/to/JMedia-runner.jar bash scripts/it/it-sync.sh`
 (needs JDK 25; set `JAVA_BIN` if `java` is not on PATH for the right version).
 
-See `API.md` for the HTTP API and `JAVA_REQUIRED.md` for JDK installation notes.
+See `docs/api.md` for the HTTP API and the [Requirements](#requirements) section
+for the JDK setup.
 
 ## License
 
