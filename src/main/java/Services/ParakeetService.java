@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -93,6 +94,46 @@ public class ParakeetService {
     private final AtomicReference<GenerationState> generationState = new AtomicReference<>(new GenerationState());
 
     private static final Path SCRIPT_PATH = Paths.get("src", "main", "resources", "scripts", "run_parakeet.py");
+
+    /**
+     * Extracts the bundled Parakeet script to the persistent ~/.jmedia/scripts directory,
+     * refreshing it whenever the bundled resource differs from the extracted copy. Existing
+     * installs would otherwise keep an old script whose arguments no longer match the caller.
+     * The write goes through a temp file in the same directory and an atomic move so a failed
+     * write cannot leave a half-written script behind.
+     */
+    private Path extractParakeetScript() throws IOException {
+        Path jmediaDir = Paths.get(System.getProperty("user.home"), ".jmedia", "scripts");
+        Files.createDirectories(jmediaDir);
+        Path scriptPath = jmediaDir.resolve("run_parakeet.py");
+
+        byte[] bundled;
+        try (InputStream is = getClass().getClassLoader().getResourceAsStream("scripts/run_parakeet.py")) {
+            if (is == null) {
+                throw new RuntimeException("Script 'scripts/run_parakeet.py' not found in classpath");
+            }
+            bundled = is.readAllBytes();
+        }
+
+        if (Files.exists(scriptPath) && java.util.Arrays.equals(Files.readAllBytes(scriptPath), bundled)) {
+            return scriptPath;
+        }
+
+        Path tempFile = Files.createTempFile(jmediaDir, "run_parakeet-", ".tmp");
+        try {
+            Files.write(tempFile, bundled);
+            Files.move(tempFile, scriptPath, StandardCopyOption.REPLACE_EXISTING);
+            LOG.info("Extracted Parakeet script from JAR to: {}", scriptPath);
+        } catch (IOException e) {
+            try {
+                Files.deleteIfExists(tempFile);
+            } catch (IOException cleanupEx) {
+                LOG.warn("Failed to delete temporary Parakeet script {}: {}", tempFile, cleanupEx.getMessage());
+            }
+            throw e;
+        }
+        return scriptPath;
+    }
 
     private static final java.util.Set<String> ALLOWED_SUBTITLE_EXTENSIONS = java.util.Set.of(
         ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx"
@@ -225,19 +266,8 @@ public class ParakeetService {
                 } else if (Paths.get(System.getProperty("user.dir"), "src", "main", "resources", "scripts", "run_parakeet.py").toFile().exists()) {
                     scriptPath = Paths.get(System.getProperty("user.dir"), "src", "main", "resources", "scripts", "run_parakeet.py");
                 } else {
-                    // Extract from JAR to persistent location once
-                    Path jmediaDir = Paths.get(System.getProperty("user.home"), ".jmedia", "scripts");
-                    Files.createDirectories(jmediaDir);
-                    scriptPath = jmediaDir.resolve("run_parakeet.py");
-                    if (!scriptPath.toFile().exists()) {
-                        try (InputStream is = getClass().getClassLoader().getResourceAsStream("scripts/run_parakeet.py")) {
-                            if (is == null) {
-                                throw new RuntimeException("Script 'scripts/run_parakeet.py' not found in classpath");
-                            }
-                            Files.copy(is, scriptPath);
-                            LOG.info("Extracted Parakeet script from JAR to: {}", scriptPath);
-                        }
-                    }
+                    // Extract from JAR to persistent location, refreshing stale copies
+                    scriptPath = extractParakeetScript();
                 }
 
                 java.util.List<String> command = new java.util.ArrayList<>();
@@ -519,19 +549,8 @@ public class ParakeetService {
                 } else if (Paths.get(System.getProperty("user.dir"), "src", "main", "resources", "scripts", "run_parakeet.py").toFile().exists()) {
                     scriptPath = Paths.get(System.getProperty("user.dir"), "src", "main", "resources", "scripts", "run_parakeet.py");
                 } else {
-                    // Extract from JAR to persistent location once
-                    Path jmediaDir = Paths.get(System.getProperty("user.home"), ".jmedia", "scripts");
-                    Files.createDirectories(jmediaDir);
-                    scriptPath = jmediaDir.resolve("run_parakeet.py");
-                    if (!scriptPath.toFile().exists()) {
-                        try (InputStream is = getClass().getClassLoader().getResourceAsStream("scripts/run_parakeet.py")) {
-                            if (is == null) {
-                                throw new RuntimeException("Script 'scripts/run_parakeet.py' not found in classpath");
-                            }
-                            Files.copy(is, scriptPath);
-                            LOG.info("Extracted Parakeet script from JAR to: {}", scriptPath);
-                        }
-                    }
+                    // Extract from JAR to persistent location, refreshing stale copies
+                    scriptPath = extractParakeetScript();
                 }
 
                 java.util.List<String> command = new java.util.ArrayList<>();
