@@ -655,27 +655,26 @@ def main():
 
     print(f"PARAKEET:Loading audio from {audio_path.name}...", file=sys.stderr)
     try:
-        if args.audio_index is not None:
-            # Extract the selected audio stream (absolute FFprobe stream index)
-            # to a temporary mono 16k WAV, then transcribe that.
-            tmp_wav = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp_wav.close()
-            try:
-                extract = subprocess.run(
-                    ["ffmpeg", "-y", "-i", str(audio_path),
-                     "-map", f"0:{args.audio_index}",
-                     "-vn", "-ac", "1", "-ar", "16000",
-                     "-f", "wav", tmp_wav.name],
-                    capture_output=True, text=True
-                )
-                if extract.returncode != 0:
+        # Always extract to a temporary mono 16k WAV with ffmpeg so video
+        # containers work: without --audio-index ffmpeg selects the default
+        # audio stream, otherwise the explicit absolute stream index is used.
+        tmp_wav = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp_wav.close()
+        try:
+            cmd = ["ffmpeg", "-y", "-i", str(audio_path)]
+            if args.audio_index is not None:
+                cmd += ["-map", f"0:{args.audio_index}"]
+            cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "wav", tmp_wav.name]
+            extract = subprocess.run(cmd, capture_output=True, text=True)
+            if extract.returncode != 0:
+                if args.audio_index is not None:
                     print(f"ERROR:Failed to extract audio stream {args.audio_index}: {extract.stderr.strip()[-500:]}", file=sys.stderr)
-                    sys.exit(1)
-                audio, sr = librosa.load(tmp_wav.name, sr=16000, mono=True)
-            finally:
-                os.unlink(tmp_wav.name)
-        else:
-            audio, sr = librosa.load(str(audio_path), sr=16000, mono=True)
+                else:
+                    print(f"ERROR:Failed to extract audio: {extract.stderr.strip()[-500:]}", file=sys.stderr)
+                sys.exit(1)
+            audio, sr = librosa.load(tmp_wav.name, sr=16000, mono=True)
+        finally:
+            os.unlink(tmp_wav.name)
     except Exception as e:
         print(f"ERROR:Failed to load audio: {e}", file=sys.stderr)
         sys.exit(1)
