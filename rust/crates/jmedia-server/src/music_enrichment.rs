@@ -5,6 +5,15 @@
 //! queried over async reqwest; base URLs can be overridden for offline smoke
 //! tests via `MUSICBRAINZ_API_BASE`, `ACOUSTICBRAINZ_API_BASE`,
 //! `DEEZER_API_BASE` and `THEAUDIODB_API_BASE`.
+//!
+//! Current upstream APIs:
+//! - AcousticBrainz: `/low-level?recording_ids=<mbid>` returns documents keyed
+//!   by recording MBID and submission offset; BPM/key/scale live in
+//!   `rhythm`/`tonal` (legacy `?mbid=` is rejected with HTTP 400).
+//! - TheAudioDB: the current public free key is `123`; track lookup is
+//!   `/123/searchtrack.php?s=<artist>&t=<title>` (album/track thumb), with
+//!   `/123/search.php?s=<artist>` as an artist-art fallback. Legacy keys `1`
+//!   and `2` return HTTP 404.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -385,9 +394,15 @@ impl MusicEnrichmentService {
             "ACOUSTICBRAINZ_API_BASE",
             "https://acousticbrainz.org/api/v1",
         );
-        let url = format!("{base}/high-level?mbid={}", url_encode(mbid));
+        let url = format!("{base}/low-level?recording_ids={}", url_encode(mbid));
         match self.http_get_json(&url, 15, MB_USER_AGENT).await {
-            Ok((200, Some(json))) => parse_acoustic(&json),
+            Ok((200, Some(json))) => {
+                let parsed = parse_acoustic(&json);
+                if parsed.is_none() {
+                    debug!("No AcousticBrainz low-level data for MBID: {}", mbid);
+                }
+                parsed
+            }
             Ok((200, None)) => {
                 warn!("Error parsing AcousticBrainz response");
                 None
@@ -439,29 +454,72 @@ impl MusicEnrichmentService {
             "THEAUDIODB_API_BASE",
             "https://www.theaudiodb.com/api/v1/json",
         );
-        let query = format!("{artist} {title}");
-        let url = format!("{base}/2/search.php?s={}", url_encode(&query));
-        match self.http_get_json(&url, 15, MB_USER_AGENT).await {
-            Ok((200, Some(json))) => parse_enhanced_theaudiodb(&json),
+        let track_url = format!(
+            "{base}/123/searchtrack.php?s={}&t={}",
+            url_encode(artist),
+            url_encode(title)
+        );
+        match self.http_get_json(&track_url, 15, MB_USER_AGENT).await {
+            Ok((200, Some(json))) => {
+                if let Some(result) = parse_enhanced_theaudiodb(&json) {
+                    return Some(result);
+                }
+                debug!(
+                    "TheAudioDB track search had no artwork for {} - {}",
+                    artist, title
+                );
+            }
             Ok((200, None)) => {
-                warn!("Error parsing TheAudioDB response");
-                None
+                warn!(
+                    "Error parsing TheAudioDB track response for {} - {}",
+                    artist, title
+                );
+            }
+            Ok((404, _)) => {
+                debug!("TheAudioDB track not found for {} - {}", artist, title);
             }
             Ok((status, _)) => {
                 warn!(
-                    "TheAudioDB API returned status {} for {} - {}",
+                    "TheAudioDB track API returned status {} for {} - {}",
                     status, artist, title
                 );
-                None
             }
             Err(e) => {
                 error!(
-                    "Error querying TheAudioDB for {} - {}: {}",
+                    "Error querying TheAudioDB track endpoint for {} - {}: {}",
                     artist, title, e
                 );
-                None
             }
         }
+
+        let artist_url = format!("{base}/123/search.php?s={}", url_encode(artist));
+        match self.http_get_json(&artist_url, 15, MB_USER_AGENT).await {
+            Ok((200, Some(json))) => {
+                if let Some(result) = parse_enhanced_theaudiodb(&json) {
+                    return Some(result);
+                }
+                debug!("TheAudioDB artist search had no artwork for {}", artist);
+            }
+            Ok((200, None)) => {
+                warn!("Error parsing TheAudioDB artist response for {}", artist);
+            }
+            Ok((404, _)) => {
+                debug!("TheAudioDB artist not found for {}", artist);
+            }
+            Ok((status, _)) => {
+                warn!(
+                    "TheAudioDB artist API returned status {} for {}",
+                    status, artist
+                );
+            }
+            Err(e) => {
+                error!(
+                    "Error querying TheAudioDB artist endpoint for {}: {}",
+                    artist, e
+                );
+            }
+        }
+        None
     }
 
     // ------------------------------------------------------------- enrichSong
@@ -910,27 +968,67 @@ impl MusicEnrichmentService {
         );
         let artist_str = artist.unwrap_or("");
         let title_str = title.unwrap_or("");
-        let query = format!("{artist_str} {title_str}");
-        let url = format!("{base}/1/search.php?s={}", url_encode(&query));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        match self.http_get_json(&url, 30, "JMedia/1.0").await {
-            Ok((200, Some(json))) => parse_free_theaudiodb(&json),
+        let track_url = format!(
+            "{base}/123/searchtrack.php?s={}&t={}",
+            url_encode(artist_str),
+            url_encode(title_str)
+        );
+        match self.http_get_json(&track_url, 30, "JMedia/1.0").await {
+            Ok((200, Some(json))) => {
+                if let Some(result) = parse_free_theaudiodb(&json) {
+                    return Some(result);
+                }
+                debug!(
+                    "TheAudioDB track search had no artwork for {} - {}",
+                    artist_str, title_str
+                );
+            }
             Ok((200, None)) => {
-                error!("TheAudioDB search failed: invalid JSON response");
-                None
+                error!("TheAudioDB track search failed: invalid JSON response");
+            }
+            Ok((404, _)) => {
+                debug!(
+                    "TheAudioDB track not found for {} - {}",
+                    artist_str, title_str
+                );
             }
             Ok((status, _)) => {
                 error!(
-                    "TheAudioDB search failed: status {} for {} - {}",
+                    "TheAudioDB track search failed: status {} for {} - {}",
                     status, artist_str, title_str
                 );
-                None
             }
             Err(e) => {
-                error!("TheAudioDB search failed: {}", e);
-                None
+                error!("TheAudioDB track search failed: {}", e);
             }
         }
+
+        let artist_url = format!("{base}/123/search.php?s={}", url_encode(artist_str));
+        match self.http_get_json(&artist_url, 30, "JMedia/1.0").await {
+            Ok((200, Some(json))) => {
+                if let Some(result) = parse_free_theaudiodb(&json) {
+                    return Some(result);
+                }
+                debug!("TheAudioDB artist search had no artwork for {}", artist_str);
+            }
+            Ok((200, None)) => {
+                error!("TheAudioDB artist search failed: invalid JSON response");
+            }
+            Ok((404, _)) => {
+                debug!("TheAudioDB artist not found for {}", artist_str);
+            }
+            Ok((status, _)) => {
+                error!(
+                    "TheAudioDB artist search failed: status {} for {}",
+                    status, artist_str
+                );
+            }
+            Err(e) => {
+                error!("TheAudioDB artist search failed: {}", e);
+            }
+        }
+        None
     }
 
     pub async fn free_enrich_metadata(
@@ -1123,33 +1221,122 @@ fn parse_free_mb(json: &Value) -> Option<FreeMbData> {
     Some(data)
 }
 
-fn parse_acoustic(json: &Value) -> Option<AcousticResult> {
-    let high = json.get("highlevel")?.as_object()?;
-    let bpm = high
-        .get("bpm")
-        .and_then(|b| b.get("value"))
-        .map(|v| number_as_f64(Some(v)).round() as i64)
-        .unwrap_or(0);
-    let danceability = high
-        .get("danceability")
-        .and_then(|d| d.get("value"))
-        .map(|v| number_as_f64(Some(v)))
-        .unwrap_or(0.0);
-    let energy = high
-        .get("energy")
-        .and_then(|e| e.get("value"))
-        .map(|v| number_as_f64(Some(v)))
-        .unwrap_or(0.0);
-    let key = high
-        .get("key_key")
-        .and_then(|k| k.get("value"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let key_scale = high
-        .get("key_scale")
-        .and_then(|k| k.get("value"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+fn has_acoustic_sections(value: &Value) -> bool {
+    value.get("lowlevel").is_some()
+        || value.get("rhythm").is_some()
+        || value.get("tonal").is_some()
+        || value.get("highlevel").is_some()
+}
+
+/// Returns candidate AcousticBrainz JSON documents from either the current
+/// `{ "<mbid>": { "<offset>": { "lowlevel": ... } }, "mbid_mapping": {} }`
+/// response or a direct/legacy document object.
+fn acoustic_documents(json: &Value) -> Vec<&Value> {
+    if has_acoustic_sections(json) {
+        return vec![json];
+    }
+    let mut docs = Vec::new();
+    let Some(obj) = json.as_object() else {
+        return docs;
+    };
+    for (key, value) in obj {
+        if key == "mbid_mapping" {
+            continue;
+        }
+        let Some(inner) = value.as_object() else {
+            continue;
+        };
+        let mut nested: Vec<(&String, &Value)> = inner
+            .iter()
+            .filter(|(_, v)| has_acoustic_sections(v))
+            .collect();
+        if nested.is_empty() {
+            if has_acoustic_sections(value) {
+                docs.push(value);
+            }
+            continue;
+        }
+        nested.sort_by_key(|(k, _)| k.parse::<u64>().unwrap_or(u64::MAX));
+        docs.extend(nested.into_iter().map(|(_, v)| v));
+    }
+    docs
+}
+
+fn parse_acoustic_document(doc: &Value) -> Option<AcousticResult> {
+    let mut bpm = 0i64;
+    let mut danceability = 0.0f64;
+    let mut energy = 0.0f64;
+    let mut key = None;
+    let mut key_scale = None;
+
+    if let Some(rhythm) = doc.get("rhythm") {
+        if let Some(value) = rhythm.get("bpm") {
+            bpm = number_as_f64(Some(value)).round() as i64;
+        }
+        if let Some(value) = rhythm.get("danceability") {
+            danceability = number_as_f64(Some(value));
+        }
+    }
+    if let Some(tonal) = doc.get("tonal") {
+        key = nonblank_field(tonal, "key_key");
+        key_scale = nonblank_field(tonal, "key_scale");
+    }
+
+    // Legacy/simplified payload support (the previous Java port expected these
+    // fields under highlevel; real AcousticBrainz documents keep rhythm/tonal
+    // separately, which is handled above).
+    if let Some(high) = doc.get("highlevel") {
+        if bpm == 0 {
+            bpm = high
+                .get("bpm")
+                .and_then(|b| b.get("value"))
+                .map(|v| number_as_f64(Some(v)).round() as i64)
+                .unwrap_or(0);
+        }
+        if danceability == 0.0
+            && let Some(d) = high.get("danceability")
+        {
+            danceability = d
+                .get("value")
+                .map(|v| number_as_f64(Some(v)))
+                .unwrap_or(0.0);
+            if danceability == 0.0 {
+                danceability = d
+                    .get("all")
+                    .and_then(|a| a.get("danceable"))
+                    .map(|v| number_as_f64(Some(v)))
+                    .unwrap_or(0.0);
+            }
+        }
+        if energy == 0.0
+            && let Some(e) = high.get("energy")
+        {
+            energy = e
+                .get("value")
+                .map(|v| number_as_f64(Some(v)))
+                .unwrap_or(0.0);
+        }
+        if key.is_none() {
+            key = high
+                .get("key_key")
+                .and_then(|k| k.get("value"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+        if key_scale.is_none() {
+            key_scale = high
+                .get("key_scale")
+                .and_then(|k| k.get("value"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+        }
+    }
+
+    if bpm == 0 && key.is_none() && key_scale.is_none() && danceability == 0.0 && energy == 0.0 {
+        return None;
+    }
     Some(AcousticResult {
         bpm,
         key,
@@ -1157,6 +1344,12 @@ fn parse_acoustic(json: &Value) -> Option<AcousticResult> {
         danceability,
         energy,
     })
+}
+
+fn parse_acoustic(json: &Value) -> Option<AcousticResult> {
+    acoustic_documents(json)
+        .into_iter()
+        .find_map(parse_acoustic_document)
 }
 
 fn parse_enhanced_deezer(json: &Value) -> Option<DeezerEnhancedResult> {
@@ -1179,13 +1372,42 @@ fn parse_enhanced_deezer(json: &Value) -> Option<DeezerEnhancedResult> {
     })
 }
 
-fn parse_enhanced_theaudiodb(json: &Value) -> Option<TheAudioDbEnhancedResult> {
-    let track = json.get("track")?.as_array()?.first()?;
-    let mut artwork_url = nonblank_field(track, "strAlbumThumb");
-    if artwork_url.is_none() {
-        artwork_url = nonblank_field(track, "strAlbumThumbHQ");
+fn theaudiodb_artwork(json: &Value) -> Option<String> {
+    if let Some(track) = json
+        .get("track")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+    {
+        for key in [
+            "strAlbumThumb",
+            "strAlbumThumbHQ",
+            "strTrackThumb",
+            "strArtistThumb",
+        ] {
+            if let Some(url) = nonblank_field(track, key) {
+                return Some(url);
+            }
+        }
     }
-    Some(TheAudioDbEnhancedResult { artwork_url })
+    if let Some(artist) = json
+        .get("artists")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+    {
+        for key in ["strArtistThumb", "strArtistFanart", "strArtistWideThumb"] {
+            if let Some(url) = nonblank_field(artist, key) {
+                return Some(url);
+            }
+        }
+    }
+    None
+}
+
+fn parse_enhanced_theaudiodb(json: &Value) -> Option<TheAudioDbEnhancedResult> {
+    let artwork_url = theaudiodb_artwork(json)?;
+    Some(TheAudioDbEnhancedResult {
+        artwork_url: Some(artwork_url),
+    })
 }
 
 fn parse_free_deezer(json: &Value) -> Option<FreeDeezerData> {
@@ -1220,20 +1442,10 @@ fn parse_free_deezer(json: &Value) -> Option<FreeDeezerData> {
 }
 
 fn parse_free_theaudiodb(json: &Value) -> Option<FreeAudioDbData> {
-    let track = json.get("track")?.as_array()?.first()?;
-    let thumb = track
-        .get("strAlbumThumb")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-    let size = if thumb.is_some() {
-        Some("medium".to_string())
-    } else {
-        None
-    };
+    let thumb = theaudiodb_artwork(json)?;
     Some(FreeAudioDbData {
-        album_art_url: thumb,
-        album_art_size: size,
+        album_art_url: Some(thumb),
+        album_art_size: Some("medium".to_string()),
     })
 }
 
@@ -1293,7 +1505,44 @@ mod tests {
 
     #[test]
     fn parses_acoustic_and_deezer_payloads() {
+        // Current AcousticBrainz `/low-level?recording_ids=` response shape:
+        // recording MBID -> submission offset -> document sections.
         let acoustic = json!({
+            "62e65242-dec2-48cf-aa37-2621fbbb70a8": {
+                "0": {
+                    "lowlevel": {"average_loudness": 0.6},
+                    "rhythm": {"bpm": 155.933227539, "danceability": 0.71},
+                    "tonal": {"key_key": "E", "key_scale": "major"}
+                }
+            },
+            "mbid_mapping": {}
+        });
+        let parsed = parse_acoustic(&acoustic).unwrap();
+        assert_eq!(parsed.bpm, 156);
+        assert_eq!(parsed.key.as_deref(), Some("E"));
+        assert_eq!(parsed.key_scale.as_deref(), Some("major"));
+        assert!((parsed.danceability - 0.71).abs() < 1e-9);
+
+        // Multi-offset responses pick the first usable submission.
+        let multi = json!({
+            "some-mbid": {
+                "1": {"lowlevel": {"average_loudness": 0.4}},
+                "0": {
+                    "rhythm": {"bpm": 128.4},
+                    "tonal": {"key_key": "C#", "key_scale": "minor"}
+                }
+            },
+            "mbid_mapping": {}
+        });
+        let parsed_multi = parse_acoustic(&multi).unwrap();
+        assert_eq!(parsed_multi.bpm, 128);
+        assert_eq!(parsed_multi.key.as_deref(), Some("C#"));
+        assert_eq!(parsed_multi.key_scale.as_deref(), Some("minor"));
+
+        // Empty mapping means AcousticBrainz has no data for the recording.
+        assert!(parse_acoustic(&json!({"mbid_mapping": {}})).is_none());
+
+        let legacy = json!({
             "highlevel": {
                 "bpm": {"value": 128.4},
                 "danceability": {"value": 0.7},
@@ -1302,11 +1551,11 @@ mod tests {
                 "key_scale": {"value": "minor"}
             }
         });
-        let parsed = parse_acoustic(&acoustic).unwrap();
-        assert_eq!(parsed.bpm, 128);
-        assert_eq!(parsed.key.as_deref(), Some("C#"));
-        assert_eq!(parsed.key_scale.as_deref(), Some("minor"));
-        assert_eq!(parsed.energy, 0.8);
+        let parsed_legacy = parse_acoustic(&legacy).unwrap();
+        assert_eq!(parsed_legacy.bpm, 128);
+        assert_eq!(parsed_legacy.key.as_deref(), Some("C#"));
+        assert_eq!(parsed_legacy.key_scale.as_deref(), Some("minor"));
+        assert_eq!(parsed_legacy.energy, 0.8);
 
         let deezer = json!({
             "data": [{
@@ -1325,6 +1574,49 @@ mod tests {
         assert_eq!(free.artist.as_deref(), Some("Deezer Artist"));
         assert_eq!(free.album_art_url.as_deref(), Some("https://cover"));
         assert_eq!(free.genres, vec!["Dance".to_string()]);
+    }
+
+    #[test]
+    fn parses_theaudiodb_track_and_artist_artwork() {
+        let track = json!({
+            "track": [{
+                "strTrack": "Enter Sandman",
+                "strAlbumThumb": null,
+                "strAlbumThumbHQ": null,
+                "strTrackThumb": "https://r2.theaudiodb.com/images/media/track/thumb/qxpuxt1376583939.jpg"
+            }]
+        });
+        let enhanced = parse_enhanced_theaudiodb(&track).unwrap();
+        assert_eq!(
+            enhanced.artwork_url.as_deref(),
+            Some("https://r2.theaudiodb.com/images/media/track/thumb/qxpuxt1376583939.jpg")
+        );
+        let free = parse_free_theaudiodb(&track).unwrap();
+        assert_eq!(
+            free.album_art_url.as_deref(),
+            Some("https://r2.theaudiodb.com/images/media/track/thumb/qxpuxt1376583939.jpg")
+        );
+        assert_eq!(free.album_art_size.as_deref(), Some("medium"));
+
+        let artist = json!({
+            "artists": [{
+                "strArtist": "Metallica",
+                "strArtistThumb": "https://r2.theaudiodb.com/images/media/artist/thumb/4p5mvv1789560553.jpg"
+            }]
+        });
+        let artist_enhanced = parse_enhanced_theaudiodb(&artist).unwrap();
+        assert_eq!(
+            artist_enhanced.artwork_url.as_deref(),
+            Some("https://r2.theaudiodb.com/images/media/artist/thumb/4p5mvv1789560553.jpg")
+        );
+        let artist_free = parse_free_theaudiodb(&artist).unwrap();
+        assert_eq!(
+            artist_free.album_art_url.as_deref(),
+            Some("https://r2.theaudiodb.com/images/media/artist/thumb/4p5mvv1789560553.jpg")
+        );
+
+        assert!(parse_enhanced_theaudiodb(&json!({"track": null})).is_none());
+        assert!(parse_free_theaudiodb(&json!({"artists": null})).is_none());
     }
 
     #[test]

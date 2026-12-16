@@ -276,8 +276,8 @@ IPv6 Google resolvers; there is no Pi-hole block involved.
 | MusicBrainz (`musicbrainz.org`) | DNS OK, HTTP 200 | Working |
 | Deezer (`api.deezer.com`) | DNS OK, HTTP 200 | Working |
 | `api.imdbapi.dev` | **NXDOMAIN** from local resolver, `dig @1.1.1.1`, and Google DoH (status 3) | Domain does not resolve publicly — not Pi-hole; provider URL/domain is dead. Java and Rust both call this host. |
-| AcousticBrainz old `?mbid=` URL | HTTP 400 requiring `recording_ids` | Upstream API drift; Java and Rust use the same URL |
-| TheAudioDB `/api/v1/json/{1,2}/search.php?s=Metallica` | HTTP 404 `{"Message":"Not found"}` | Upstream API drift/endpoint change; Java and Rust use the same URL |
+| AcousticBrainz | Legacy `?mbid=` returned HTTP 400 requiring `recording_ids`; **fixed in Rust 2.0.7** to call `/api/v1/low-level?recording_ids=<mbid>` and parse the MBID/offset-wrapped `rhythm`/`tonal` document (`bpm`, `key_key`, `key_scale`). Verified live with production MBIDs (e.g. 155.93 BPM / E major and 146.48 BPM / A# minor). | Legacy Java jar still uses the old URL, but no Java service is active. |
+| TheAudioDB `/api/v1/json/{1,2}/search.php?s=Metallica` | Legacy keys `1`/`2` returned HTTP 404 `{"Message":"Not found"}`; **fixed in Rust 2.0.7** to use the current public free key `123` with `/123/searchtrack.php?s=<artist>&t=<title>` (`strAlbumThumb`/`strTrackThumb`) and fallback `/123/search.php?s=<artist>` artist art. Verified live (Metallica/The Police/Daft Punk track thumbs). | Legacy Java jar still uses the old key/path, but no Java service is active. |
 | OMDb (`www.omdbapi.com`) | Key empty in production settings (`omdbApiKey` not configured) | Configuration choice carried over from Java; not a DNS issue |
 
 Startup enrichment logs on Rust show the same expected provider misses (TMDb
