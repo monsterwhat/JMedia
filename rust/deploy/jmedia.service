@@ -1,0 +1,26 @@
+[Unit]
+Description=JMedia (Rust) Application
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=alvaro
+Group=alvaro
+WorkingDirectory=/home/alvaro/JMedia-Rust
+Environment=HOME=/home/alvaro
+Environment=PATH=/home/alvaro/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=JMEDIA_HOME=/home/alvaro/.jmedia
+Environment=JMEDIA_HOST=0.0.0.0
+Environment=JMEDIA_PORT=8080
+Environment=JMEDIA_ASSETS_DIR=/home/alvaro/JMedia-Rust/assets
+Environment=JMEDIA_LOG_MAX_FILES=30
+ExecStart=/home/alvaro/JMedia-Rust/jmedia-server
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

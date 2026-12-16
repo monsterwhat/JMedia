@@ -1,6 +1,8 @@
 # JMedia → Rust Migration Plan
 
-> **Status:** planning document only. No repository files were changed.
+> **Status:** historical planning document. Production cutover to the Rust backend completed
+> **2026-12-16** — see [`DEPLOYMENT.md`](DEPLOYMENT.md) for the live service layout, migration
+> record, backups and rollback procedure.
 > **Goal:** replace the Java (Quarkus) backend of JMedia with a Rust backend while keeping the
 > browser UI, HTTP API, WebSocket protocols, database content and user-facing behaviour identical.
 > **Date:** 2026-12-15
