@@ -102,6 +102,31 @@ pub struct SubtitleTags {
     pub display_name: String,
 }
 
+/// `EnhancedSubtitleMatcher.LANGUAGE_MAP`: the small set of 2/3-letter codes
+/// Java recognizes for sidecar subtitle filenames (with Java's native display
+/// names; anything else maps to `languageTag.toUpperCase()`).
+fn enhanced_language_info(code: &str) -> Option<(&'static str, &'static str)> {
+    match code.trim().to_lowercase().as_str() {
+        "eng" | "en" => Some(("eng", "English")),
+        "fre" | "fr" => Some(("fre", "Français")),
+        "spa" | "es" => Some(("spa", "Español")),
+        "spl" => Some(("spl", "Español (LATAM)")),
+        "deu" | "de" => Some(("deu", "Deutsch")),
+        "ita" | "it" => Some(("ita", "Italiano")),
+        "por" | "pt" => Some(("por", "Português")),
+        "rus" | "ru" => Some(("rus", "Русский")),
+        "jpn" | "ja" => Some(("jpn", "日本語")),
+        "kor" | "ko" => Some(("kor", "한국어")),
+        "chi" | "zh" => Some(("chi", "中文")),
+        _ => None,
+    }
+}
+
+/// `EnhancedSubtitleMatcher.extractLanguageTag`: scan filename parts from the
+/// end (excluding the extension). Java's `LANGUAGE_PATTERN` matches any 2-3
+/// ASCII letters *or* the literal tokens `forced`/`sdh`, so a trailing
+/// `.forced.` is returned as the language tag itself (a Java quirk preserved
+/// here).
 fn language_tag_from_filename(filename: &str) -> Option<String> {
     let lower = filename.to_lowercase();
     let parts: Vec<&str> = lower.split('.').collect();
@@ -109,28 +134,16 @@ fn language_tag_from_filename(filename: &str) -> Option<String> {
         return None;
     }
     for part in parts[..parts.len() - 1].iter().rev() {
-        if language_info(part).is_some() {
+        if enhanced_language_info(part).is_some() {
             return Some((*part).to_string());
         }
         let is_code =
             part.len() >= 2 && part.len() <= 3 && part.chars().all(|c| c.is_ascii_alphabetic());
-        if is_code {
-            if matches!(*part, "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx") {
-                continue;
-            }
+        let is_special = *part == "forced" || *part == "sdh";
+        if (is_code || is_special) && *part != "srt" && *part != "vtt" {
             if matches!(
                 *part,
-                "720p"
-                    | "1080p"
-                    | "2160p"
-                    | "x264"
-                    | "x265"
-                    | "aac"
-                    | "dts"
-                    | "web"
-                    | "dl"
-                    | "hd"
-                    | "sd"
+                "720p" | "1080p" | "2160p" | "x264" | "x265" | "aac" | "dts"
             ) {
                 continue;
             }
@@ -140,24 +153,25 @@ fn language_tag_from_filename(filename: &str) -> Option<String> {
     None
 }
 
-/// Parse language code/name/forced/SDH/display name from a subtitle filename.
+/// Parse language code/name/forced/SDH/display name from a subtitle filename
+/// (`EnhancedSubtitleMatcher.extractLanguageAndTags`).
 pub fn extract_language_and_tags(filename: &str) -> SubtitleTags {
     let mut tags = SubtitleTags::default();
     if let Some(tag) = language_tag_from_filename(filename) {
         let lower = tag.to_lowercase();
-        if let Some((iso2, display)) = language_info(&lower) {
-            tags.language_code = Some(iso2.to_string());
+        if let Some((iso, display)) = enhanced_language_info(&lower) {
+            tags.language_code = Some(iso.to_string());
             tags.language_name = Some(display.to_string());
         } else {
-            tags.language_code = Some(lower.clone());
-            tags.language_name = Some(lower.to_uppercase());
+            tags.language_code = Some(lower);
+            tags.language_name = Some(tag.to_uppercase());
         }
     }
     let lower_full = filename.to_lowercase();
     tags.forced = lower_full.contains("forced");
     tags.sdh = lower_full.contains("sdh");
-    let mut display = match (&tags.language_name, &tags.language_code) {
-        (Some(name), _) if !name.eq_ignore_ascii_case("unknown") => name.clone(),
+    let mut display = match &tags.language_name {
+        Some(name) if !name.eq_ignore_ascii_case("unknown") => name.clone(),
         _ => filename.to_string(),
     };
     if tags.forced {
@@ -776,11 +790,21 @@ mod tests {
 
     #[test]
     fn language_tags_and_preferences() {
+        // Java scans tags from the end and treats `.forced` as a language tag
+        // itself (LANGUAGE_PATTERN includes `forced`/`sdh`).
         let tags = extract_language_and_tags("Movie.2020.en.forced.srt");
-        assert_eq!(tags.language_code.as_deref(), Some("eng"));
-        assert_eq!(tags.language_name.as_deref(), Some("English"));
+        assert_eq!(tags.language_code.as_deref(), Some("forced"));
+        assert_eq!(tags.language_name.as_deref(), Some("FORCED"));
         assert!(tags.forced);
-        assert_eq!(tags.display_name, "English (Forced)");
+        assert_eq!(tags.display_name, "FORCED (Forced)");
+        let fr = extract_language_and_tags("Movie.2020.fr.srt");
+        assert_eq!(fr.language_code.as_deref(), Some("fre"));
+        assert_eq!(fr.language_name.as_deref(), Some("Français"));
+        assert_eq!(fr.display_name, "Français");
+        // `fra` is not in Java's EnhancedSubtitleMatcher map: code/name stay raw.
+        let fra = extract_language_and_tags("Movie.2020.fra.srt");
+        assert_eq!(fra.language_code.as_deref(), Some("fra"));
+        assert_eq!(fra.language_name.as_deref(), Some("FRA"));
         let plain = extract_language_and_tags("Movie.2020.1080p.x264.srt");
         assert_eq!(plain.language_code, None);
         assert_eq!(plain.display_name, "Movie.2020.1080p.x264.srt");

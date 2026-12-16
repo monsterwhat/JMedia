@@ -7,6 +7,7 @@ pub mod ai_subtitle_api;
 pub mod artwork_api;
 pub mod audio_analysis;
 pub mod audio_artwork;
+pub mod audio_preferences;
 pub mod auth_api;
 pub mod catchup;
 pub mod cinema_home;
@@ -216,7 +217,35 @@ pub fn now_rfc3339() -> String {
 
 /// Build the axum application router. `main` passes real pools; tests can pass test pools.
 pub fn app(state: AppState) -> Router {
+    use tower_http::compression::Predicate as _;
+    use tower_http::compression::predicate::{NotForContentType, SizeAbove};
+
     let static_dir = state.config.assets_dir.join("META-INF-resources");
+    // Quarkus has `quarkus.http.enable-compression=true` and compresses gzip /
+    // deflate responses of any size. Keep binary media streams (video/audio and
+    // already-compressed blobs) identity so Range streaming is untouched.
+    let compression = tower_http::compression::CompressionLayer::new().compress_when(
+        SizeAbove::new(1)
+            .and(NotForContentType::GRPC)
+            .and(NotForContentType::IMAGES)
+            .and(NotForContentType::SSE)
+            .and(NotForContentType::const_new("video/"))
+            .and(NotForContentType::const_new("audio/"))
+            .and(NotForContentType::const_new("application/octet-stream"))
+            .and(
+                |status: axum::http::StatusCode,
+                 _: axum::http::Version,
+                 _: &axum::http::HeaderMap,
+                 _: &axum::http::Extensions| {
+                    !matches!(
+                        status,
+                        axum::http::StatusCode::SWITCHING_PROTOCOLS
+                            | axum::http::StatusCode::NO_CONTENT
+                            | axum::http::StatusCode::NOT_MODIFIED
+                    )
+                },
+            ),
+    );
 
     Router::new()
         // Pages (SPA shell + dock)
@@ -1785,6 +1814,12 @@ pub fn app(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(
             middleware::cache_headers_middleware,
+        ))
+        // Added last = outermost: strip unsupported Accept-Encoding values
+        // before tower-http's compression middleware can turn them into 406.
+        .layer(compression)
+        .layer(axum::middleware::from_fn(
+            middleware::normalize_accept_encoding,
         ))
         .with_state(state)
 }

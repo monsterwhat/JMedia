@@ -509,7 +509,7 @@ pub async fn get_batch_thumbnails(State(state): State<AppState>, Query(q): Query
 
 /// `GET /api/video/thumbnail-status`
 pub async fn get_thumbnail_status(State(state): State<AppState>) -> Response {
-    ok(state.thumbs.status())
+    ok(state.thumbs.status().to_json())
 }
 
 /// `POST /api/video/thumbnail/{videoId}/fetch` (admin)

@@ -7,6 +7,7 @@
 //! `VideoUiApi.getCarouselData` and the hand-built carousel HTML helpers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use axum::Extension;
 use axum::extract::{Query, State};
@@ -15,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use jmedia_core::hls::is_transcode_needed_for_web;
 use jmedia_db::external_video_repo::{self, ExternalVideoRow};
 use jmedia_db::settings_repo;
-use jmedia_db::video_repo::{self, AudioTrackRow, CollectionProgressRow, VideoRow, VideoStateRow};
+use jmedia_db::video_repo::{self, CollectionProgressRow, VideoRow, VideoStateRow};
 use serde_json::{Value, json};
 use tracing::{error, warn};
 
@@ -23,6 +24,48 @@ use crate::AppState;
 use crate::middleware::AuthContext;
 
 type Q = HashMap<String, String>;
+
+/// `VideoUiApi.enrichmentTriggered`: one async IntroDB probe per episode per
+/// process lifetime (the Java set is never cleared).
+static INTRO_ENRICHMENT_TRIGGERED: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+
+fn mark_intro_enrichment_triggered(video_id: i64) -> bool {
+    let mut guard = INTRO_ENRICHMENT_TRIGGERED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.insert(video_id)
+}
+
+fn spawn_on_demand_intro_enrichment(state: &AppState, video_id: i64) {
+    let state_cl = state.clone();
+    tokio::spawn(async move {
+        match video_repo::find_video(&state_cl.video_db, video_id).await {
+            Ok(Some(mut video)) => {
+                let is_episode = video
+                    .video_type
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("episode"));
+                if is_episode
+                    && video.intro_start.is_none()
+                    && let Err(e) =
+                        crate::video_metadata::enrich_video_with_intro_data(&state_cl, &mut video)
+                            .await
+                {
+                    warn!(
+                        "On-demand IntroDB enrichment failed for video {}: {}",
+                        video_id, e
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warn!(
+                "On-demand IntroDB lookup failed for video {}: {}",
+                video_id, e
+            ),
+        }
+    });
+}
 
 fn html_ok(html: String) -> Response {
     (
@@ -67,94 +110,6 @@ async fn load_states(state: &AppState, profile_id: Option<i64>) -> HashMap<i64, 
         .unwrap_or_default()
 }
 
-fn same_language(a: Option<&str>, b: Option<&str>) -> bool {
-    let (Some(a), Some(b)) = (a, b) else {
-        return false;
-    };
-    let a = a.trim().to_lowercase();
-    let b = b.trim().to_lowercase();
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    match (
-        jmedia_core::subtitle::language_info(&a),
-        jmedia_core::subtitle::language_info(&b),
-    ) {
-        (Some((ia, _)), Some((ib, _))) => ia == ib,
-        _ => false,
-    }
-}
-
-fn is_descriptive_track(track: &AudioTrackRow) -> bool {
-    let title = track
-        .title
-        .as_deref()
-        .or(track.display_name.as_deref())
-        .unwrap_or("")
-        .to_lowercase();
-    title.contains("commentary") || title.contains("description") || title.contains("described")
-}
-
-/// Simplified `AudioPreferenceEngine.selectBestAudioTrack`.
-fn select_best_audio_track(tracks: &[AudioTrackRow], preferred_language: &str) -> Option<i64> {
-    if tracks.is_empty() {
-        return None;
-    }
-    let audible: Vec<&AudioTrackRow> = tracks
-        .iter()
-        .filter(|t| t.channels.is_some_and(|c| c > 0))
-        .collect();
-    let candidates: Vec<&AudioTrackRow> = if audible.is_empty() {
-        tracks.iter().collect()
-    } else {
-        audible
-    };
-    let lang_match =
-        |t: &AudioTrackRow| same_language(t.language_code.as_deref(), Some(preferred_language));
-    // Priority 1: preferred-language stereo (non-descriptive first).
-    let mut stereo: Vec<&AudioTrackRow> = candidates
-        .iter()
-        .copied()
-        .filter(|t| lang_match(t) && t.channels == Some(2))
-        .collect();
-    if !stereo.is_empty() {
-        stereo.sort_by_key(|t| is_descriptive_track(t));
-        return stereo.first().map(|t| t.id);
-    }
-    // Priority 2: preferred-language any channels.
-    let mut lang_matches: Vec<&AudioTrackRow> = candidates
-        .iter()
-        .copied()
-        .filter(|t| lang_match(t))
-        .collect();
-    if !lang_matches.is_empty() {
-        lang_matches.sort_by_key(|t| is_descriptive_track(t));
-        return lang_matches.first().map(|t| t.id);
-    }
-    // Priority 3: container default among audible tracks.
-    if let Some(t) = candidates.iter().find(|t| t.is_default) {
-        return Some(t.id);
-    }
-    // Priority 4: first audible track with a known language, non-descriptive first.
-    let mut rest: Vec<&AudioTrackRow> = candidates;
-    rest.sort_by_key(|t| {
-        (
-            t.language_code
-                .as_deref()
-                .map(|l| l.trim().is_empty() || l == "und")
-                .unwrap_or(true),
-            is_descriptive_track(t),
-        )
-    });
-    if let Some(t) = rest.first() {
-        return Some(t.id);
-    }
-    tracks.first().map(|t| t.id)
-}
-
 fn parse_list_field(raw: Option<&str>) -> Vec<Value> {
     match raw {
         Some(s) if !s.trim().is_empty() => {
@@ -197,14 +152,14 @@ async fn build_playback_fragment(
     {
         let pref = item
             .preferred_audio_language
-            .clone()
+            .as_deref()
             .filter(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| "eng".to_string());
-        if let Some(effective_id) = select_best_audio_track(&audio_tracks, &pref) {
-            map.insert("defaultAudioTrackId".to_string(), json!(effective_id));
-            if let Some(best) = audio_tracks.iter().find(|t| t.id == effective_id)
-                && let Some(lang) = best.language_code.as_deref()
-            {
+            .unwrap_or("eng");
+        if let Some(best) =
+            crate::audio_preferences::select_best_audio_track(&audio_tracks, Some(pref))
+        {
+            map.insert("defaultAudioTrackId".to_string(), json!(best.id));
+            if let Some(lang) = best.language_code.as_deref() {
                 map.insert("preferredAudioLanguage".to_string(), json!(lang));
             }
         }
@@ -223,6 +178,11 @@ async fn build_playback_fragment(
         .as_deref()
         .map(|t| t.eq_ignore_ascii_case("episode"))
         .unwrap_or(false);
+    // On-demand IntroDB enrichment: async, fire-and-forget, never blocks the
+    // fragment response (Java dedupes with a process-lifetime set).
+    if is_episode && item.intro_start.is_none() && mark_intro_enrichment_triggered(video_id) {
+        spawn_on_demand_intro_enrichment(state, video_id);
+    }
     let mut next_episode_id: Option<i64> = None;
     let mut prev_episode_id: Option<i64> = None;
     if is_episode

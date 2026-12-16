@@ -227,10 +227,10 @@ impl PlaybackState {
             "volume": self.volume,
             "shuffleMode": self.shuffle_mode.as_str(),
             "lastUpdateTime": self.last_update_time,
-            "cue": self.cue,
+            // Java `PlaybackState` carries `@JsonIgnoreProperties(value =
+            // {"cue","originalCue","lastSongs"})`: the collections themselves are
+            // omitted from the wire payload (only their `*Size` getters are sent).
             "cueIndex": self.cue_index,
-            "lastSongs": self.last_songs,
-            "originalCue": self.original_cue,
             "repeatMode": self.repeat_mode.as_str(),
             "crossfadeDuration": self.crossfade_duration,
             "djModeActive": self.dj_mode_active,
@@ -245,6 +245,12 @@ impl PlaybackState {
             "djTransitionReason": self.dj_transition_reason,
             "positionVersion": self.position_version,
             "serverBootId": self.server_boot_id,
+            // `@Transient` Smart Shuffle tracking fields are serialized by Java
+            // (they are plain fields without `@JsonIgnore`).
+            "lastPlayedAlbum": self.last_played_album,
+            "lastPlayedArtist": self.last_played_artist,
+            "consecutiveAlbumPlays": self.consecutive_album_plays,
+            "consecutiveArtistPlays": self.consecutive_artist_plays,
             "cueSize": self.cue.len(),
             "originalCueSize": self.original_cue.len(),
             "lastSongsSize": self.last_songs.len(),
@@ -340,6 +346,15 @@ mod tests {
         assert_eq!(v["cueIndex"], -1);
         assert_eq!(v["serverBootId"], "boot");
         assert!(v.get("djGenrePool").is_none());
+        // Java omits the raw collections and includes the transient Smart
+        // Shuffle tracking fields.
+        assert!(v.get("cue").is_none());
+        assert!(v.get("originalCue").is_none());
+        assert!(v.get("lastSongs").is_none());
+        assert!(v.get("lastPlayedAlbum").is_some_and(Value::is_null));
+        assert!(v.get("lastPlayedArtist").is_some_and(Value::is_null));
+        assert_eq!(v["consecutiveAlbumPlays"], 0);
+        assert_eq!(v["consecutiveArtistPlays"], 0);
     }
 
     #[test]

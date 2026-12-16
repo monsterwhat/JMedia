@@ -433,11 +433,9 @@ pub async fn local_files(State(state): State<AppState>, AxPath(video_id): AxPath
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_lowercase())
-            .unwrap_or_default();
-        if !SUPPORTED_SUBTITLE_FORMATS.contains(&ext.as_str()) {
+        // Java `EnhancedSubtitleMatcher.scanAllSubtitleFiles` uses its
+        // SUPPORTED_FORMATS list (srt/vtt/ass/ssa), not the upload allow-list.
+        if !jmedia_core::video::is_discoverable_subtitle_filename(&name) {
             continue;
         }
         let size = tokio::fs::metadata(entry.path())
@@ -451,10 +449,7 @@ pub async fn local_files(State(state): State<AppState>, AxPath(video_id): AxPath
         .into_iter()
         .map(|(filename, full_path, size)| {
             let tags = extract_language_and_tags(&filename);
-            let format = filename
-                .rsplit_once('.')
-                .map(|(_, e)| e.to_lowercase())
-                .unwrap_or_default();
+            let format = jmedia_core::video::subtitle_file_extension(&filename);
             json!({
                 "filename": filename,
                 "fullPath": full_path.to_string_lossy().to_string(),

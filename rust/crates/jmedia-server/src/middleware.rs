@@ -204,32 +204,51 @@ pub async fn validate_session(
     session_id: &str,
     ip: &str,
 ) -> Option<(SessionRow, UserRow)> {
-    let session = repo::find_session(&state.settings, session_id)
-        .await
-        .ok()??;
+    let session = match repo::find_session(&state.settings, session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!("Session lookup failed for {}: {}", session_id, e);
+            return None;
+        }
+    };
     if !session.active {
         return None;
     }
     let now = chrono::Utc::now();
-    if let Some(last) = session.last_activity.as_deref()
-        && let Ok(last_ts) = chrono::DateTime::parse_from_rfc3339(last)
-    {
-        let elapsed = now.signed_duration_since(last_ts.with_timezone(&chrono::Utc));
-        if elapsed.num_seconds() > state.config.session_timeout_secs {
-            let _ = repo::delete_session(&state.settings, session_id).await;
-            tracing::info!(
-                "Session {} expired for user {:?}",
-                session_id,
-                session.username
-            );
-            return None;
+    if let Some(last) = session.last_activity.as_deref() {
+        let parsed = chrono::DateTime::parse_from_rfc3339(last)
+            .map(|dt| dt.timestamp())
+            .or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(last, "%Y-%m-%dT%H:%M:%S%.f")
+                    .or_else(|_| {
+                        chrono::NaiveDateTime::parse_from_str(last, "%Y-%m-%d %H:%M:%S%.f")
+                    })
+                    .map(|naive| naive.and_utc().timestamp())
+            });
+        if let Ok(last_ts) = parsed {
+            let elapsed = now.timestamp() - last_ts;
+            if elapsed > state.config.session_timeout_secs {
+                if let Err(e) = repo::delete_session(&state.settings, session_id).await {
+                    tracing::warn!(
+                        "Session {} expired for user {:?} but could not be deleted: {}",
+                        session_id,
+                        session.username,
+                        e
+                    );
+                }
+                tracing::info!(
+                    "Session {} expired for user {:?}",
+                    session_id,
+                    session.username
+                );
+                return None;
+            }
         }
     }
     let now_str = crate::now_rfc3339();
-    if repo::touch_session(&state.settings, session_id, &now_str)
-        .await
-        .is_err()
-    {
+    if let Err(e) = repo::touch_session(&state.settings, session_id, &now_str).await {
+        tracing::warn!("Session activity update failed for {}: {}", session_id, e);
         return None;
     }
     let username = session.username.as_deref()?;
@@ -443,6 +462,48 @@ pub async fn cache_headers_middleware(req: Request, next: Next) -> Response {
         );
     }
     response
+}
+
+fn accepts_supported_encoding(raw: &str) -> bool {
+    for part in raw.split(',') {
+        let mut segments = part.split(';');
+        let name = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        let mut q = 1.0_f64;
+        for param in segments {
+            let param = param.trim();
+            if let Some(v) = param
+                .strip_prefix("q=")
+                .or_else(|| param.strip_prefix("Q="))
+                && let Ok(parsed) = v.trim().parse::<f64>()
+            {
+                q = parsed;
+            }
+        }
+        if q <= 0.0 {
+            continue;
+        }
+        if matches!(name.as_str(), "gzip" | "deflate" | "identity" | "*") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Quarkus/Vert.x ignores unsupported encodings (e.g. `br` or `zstd`) and
+/// serves identity bytes when no supported encoding is acceptable. tower-http
+/// 0.7 instead answers 406 when `Accept-Encoding` lists only encodings whose
+/// compression features are disabled, so strip such headers before the
+/// compression layer sees them.
+pub async fn normalize_accept_encoding(mut req: Request, next: Next) -> Response {
+    let should_strip = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| !accepts_supported_encoding(raw));
+    if should_strip {
+        req.headers_mut().remove(header::ACCEPT_ENCODING);
+    }
+    next.run(req).await
 }
 
 fn percent_encode(input: &str) -> String {

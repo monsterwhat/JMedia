@@ -799,7 +799,9 @@ pub async fn seasons_fragment(
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading seasons</h3><p>{error}</p></div>";
     let result: Result<String, String> = async {
         let decoded_title = series_title.clone();
-        let encoded_title = java_url_encode(&decoded_title);
+        // JAX-RS decodes @PathParam, so Java's `seriesTitle` (passed to templates
+        // as `encodedSeriesTitle`) is the decoded title, e.g. spaces not `%20`.
+        let encoded_title = decoded_title.clone();
         let mut episodes = video_repo::find_episodes_for_series(&state.video_db, &decoded_title)
             .await
             .map_err(|e| e.to_string())?;
@@ -1092,7 +1094,9 @@ pub async fn episodes_fragment(
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading episodes</h3><p>{error}</p></div>";
     let result: Result<String, String> = async {
         let decoded_title = series_title.clone();
-        let encoded_title = java_url_encode(&decoded_title);
+        // JAX-RS decodes @PathParam, so Java's `seriesTitle` (passed to templates
+        // as `encodedSeriesTitle`) is the decoded title, e.g. spaces not `%20`.
+        let encoded_title = decoded_title.clone();
         debug!(
             "Loading episodes for series: {}, season: {}",
             decoded_title, season_number
@@ -1322,7 +1326,7 @@ pub async fn folder_episodes_fragment(
 ) -> Response {
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading folder</h3><p>{error}</p></div>";
     let result: Result<String, String> = async {
-        let encoded_title = java_url_encode(&series_title);
+        let encoded_title = series_title.clone();
         debug!(
             "Loading episodes for series: {}, season: {}, folder: {}",
             series_title, season_number, folder_name
@@ -1376,7 +1380,7 @@ pub async fn extras_episodes_fragment(
 ) -> Response {
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading content</h3></div>";
     let result: Result<String, String> = async {
-        let encoded_title = java_url_encode(&series_title);
+        let encoded_title = series_title.clone();
         debug!(
             "Loading extras episodes for series: {}, contentType: {}",
             series_title, content_type
@@ -1855,7 +1859,9 @@ pub async fn now_playing_fragment(State(state): State<AppState>) -> Response {
 /// `GET /api/video/ui/now-playing-carousel?videoId=`
 pub async fn now_playing_carousel(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
     let Some(video_id) = qopt_i64(&q, "videoId") else {
-        return html_ok(String::new());
+        // Java passes a null id to VideoService.find -> Hibernate throws
+        // IllegalArgumentException ("Identifier may not be null") -> 500.
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let Ok(Some(item)) = video_repo::find_video(&state.video_db, video_id).await else {
         return html_ok(String::new());

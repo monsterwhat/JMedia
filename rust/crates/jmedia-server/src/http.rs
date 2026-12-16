@@ -11,7 +11,12 @@ pub fn ok<T: Serialize>(data: T) -> Response {
     (StatusCode::OK, Json(ApiResponse::success(data))).into_response()
 }
 
-/// Error response with the `{success:false, data:null, error}` envelope.
+/// `200 OK` with `{"success":true}` (`ApiResponse.success(null)` in Java).
+pub fn ok_empty() -> Response {
+    (StatusCode::OK, Json(ApiResponse::<()>::empty())).into_response()
+}
+
+/// Error response with the `{success:false, error}` envelope.
 pub fn err(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(ApiResponse::<()>::error(message))).into_response()
 }

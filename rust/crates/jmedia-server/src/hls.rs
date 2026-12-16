@@ -455,7 +455,10 @@ impl HlsManager {
             Some(idx) if idx >= 0 => Some(idx),
             _ => {
                 // Stored preference fallback: defaultAudioTrackId → its stream index.
-                let effective_id = effective_default_audio_track_id(&video, &audio_tracks);
+                let effective_id = crate::audio_preferences::effective_default_audio_track_id(
+                    &video,
+                    &audio_tracks,
+                );
                 effective_id.and_then(|id| {
                     audio_tracks
                         .iter()
@@ -845,18 +848,6 @@ fn resolve_file(session: &HlsSession, path: &str) -> PathBuf {
     } else {
         raw
     }
-}
-
-fn effective_default_audio_track_id(
-    video: &VideoRow,
-    audio_tracks: &[AudioTrackRow],
-) -> Option<i64> {
-    if let Some(id) = video.default_audio_track_id
-        && audio_tracks.iter().any(|t| t.id == id)
-    {
-        return Some(id);
-    }
-    None
 }
 
 fn is_copyable_codec(codec: Option<&str>) -> bool {

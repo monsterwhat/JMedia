@@ -2,7 +2,7 @@
 //!
 //! Renders the unchanged Qute templates through `crate::qute::TemplateEngine`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -165,7 +165,20 @@ async fn songs_page(
         )
         .await?
     };
-    Ok((items.iter().map(song_item_json).collect(), total))
+    // Java `PlaylistService.findSongsByPlaylist` constructs SongListItem with
+    // the 8-arg constructor, leaving `albumId` null (unlike the all-songs
+    // `SongService.findAll` projection, which passes `s.albumId`). Mobile rows
+    // read `data-album-id`, so preserve that null for playlist queries.
+    let is_playlist = playlist_id != 0;
+    let mut out: Vec<Value> = items.iter().map(song_item_json).collect();
+    if is_playlist {
+        for item in &mut out {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("albumId".to_string(), Value::Null);
+            }
+        }
+    }
+    Ok((out, total))
 }
 
 async fn current_song_ui(state: &AppState, profile_id: i64) -> Value {
@@ -1215,6 +1228,40 @@ pub async fn song_detail(
     render_html(&state, "songDetailFragment", &ctx)
 }
 
+/// Java `String.hashCode` (UTF-16 code units) used for HashMap bucket order.
+fn java_string_hash(s: &str) -> u32 {
+    let mut h: i32 = 0;
+    for unit in s.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(unit as i32);
+    }
+    h as u32
+}
+
+/// Iteration order of a default Java `HashMap` for keys inserted in the given
+/// order: final capacity 16 grown at 0.75 load, buckets ascending, insertion
+/// order within a bucket (sufficient for the non-treeified maps built here).
+fn java_hashmap_order<'a, T>(entries: &'a [(String, T)]) -> Vec<&'a (String, T)> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let mut cap = 16usize;
+    while entries.len() > cap * 3 / 4 {
+        cap *= 2;
+    }
+    let mut keyed: Vec<(usize, usize, &'a (String, T))> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let h = java_string_hash(&entry.0);
+            let spread = h ^ (h >> 16);
+            let bucket = (spread as usize) & (cap - 1);
+            (bucket, i, entry)
+        })
+        .collect();
+    keyed.sort_by_key(|(bucket, i, _)| (*bucket, *i));
+    keyed.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
 /// `GET /api/music/ui/artist/{profileId}/{artistId}`
 pub async fn artist_page(
     State(state): State<AppState>,
@@ -1240,20 +1287,32 @@ pub async fn artist_page(
         ));
     }
     // Unique albums with the lowest-track-number song as representative.
-    let mut album_first: BTreeMap<String, &SongRow> = BTreeMap::new();
+    // Java `Collectors.groupingBy` uses a HashMap; reproduce its iteration order
+    // before the stable year sort so same-year albums match the JVM.
+    let mut album_order: Vec<String> = Vec::new();
+    let mut album_first: HashMap<String, &SongRow> = HashMap::new();
     for song in &all_songs {
         let Some(album) = song.album.as_deref().filter(|a| !a.trim().is_empty()) else {
             continue;
         };
         match album_first.get(album) {
-            Some(existing) if existing.track_number <= song.track_number => {}
-            _ => {
+            Some(existing) => {
+                if song.track_number < existing.track_number {
+                    album_first.insert(album.to_string(), song);
+                }
+            }
+            None => {
+                album_order.push(album.to_string());
                 album_first.insert(album.to_string(), song);
             }
         }
     }
-    let mut albums: Vec<Value> = album_first
-        .iter()
+    let album_entries: Vec<(String, &SongRow)> = album_order
+        .into_iter()
+        .filter_map(|name| album_first.get(&name).map(|first| (name, *first)))
+        .collect();
+    let mut albums: Vec<Value> = java_hashmap_order(&album_entries)
+        .into_iter()
         .map(|(name, first)| {
             json!({
                 "name": name,
@@ -1286,6 +1345,7 @@ pub async fn artist_page(
         let all = music_repo::find_all_songs(&state.music_db)
             .await
             .unwrap_or_default();
+        let mut score_order: Vec<String> = Vec::new();
         let mut scores: HashMap<String, (Value, i64)> = HashMap::new();
         for song in all.iter().filter(|s| !ids.contains(&s.id)) {
             let Some(genre) = song.genre.as_deref().filter(|g| !g.trim().is_empty()) else {
@@ -1301,20 +1361,31 @@ pub async fn artist_page(
             let Some(name) = song.artist.as_deref().filter(|a| !a.trim().is_empty()) else {
                 continue;
             };
-            let entry = scores.entry(name.to_string()).or_insert_with(|| {
-                (
-                    if song.has_artwork() {
-                        json!(song.id)
-                    } else {
-                        Value::Null
-                    },
-                    0,
-                )
-            });
-            entry.1 += 1;
+            if let Some(entry) = scores.get_mut(name) {
+                entry.1 += 1;
+            } else {
+                score_order.push(name.to_string());
+                scores.insert(
+                    name.to_string(),
+                    (
+                        if song.has_artwork() {
+                            json!(song.id)
+                        } else {
+                            Value::Null
+                        },
+                        1,
+                    ),
+                );
+            }
         }
-        let mut list: Vec<(String, Value, i64)> =
-            scores.into_iter().map(|(n, (a, c))| (n, a, c)).collect();
+        let score_entries: Vec<(String, (Value, i64))> = score_order
+            .into_iter()
+            .filter_map(|name| scores.get(&name).map(|v| (name, v.clone())))
+            .collect();
+        let mut list: Vec<(String, Value, i64)> = java_hashmap_order(&score_entries)
+            .into_iter()
+            .map(|(n, (a, c))| (n.clone(), a.clone(), *c))
+            .collect();
         list.sort_by_key(|x| std::cmp::Reverse(x.2));
         list.truncate(7);
         recommended = list
@@ -1422,6 +1493,7 @@ pub async fn album_page(
         }
     }
     let build_recommended = |songs: &[SongRow]| -> Vec<(String, Value, i64)> {
+        let mut order: Vec<String> = Vec::new();
         let mut data: HashMap<String, (i64, Value)> = HashMap::new();
         for song in songs {
             let Some(artist) = song.artist.as_deref().filter(|a| !a.trim().is_empty()) else {
@@ -1430,16 +1502,34 @@ pub async fn album_page(
             if artist.eq_ignore_ascii_case(&primary_artist) {
                 continue;
             }
-            let entry = data
-                .entry(artist.to_string())
-                .or_insert_with(|| (0, Value::Null));
-            entry.0 += 1;
-            if entry.1.is_null() && song.has_artwork() {
-                entry.1 = json!(song.id);
+            if let Some(entry) = data.get_mut(artist) {
+                entry.0 += 1;
+                if entry.1.is_null() && song.has_artwork() {
+                    entry.1 = json!(song.id);
+                }
+            } else {
+                order.push(artist.to_string());
+                data.insert(
+                    artist.to_string(),
+                    (
+                        1,
+                        if song.has_artwork() {
+                            json!(song.id)
+                        } else {
+                            Value::Null
+                        },
+                    ),
+                );
             }
         }
-        let mut list: Vec<(String, Value, i64)> =
-            data.into_iter().map(|(n, (c, a))| (n, a, c)).collect();
+        let entries: Vec<(String, (i64, Value))> = order
+            .into_iter()
+            .filter_map(|name| data.get(&name).map(|v| (name, v.clone())))
+            .collect();
+        let mut list: Vec<(String, Value, i64)> = java_hashmap_order(&entries)
+            .into_iter()
+            .map(|(n, (c, a))| (n.clone(), a.clone(), *c))
+            .collect();
         list.sort_by_key(|x| std::cmp::Reverse(x.2));
         list.truncate(7);
         list

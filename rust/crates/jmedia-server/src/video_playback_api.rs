@@ -186,10 +186,48 @@ pub async fn play_video(
         };
     let start_time = qf64(&q, "startTime");
     match state.video_ctrl.select(pid, video_id, start_time).await {
-        Ok(()) => body_json(
-            StatusCode::OK,
-            json!({ "success": true, "message": "Video playing" }),
-        ),
+        Ok(()) => {
+            // Java fires an on-demand IntroDB fetch when an episode without intro
+            // markers starts playing; fire-and-forget, never blocks the response.
+            let state_cl = state.clone();
+            tokio::spawn(async move {
+                match video_repo::find_video(&state_cl.video_db, video_id).await {
+                    Ok(Some(mut video)) => {
+                        let is_episode = video
+                            .video_type
+                            .as_deref()
+                            .is_some_and(|t| t.eq_ignore_ascii_case("episode"));
+                        if is_episode && video.intro_start.is_none() {
+                            tracing::info!(
+                                "Triggering on-demand IntroDB fetch for video: {}",
+                                video.title.as_deref().unwrap_or("")
+                            );
+                            if let Err(e) = crate::video_metadata::enrich_video_with_intro_data(
+                                &state_cl, &mut video,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    "On-demand IntroDB enrichment failed for video {}: {}",
+                                    video_id,
+                                    e
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        "On-demand IntroDB lookup failed for video {}: {}",
+                        video_id,
+                        e
+                    ),
+                }
+            });
+            body_json(
+                StatusCode::OK,
+                json!({ "success": true, "message": "Video playing" }),
+            )
+        }
         Err(_) => body_json(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "success": false, "error": "Internal server error" }),
@@ -787,7 +825,7 @@ pub async fn get_audio_tracks(State(state): State<AppState>, Query(q): Query<Q>)
             );
         }
     };
-    let active: Vec<_> = tracks.iter().filter(|t| t.is_active).collect();
+    let active: Vec<_> = tracks.into_iter().filter(|t| t.is_active).collect();
     let mut out = Vec::new();
     for track in &active {
         out.push(json!({
@@ -806,22 +844,11 @@ pub async fn get_audio_tracks(State(state): State<AppState>, Query(q): Query<Q>)
     if active_track_id.is_none() {
         let pref = video
             .as_ref()
-            .and_then(|v| v.preferred_audio_language.clone())
+            .and_then(|v| v.preferred_audio_language.as_deref())
             .filter(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| "eng".to_string());
-        let lower = pref.to_lowercase();
-        // Simplified AudioPreferenceEngine: preferred language match, default track, else first.
-        let best = active
-            .iter()
-            .find(|t| {
-                t.language_code
-                    .as_deref()
-                    .map(|c| c.eq_ignore_ascii_case(&lower))
-                    .unwrap_or(false)
-            })
-            .or_else(|| active.iter().find(|t| t.is_default))
-            .or_else(|| active.first());
-        active_track_id = best.map(|t| t.id);
+            .unwrap_or("eng");
+        active_track_id = crate::audio_preferences::select_best_audio_track(&active, Some(pref))
+            .map(|track| track.id);
     }
     body_json(
         StatusCode::OK,

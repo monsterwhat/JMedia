@@ -181,8 +181,14 @@ pub async fn update_user(
     }
 
     // Password change invalidates all sessions of that user (Java behaviour).
-    if new_hash.is_some() {
-        let _ = repo::delete_sessions_by_user(&state.settings, &id.to_string()).await;
+    if new_hash.is_some()
+        && let Err(e) = repo::delete_sessions_by_user(&state.settings, &id.to_string()).await
+    {
+        tracing::warn!(
+            "password change: could not revoke sessions for user {}: {}",
+            id,
+            e
+        );
     }
 
     ok(UserSummary {
@@ -209,8 +215,12 @@ pub async fn delete_user(
     if user.is_admin() {
         return err(StatusCode::BAD_REQUEST, "Cannot delete admin users");
     }
-    let _ = repo::delete_profiles_by_user(&state.settings, id).await;
-    let _ = repo::delete_sessions_by_user(&state.settings, &id.to_string()).await;
+    if let Err(e) = repo::delete_profiles_by_user(&state.settings, id).await {
+        tracing::warn!("delete user {}: could not delete profiles: {}", id, e);
+    }
+    if let Err(e) = repo::delete_sessions_by_user(&state.settings, &id.to_string()).await {
+        tracing::warn!("delete user {}: could not delete sessions: {}", id, e);
+    }
     if let Err(e) = repo::delete_user(&state.settings, id).await {
         tracing::error!("delete user failed: {}", e);
         return err(StatusCode::BAD_REQUEST, "Failed to delete user");
@@ -294,10 +304,16 @@ pub async fn revoke_session(
         return err(StatusCode::BAD_REQUEST, "Cannot revoke your own session");
     }
     match repo::find_session(&state.settings, &session_id).await {
-        Ok(Some(_)) => {
-            let _ = repo::revoke_session(&state.settings, &session_id).await;
-            ok(serde_json::json!({ "message": "Session revoked" }))
-        }
+        Ok(Some(_)) => match repo::revoke_session(&state.settings, &session_id).await {
+            Ok(()) => ok(serde_json::json!({ "message": "Session revoked" })),
+            Err(e) => {
+                tracing::error!("revoke session update failed for {}: {}", session_id, e);
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to revoke session",
+                )
+            }
+        },
         Ok(None) => err(StatusCode::NOT_FOUND, "Session not found"),
         Err(e) => {
             tracing::error!("revoke session failed: {}", e);

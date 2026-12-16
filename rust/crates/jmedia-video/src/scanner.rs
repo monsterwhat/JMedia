@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use jmedia_core::audio_preferences::{AudioPreferenceTrack, select_best_audio_track_index};
 use jmedia_core::video::{
     MediaTechInfo, NamingResult, RawNamingHints, detect_names, detect_smart_names,
-    is_sibling_inference_eligible, language_name, parse_subtitle_sidecar, resolve_absolute_number,
+    is_discoverable_subtitle_filename, is_sibling_inference_eligible, resolve_absolute_number,
+    sidecar_subtitle_metadata, subtitle_file_matches_video,
 };
 use jmedia_db::music_repo::now_local_iso;
 use jmedia_db::scan_state_repo::{self, ScanStateRow};
@@ -1392,56 +1394,294 @@ pub async fn reload_video_metadata(
     Ok(())
 }
 
-/// Build audio + subtitle track inputs for a video file: embedded streams from
-/// ffprobe plus sidecar subtitle files found next to the video file.
+/// `FFprobeAudioService.LANGUAGE_MAP` (ISO 639-2 -> display name).
+fn audio_language_name(code: &str) -> Option<&'static str> {
+    match code.trim().to_lowercase().as_str() {
+        "eng" => Some("English"),
+        "spa" => Some("Español"),
+        "fre" => Some("Français"),
+        "deu" => Some("Deutsch"),
+        "ita" => Some("Italiano"),
+        "por" => Some("Português"),
+        "jpn" => Some("日本語"),
+        "kor" => Some("한국어"),
+        "chi" => Some("中文"),
+        "rus" => Some("Русский"),
+        "ara" => Some("العربية"),
+        "hin" => Some("हिन्दी"),
+        "tha" => Some("ภาษาไทย"),
+        "vie" => Some("Tiếng Việt"),
+        "nld" => Some("Nederlands"),
+        "swe" => Some("Svenska"),
+        "nor" => Some("Norsk"),
+        "dan" => Some("Dansk"),
+        "fin" => Some("Suomi"),
+        "pol" => Some("Polski"),
+        "tur" => Some("Türkçe"),
+        "heb" => Some("עברית"),
+        "ces" => Some("Čeština"),
+        "hun" => Some("Magyar"),
+        "ron" => Some("Română"),
+        "bul" => Some("Български"),
+        "hrv" => Some("Hrvatski"),
+        "srp" => Some("Српски"),
+        "ukr" => Some("Українська"),
+        "ell" => Some("Ελληνικά"),
+        "ind" => Some("Bahasa Indonesia"),
+        "msa" => Some("Bahasa Melayu"),
+        "tam" => Some("தமிழ்"),
+        "tel" => Some("తెలుగు"),
+        "mar" => Some("मराठी"),
+        "ben" => Some("বাংলা"),
+        "guj" => Some("ગુજરાતી"),
+        "kan" => Some("ಕನ್ನಡ"),
+        "mal" => Some("മലയാളം"),
+        "cat" => Some("Català"),
+        "eus" => Some("Euskara"),
+        "glg" => Some("Galego"),
+        _ => None,
+    }
+}
+
+/// `FFprobeSubtitleService.LANGUAGE_MAP` (ISO 639-2 -> display name).
+fn embedded_subtitle_language_name(code: &str) -> Option<&'static str> {
+    match code {
+        "eng" => Some("English"),
+        "spa" => Some("Español"),
+        "fre" => Some("Français"),
+        "deu" => Some("Deutsch"),
+        "ita" => Some("Italiano"),
+        "por" => Some("Português"),
+        "jpn" => Some("日本語"),
+        "kor" => Some("한국어"),
+        "chi" => Some("中文"),
+        "rus" => Some("Русский"),
+        _ => None,
+    }
+}
+
+fn audio_channel_layout(channels: i64) -> Option<String> {
+    match channels {
+        0 => None,
+        1 => Some("Mono".to_string()),
+        2 => Some("Stereo".to_string()),
+        6 => Some("5.1".to_string()),
+        8 => Some("7.1".to_string()),
+        other => Some(format!("{other}ch")),
+    }
+}
+
+fn java_video_basename(filename: &str) -> String {
+    match filename.rfind('.') {
+        Some(idx) if idx > 0 => filename[..idx].to_string(),
+        _ => filename.to_string(),
+    }
+}
+
+/// Discover sidecar subtitles the way `EnhancedSubtitleMatcher.discoverExternalSubtitles`
+/// does: regular `.srt`/`.vtt`/`.ass`/`.ssa` files under the video folder
+/// (recursive depth 3) whose filename, relative folder component, or AI-generated
+/// naming matches the video basename.
+async fn discover_external_subtitle_inputs(abs: &Path, filename: &str) -> Vec<SubtitleTrackInput> {
+    let Some(video_dir) = abs.parent() else {
+        return Vec::new();
+    };
+    if !tokio::fs::metadata(video_dir)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    let basename = java_video_basename(filename);
+    let mut found: Vec<(String, PathBuf, i64)> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize, Vec<String>)> =
+        vec![(video_dir.to_path_buf(), 0, Vec::new())];
+    while let Some((dir, depth, rel_parts)) = stack.pop() {
+        let mut rd = match tokio::fs::read_dir(&dir).await {
+            Ok(rd) => rd,
+            Err(e) => {
+                warn!("Error discovering subtitle files recursively: {}", e);
+                continue;
+            }
+        };
+        loop {
+            let entry = match rd.next_entry().await {
+                Ok(Some(e)) => e,
+                Ok(None) => break,
+                Err(e) => {
+                    warn!("Error discovering subtitle files recursively: {}", e);
+                    break;
+                }
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ft = match entry.file_type().await {
+                Ok(ft) => ft,
+                Err(e) => {
+                    debug!(
+                        "Error inspecting subtitle search entry {}: {}",
+                        entry.path().display(),
+                        e
+                    );
+                    continue;
+                }
+            };
+            let next_depth = depth + 1;
+            if ft.is_dir() {
+                if next_depth < 3 {
+                    let mut parts = rel_parts.clone();
+                    parts.push(name);
+                    stack.push((entry.path(), next_depth, parts));
+                }
+            } else if ft.is_file()
+                && next_depth <= 3
+                && is_discoverable_subtitle_filename(&name)
+                && subtitle_file_matches_video(&name, &rel_parts, &basename)
+            {
+                match tokio::fs::metadata(entry.path()).await {
+                    Ok(m) => found.push((name, entry.path(), m.len() as i64)),
+                    Err(e) => {
+                        error!(
+                            "Error creating subtitle track from file {}: {}",
+                            entry.path().display(),
+                            e
+                        );
+                    }
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut out = Vec::new();
+    for (name, path, size) in found {
+        let Some(meta) = sidecar_subtitle_metadata(&basename, &name) else {
+            continue;
+        };
+        out.push(SubtitleTrackInput {
+            filename: Some(name),
+            full_path: Some(path.to_string_lossy().to_string()),
+            format: Some(meta.format),
+            encoding: None,
+            file_size: Some(size),
+            language_code: meta.language_code,
+            language_name: meta.language_name,
+            display_name: Some(meta.display_name),
+            is_forced: meta.forced,
+            is_sdh: meta.sdh,
+            is_default: false,
+            is_embedded: false,
+            track_index: None,
+            codec: None,
+            is_ai_generated: meta.is_ai_generated,
+        });
+    }
+    out
+}
+
+/// Build audio + subtitle track inputs for a video file, mirroring
+/// `FFprobeAudioService.extractAudioTracks` and
+/// `EnhancedSubtitleMatcher.discoverSubtitleTracks` (external sidecars first,
+/// then embedded subtitle streams, then Java's default-track selection).
 async fn build_track_inputs(
     abs: &Path,
     filename: &str,
+    stored_path: &str,
     info: &probe::ProbeInfo,
 ) -> (Vec<AudioTrackInput>, Vec<SubtitleTrackInput>) {
-    let abs_str = abs.to_string_lossy().to_string();
     let mut audio: Vec<AudioTrackInput> = Vec::new();
-    for (i, t) in info.audio_tracks.iter().enumerate() {
-        let lang_name = t.language.as_deref().map(language_name).unwrap_or_default();
-        let display = if !lang_name.is_empty() {
-            lang_name.clone()
-        } else if let Some(title) = t.title.as_deref() {
-            title.to_string()
-        } else {
-            format!("Track {}", i + 1)
+    for t in &info.audio_tracks {
+        let codec = t.codec.clone().unwrap_or_default();
+        let index = t.index;
+        let raw_lang = t.language.as_deref();
+        let lang_code = match raw_lang {
+            Some(s)
+                if !s.trim().is_empty()
+                    && !s.trim().eq_ignore_ascii_case("und")
+                    && !s.trim().eq_ignore_ascii_case("unknown") =>
+            {
+                s.trim().to_lowercase()
+            }
+            _ => "und".to_string(),
         };
+        let lang_name = if lang_code == "und" {
+            None
+        } else {
+            audio_language_name(&lang_code).map(str::to_string)
+        };
+        let title = t
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let channels = t.channels.unwrap_or(0);
+        let layout = audio_channel_layout(channels);
+        let mut display = String::new();
+        if let Some(lang) = &lang_name {
+            display.push_str(lang);
+        }
+        if let Some(layout) = &layout {
+            if !display.is_empty() {
+                display.push(' ');
+            }
+            display.push_str(layout);
+        }
+        if display.is_empty() {
+            if let Some(title) = &title {
+                display.push_str(title);
+            } else if t.is_default {
+                display.push_str("Default");
+            } else {
+                display.push_str("Audio");
+            }
+        } else if let Some(title) = &title
+            && !title.eq_ignore_ascii_case(&display)
+            && lang_name
+                .as_deref()
+                .map(|lang| !title.eq_ignore_ascii_case(lang))
+                .unwrap_or(true)
+            && !display.contains(title.as_str())
+        {
+            display.push_str(" (");
+            display.push_str(title);
+            display.push(')');
+        }
         audio.push(AudioTrackInput {
-            filename: Some(filename.to_string()),
-            full_path: Some(abs_str.clone()),
-            format: t.codec.clone(),
-            language_code: t.language.clone(),
-            language_name: Some(lang_name).filter(|s| !s.is_empty()),
+            filename: Some(format!("audio_{}.{}", index, codec)),
+            full_path: Some(stored_path.to_string()),
+            format: Some(codec.clone()),
+            language_code: Some(lang_code),
+            language_name: lang_name,
             display_name: Some(display),
             is_default: t.is_default,
             is_embedded: true,
-            track_index: Some(t.index),
-            codec: t.codec.clone(),
-            channels: t.channels,
+            track_index: Some(index),
+            codec: Some(codec),
+            channels: Some(channels),
             bitrate: t.bitrate,
             sample_rate: t.sample_rate,
-            title: t.title.clone(),
+            title,
         });
     }
 
-    // Embedded subtitle streams — mirrors `FFprobeSubtitleService.parseSubtitleStream`:
-    // image codecs other than PGS are skipped; text codecs map to `vtt` (ass/ssa keep
-    // their format), PGS is registered with format/filename "pgs".
-    let mut subs: Vec<SubtitleTrackInput> = Vec::new();
+    // 1. External sidecar subtitles (Java discoverExternalSubtitles).
+    let mut subs = discover_external_subtitle_inputs(abs, filename).await;
+
+    // 2. Embedded subtitle streams (mirrors `FFprobeSubtitleService.parseSubtitleStream`):
+    // image codecs other than PGS are skipped; streamable text codecs map to `vtt`
+    // (ass/ssa keep their format), PGS is registered with format/filename "pgs".
+    // `subtitleNum` advances for every subtitle stream, including skipped ones.
     let mut subtitle_num = 0usize;
     for t in &info.subtitle_tracks {
-        let codec = t.codec.clone().unwrap_or_default().to_lowercase();
-        let is_pgs = codec == "hdmv_pgs_subtitle" || codec == "pgssub" || codec == "pgs";
+        subtitle_num += 1;
+        let codec = t.codec.clone().unwrap_or_default();
+        let is_pgs = codec == "hdmv_pgs_subtitle" || codec == "pgssub";
         let is_image = matches!(
             codec.as_str(),
-            "dvd_subtitle" | "dvdsub" | "dvb_subtitle" | "xsub" | "dvb_teletext" | "dvb_sub"
+            "dvd_subtitle" | "pgssub" | "hdmv_pgs_subtitle" | "dvb_subtitle"
         );
         if is_image && !is_pgs {
-            info!(
+            debug!(
                 "Skipping image-based subtitle track {} with codec '{}' - not streamable",
                 t.index, codec
             );
@@ -1450,7 +1690,7 @@ async fn build_track_inputs(
         if !is_pgs
             && !matches!(
                 codec.as_str(),
-                "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text"
+                "subrip" | "ass" | "ssa" | "webvtt" | "mov_text"
             )
         {
             warn!(
@@ -1459,14 +1699,9 @@ async fn build_track_inputs(
             );
             continue;
         }
-        subtitle_num += 1;
-        let lang_code = t
-            .language
-            .clone()
-            .filter(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| "und".to_string());
+        let lang_code = t.language.clone().unwrap_or_else(|| "und".to_string());
         let title = t.title.clone().unwrap_or_default();
-        let undetermined = lang_code == "und";
+        let undetermined = lang_code == "und" || lang_code.trim().is_empty();
         let lang_name = if undetermined {
             if !title.is_empty() {
                 title.clone()
@@ -1474,7 +1709,9 @@ async fn build_track_inputs(
                 format!("Track {subtitle_num}")
             }
         } else {
-            language_name(&lang_code)
+            embedded_subtitle_language_name(&lang_code)
+                .map(str::to_string)
+                .unwrap_or_else(|| lang_code.to_uppercase())
         };
         let display = if title.is_empty() {
             lang_name.clone()
@@ -1483,14 +1720,6 @@ async fn build_track_inputs(
         } else {
             format!("{lang_name} - {title}")
         };
-        let sdh = t.is_sdh
-            || t.title
-                .as_deref()
-                .map(|s| {
-                    let l = s.to_lowercase();
-                    l.contains("sdh") || l.contains("hearing")
-                })
-                .unwrap_or(false);
         let (format, internal_filename) = if is_pgs {
             ("pgs".to_string(), format!("internal_{}.pgs", t.index))
         } else if codec == "ass" || codec == "ssa" {
@@ -1508,69 +1737,114 @@ async fn build_track_inputs(
             language_name: Some(lang_name),
             display_name: Some(display),
             is_forced: t.is_forced,
-            is_sdh: sdh,
+            is_sdh: t.is_sdh,
             is_default: t.is_default,
             is_embedded: true,
             track_index: Some(t.index),
             codec: Some(codec),
+            is_ai_generated: false,
         });
     }
 
-    // Sidecar subtitle files next to the video.
-    if let Some(parent) = abs.parent() {
-        let stem = filename
-            .rsplit_once('.')
-            .map(|(s, _)| s)
-            .unwrap_or(filename);
-        if let Ok(mut rd) = tokio::fs::read_dir(parent).await {
-            loop {
-                let entry = match rd.next_entry().await {
-                    Ok(Some(e)) => e,
-                    _ => break,
-                };
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == filename {
-                    continue;
-                }
-                let Ok(ft) = entry.file_type().await else {
-                    continue;
-                };
-                if !ft.is_file() {
-                    continue;
-                }
-                let Some(sc) = parse_subtitle_sidecar(stem, &name) else {
-                    continue;
-                };
-                let fsize = tokio::fs::metadata(entry.path())
-                    .await
-                    .ok()
-                    .map(|m| m.len() as i64);
-                subs.push(SubtitleTrackInput {
-                    filename: Some(name.clone()),
-                    full_path: Some(entry.path().to_string_lossy().to_string()),
-                    format: Some(sc.format.clone()),
-                    encoding: None,
-                    file_size: fsize,
-                    language_code: Some(sc.language_code.clone()).filter(|s| !s.is_empty()),
-                    language_name: Some(sc.language_name.clone()).filter(|s| !s.is_empty()),
-                    display_name: Some(sc.display_name.clone()),
-                    is_forced: sc.forced,
-                    is_sdh: sc.sdh,
-                    is_default: sc.default,
-                    is_embedded: false,
-                    track_index: None,
-                    codec: Some(sc.format.clone()),
-                });
-            }
+    // 3. EnhancedSubtitleMatcher.selectDefaultTrack: clear ffprobe/sidecar
+    // defaults, pick the first `eng` track, else the first track overall.
+    for track in &mut subs {
+        track.is_default = false;
+    }
+    if let Some(eng) = subs
+        .iter_mut()
+        .find(|track| track.language_code.as_deref() == Some("eng"))
+    {
+        eng.is_default = true;
+    } else if let Some(first) = subs.first_mut() {
+        first.is_default = true;
+    }
+    (audio, subs)
+}
+
+/// Persist freshly probed audio tracks and mirror
+/// `MediaAnalysisService.extractAndPersistAudioTracks`: set
+/// `hasMultipleAudioTrack`, keep an existing `defaultAudioTrackId`, or
+/// auto-select the best track via `AudioPreferenceEngine` and store its language.
+async fn persist_audio_tracks_and_select(
+    pool: &SqlitePool,
+    video_id: i64,
+    audio: &[AudioTrackInput],
+) -> bool {
+    let old_video = match video_repo::find_video(pool, video_id).await {
+        Ok(video) => video,
+        Err(e) => {
+            warn!(
+                "Video scan: could not load video {} before audio sync: {}",
+                video_id, e
+            );
+            None
+        }
+    };
+    let old_default = old_video.as_ref().and_then(|v| v.default_audio_track_id);
+    let preferred_language = old_video
+        .and_then(|v| v.preferred_audio_language)
+        .filter(|v| !v.trim().is_empty());
+    if let Err(e) = video_repo::replace_audio_tracks_for_video(pool, video_id, audio).await {
+        warn!("Audio track sync failed for video {}: {}", video_id, e);
+        return false;
+    }
+    if audio.is_empty() {
+        return true;
+    }
+    let tracks = match video_repo::list_audio_tracks(pool, video_id).await {
+        Ok(tracks) => tracks,
+        Err(e) => {
+            warn!(
+                "Audio track reload after sync failed for video {}: {}",
+                video_id, e
+            );
+            return true;
+        }
+    };
+    if let Some(old_default) = old_default {
+        if let Err(e) =
+            video_repo::set_video_default_audio_track(pool, video_id, Some(old_default)).await
+        {
+            warn!(
+                "Could not restore default audio track {} for video {}: {}",
+                old_default, video_id, e
+            );
+        }
+        return true;
+    }
+    let views: Vec<AudioPreferenceTrack<'_>> = tracks
+        .iter()
+        .map(|track| AudioPreferenceTrack {
+            id: track.id,
+            language_code: track.language_code.as_deref(),
+            channels: track.channels,
+            is_default: track.is_default,
+            title: track.title.as_deref(),
+            display_name: track.display_name.as_deref(),
+        })
+        .collect();
+    if let Some(index) = select_best_audio_track_index(&views, preferred_language.as_deref()) {
+        let best = &tracks[index];
+        match video_repo::set_video_default_audio_track_and_language(
+            pool,
+            video_id,
+            best.id,
+            best.language_code.as_deref(),
+        )
+        .await
+        {
+            Ok(()) => info!(
+                "Auto-selected default audio track {} (lang={:?}, channels={:?}) for video {}",
+                best.id, best.language_code, best.channels, video_id
+            ),
+            Err(e) => warn!(
+                "Failed to auto-select default audio track for video {}: {}",
+                video_id, e
+            ),
         }
     }
-    subs.sort_by(|a, b| {
-        b.is_embedded
-            .cmp(&a.is_embedded)
-            .then_with(|| a.track_index.cmp(&b.track_index))
-            .then_with(|| a.filename.cmp(&b.filename))
-    });
-    (audio, subs)
+    true
 }
 
 /// Populate `audio_track` / `subtitle_track` rows for a video: embedded streams from
@@ -1582,13 +1856,9 @@ async fn sync_media_tracks(
     video_id: i64,
     info: &probe::ProbeInfo,
 ) {
-    let (audio, subs) = build_track_inputs(abs, filename, info).await;
-    if let Err(e) = video_repo::replace_audio_tracks_for_video(pool, video_id, &audio).await {
-        warn!(
-            "Video scan: audio track sync failed for video {}: {}",
-            video_id, e
-        );
-    }
+    let stored_path = abs.to_string_lossy().to_string();
+    let (audio, subs) = build_track_inputs(abs, filename, &stored_path, info).await;
+    let _ = persist_audio_tracks_and_select(pool, video_id, &audio).await;
     // Subtitles merge rather than replace so manual/uploaded/AI tracks survive rescans.
     if let Err(e) = video_repo::merge_discovered_subtitle_tracks(pool, video_id, &subs).await {
         warn!(
@@ -1614,16 +1884,21 @@ pub async fn refresh_audio_tracks_for_video(pool: &SqlitePool, abs: &Path, video
             return 0;
         }
     };
-    let (audio, _subs) = build_track_inputs(abs, &filename, &info).await;
+    let stored_path = video_repo::find_video(pool, video_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.path)
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| abs.to_string_lossy().to_string());
+    let (audio, _subs) = build_track_inputs(abs, &filename, &stored_path, &info).await;
     if audio.is_empty() {
         return 0;
     }
-    match video_repo::replace_audio_tracks_for_video(pool, video_id, &audio).await {
-        Ok(()) => audio.len(),
-        Err(e) => {
-            warn!("Audio track sync failed for video {}: {}", video_id, e);
-            0
-        }
+    if persist_audio_tracks_and_select(pool, video_id, &audio).await {
+        audio.len()
+    } else {
+        0
     }
 }
 
@@ -1644,7 +1919,8 @@ pub async fn refresh_tracks_for_video(pool: &SqlitePool, abs: &Path, video_id: i
             probe::ProbeInfo::default()
         }
     };
-    let (_audio, subs) = build_track_inputs(abs, &filename, &info).await;
+    let stored_path = abs.to_string_lossy().to_string();
+    let (_audio, subs) = build_track_inputs(abs, &filename, &stored_path, &info).await;
     match video_repo::merge_discovered_subtitle_tracks(pool, video_id, &subs).await {
         Ok(n) => {
             if n > 0 {

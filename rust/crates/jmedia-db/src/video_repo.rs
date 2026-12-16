@@ -797,6 +797,129 @@ pub async fn list_movies_by_genre_id_join(
     .await
 }
 
+/// `VideoService.findByGenre` movie half: active videos joined to `video_genres`
+/// for `genre_id`, ordered by relevance DESC then popularity DESC.
+pub async fn list_genre_movies_all(
+    pool: &SqlitePool,
+    genre_id: i64,
+) -> Result<Vec<VideoRow>, sqlx::Error> {
+    sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(
+        "WHERE is_active = 1 AND id IN (SELECT video_id FROM video_genres WHERE genre_id = ?1) \
+         ORDER BY COALESCE((SELECT MAX(vg.relevance) FROM video_genres vg \
+                            WHERE vg.video_id = video.id AND vg.genre_id = ?1), 0) DESC, \
+                  COALESCE(popularity_score, 0) DESC, id ASC",
+    )))
+    .bind(genre_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Series titles whose `genres` element collection contains `genre_name`
+/// (case-sensitive membership, matching JPQL `:genreName MEMBER OF s.genres`).
+pub async fn list_series_titles_matching_genre(
+    pool: &SqlitePool,
+    genre_name: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT title, genres_json FROM series ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    let mut titles = Vec::new();
+    for (title, genres_json) in rows {
+        let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let Some(raw) = genres_json.as_deref().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        if items
+            .iter()
+            .any(|item| item.as_str().is_some_and(|name| name == genre_name))
+        {
+            titles.push(title);
+        }
+    }
+    Ok(titles)
+}
+
+/// Active episode rows for the given series titles (Java `IN :seriesTitles`
+/// query). H2 returns the rows ordered by `seriesTitle` via its index, so sort
+/// the same way (then by id within a series) to keep episode/carousel ordering
+/// and the per-series representative identical.
+pub async fn list_active_episodes_for_series_titles(
+    pool: &SqlitePool,
+    titles: &[String],
+) -> Result<Vec<VideoRow>, sqlx::Error> {
+    if titles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders: Vec<String> = (1..=titles.len()).map(|i| format!("?{i}")).collect();
+    let tail = format!(
+        "WHERE is_active = 1 AND type = 'episode' AND series_title IN ({}) \
+         ORDER BY series_title ASC, id ASC",
+        placeholders.join(", ")
+    );
+    let mut query = sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(&tail)));
+    for title in titles {
+        query = query.bind(title);
+    }
+    query.fetch_all(pool).await
+}
+
+/// `VideoService.findByMultipleGenres`: active videos that have at least one
+/// `video_genres` row whose genre slug is in `slugs`, ordered by popularity
+/// DESC then release year DESC.
+pub async fn list_videos_for_genre_slugs_page(
+    pool: &SqlitePool,
+    slugs: &[String],
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<VideoRow>, sqlx::Error> {
+    if slugs.is_empty() || limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let placeholders: Vec<String> = (1..=slugs.len()).map(|i| format!("?{i}")).collect();
+    let limit_idx = slugs.len() + 1;
+    let offset_idx = slugs.len() + 2;
+    let tail = format!(
+        "WHERE is_active = 1 AND id IN (SELECT vg.video_id FROM video_genres vg \
+         JOIN genre g ON vg.genre_id = g.id WHERE g.slug IN ({})) \
+         ORDER BY COALESCE(popularity_score, 0) DESC, release_year DESC, id ASC \
+         LIMIT ?{limit_idx} OFFSET ?{offset_idx}",
+        placeholders.join(", ")
+    );
+    let mut query = sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(&tail)));
+    for slug in slugs {
+        query = query.bind(slug);
+    }
+    query.bind(limit).bind(offset.max(0)).fetch_all(pool).await
+}
+
+/// Count counterpart of [`list_videos_for_genre_slugs_page`].
+pub async fn count_videos_for_genre_slugs(
+    pool: &SqlitePool,
+    slugs: &[String],
+) -> Result<i64, sqlx::Error> {
+    if slugs.is_empty() {
+        return Ok(0);
+    }
+    let placeholders: Vec<String> = (1..=slugs.len()).map(|i| format!("?{i}")).collect();
+    let sql = format!(
+        "SELECT COUNT(DISTINCT vg.video_id) FROM video_genres vg \
+         JOIN genre g ON vg.genre_id = g.id \
+         WHERE g.slug IN ({}) AND vg.video_id IN (SELECT id FROM video WHERE is_active = 1)",
+        placeholders.join(", ")
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for slug in slugs {
+        query = query.bind(slug);
+    }
+    query.fetch_one(pool).await
+}
+
 /// `Video.find("seriesTitle = ?1 and isActive = true").firstResult()`.
 pub async fn find_first_active_video_by_series_title(
     pool: &SqlitePool,
@@ -2019,6 +2142,49 @@ pub async fn reset_runtime_flags(pool: &SqlitePool) -> Result<u64, sqlx::Error> 
     Ok(res.rows_affected())
 }
 
+/// One-time idempotent backfill from the legacy global `video.favorite` column
+/// into per-profile `video_progress` rows (port of `Migrations/VideoFavoriteBackfill`
+/// / `VideoStateService.backfillFavoritesFromLegacyColumn`).
+///
+/// Rows that are already favorited are skipped; existing unfavorited rows are
+/// marked favorite (keeping any existing `favorited_at`), missing rows are
+/// inserted for every supplied profile with the legacy timestamp or `now`.
+pub async fn backfill_favorites_from_legacy(
+    pool: &SqlitePool,
+    profile_ids: &[i64],
+) -> Result<u64, sqlx::Error> {
+    if profile_ids.is_empty() {
+        return Ok(0);
+    }
+    let now = now_local_iso();
+    let mut filled = 0u64;
+    for profile_id in profile_ids {
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO video_progress (profile_id, video_id, favorite, favorited_at) \
+             SELECT ?1, v.id, 1, COALESCE(v.favorited_at, ?2) FROM video v WHERE v.favorite = 1",
+        )
+        .bind(profile_id)
+        .bind(&now)
+        .execute(pool)
+        .await?
+        .rows_affected();
+        let updated = sqlx::query(
+            "UPDATE video_progress SET favorite = 1, \
+             favorited_at = COALESCE(favorited_at, \
+                 (SELECT COALESCE(v.favorited_at, ?2) FROM video v WHERE v.id = video_progress.video_id)) \
+             WHERE profile_id = ?1 AND favorite = 0 \
+               AND video_id IN (SELECT id FROM video WHERE favorite = 1)",
+        )
+        .bind(profile_id)
+        .bind(&now)
+        .execute(pool)
+        .await?
+        .rows_affected();
+        filled += inserted + updated;
+    }
+    Ok(filled)
+}
+
 // ---------------------------------------------------------------- tracks / genres
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -2189,6 +2355,7 @@ pub struct SubtitleTrackInput {
     pub is_embedded: bool,
     pub track_index: Option<i64>,
     pub codec: Option<String>,
+    pub is_ai_generated: bool,
 }
 
 /// Replace all audio + subtitle tracks of a video and refresh the denormalized
@@ -2209,8 +2376,8 @@ pub async fn replace_tracks_for_video(
         .await?;
 
     let mut default_audio: Option<i64> = None;
-    for (i, track) in audio.iter().enumerate() {
-        let is_default = track.is_default || i == 0;
+    for track in audio {
+        let is_default = track.is_default;
         let res = sqlx::query(
             "INSERT INTO audio_track (video_id, filename, full_path, format, language_code, language_name, \
              display_name, is_default, is_embedded, track_index, codec, channels, bitrate, sample_rate, title, is_active) \
@@ -2244,7 +2411,7 @@ pub async fn replace_tracks_for_video(
             "INSERT INTO subtitle_track (video_id, filename, full_path, format, encoding, file_size, language_code, \
              language_name, display_name, is_forced, is_sdh, is_default, is_embedded, is_manual, styling_data, \
              track_index, codec, user_preference_order, is_ai_generated, is_active) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, NULL, ?14, ?15, NULL, 0, 1)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, NULL, ?14, ?15, NULL, ?16, 1)",
         )
         .bind(video_id)
         .bind(&track.filename)
@@ -2261,6 +2428,7 @@ pub async fn replace_tracks_for_video(
         .bind(track.is_embedded)
         .bind(track.track_index)
         .bind(&track.codec)
+        .bind(track.is_ai_generated)
         .execute(pool)
         .await?;
         if track.is_default && track.is_embedded && default_subtitle.is_none() {
@@ -2314,7 +2482,7 @@ pub async fn insert_subtitle_track(
         "INSERT INTO subtitle_track (video_id, filename, full_path, format, encoding, file_size, language_code, \
          language_name, display_name, is_forced, is_sdh, is_default, is_embedded, is_manual, styling_data, \
          track_index, codec, user_preference_order, is_ai_generated, is_active) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16, NULL, 0, 1)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15, ?16, NULL, ?17, 1)",
     )
     .bind(video_id)
     .bind(&track.filename)
@@ -2332,6 +2500,7 @@ pub async fn insert_subtitle_track(
     .bind(is_manual)
     .bind(track.track_index)
     .bind(&track.codec)
+    .bind(track.is_ai_generated)
     .execute(pool)
     .await?;
     sqlx::query("UPDATE video SET has_subtitles = 1 WHERE id = ?1")
@@ -2341,61 +2510,118 @@ pub async fn insert_subtitle_track(
     Ok(res.last_insert_rowid())
 }
 
-/// Insert discovered tracks that are not already present (external matched by
-/// `full_path` case-insensitively, embedded by `track_index`). Preserves any
-/// existing/manual tracks and their ids. Returns the number of inserted tracks.
+/// Merge-safe subtitle track refresh (`VideoService.mergeSubtitleTracks`):
+/// adds newly discovered tracks while preserving existing rows (id, isDefault,
+/// isManual, isAiGenerated, userPreferenceOrder). Existing tracks are matched
+/// by fullPath (external) or trackIndex+codec (embedded); only missing fields
+/// are back-filled. Never deletes or clears the video's track collection.
+/// Returns the number of inserted tracks.
 pub async fn merge_discovered_subtitle_tracks(
     pool: &SqlitePool,
     video_id: i64,
     tracks: &[SubtitleTrackInput],
 ) -> Result<usize, sqlx::Error> {
-    let existing = list_subtitle_tracks(pool, video_id).await?;
-    let mut existing_paths: Vec<String> = existing
-        .iter()
-        .filter(|t| !t.is_embedded)
-        .filter_map(|t| t.full_path.as_ref().map(|p| p.to_lowercase()))
-        .collect();
-    let mut existing_embedded: Vec<i64> = existing
-        .iter()
-        .filter(|t| t.is_embedded)
-        .filter_map(|t| t.track_index)
-        .collect();
+    let mut existing = list_subtitle_tracks(pool, video_id).await?;
+    if tracks.is_empty() && existing.is_empty() {
+        return Ok(0);
+    }
     let mut inserted = 0usize;
-    let mut has_default = existing.iter().any(|t| t.is_default && t.is_active);
     for track in tracks {
-        if track.is_embedded {
-            let Some(idx) = track.track_index else {
-                continue;
-            };
-            if existing_embedded.contains(&idx) {
-                continue;
+        if let Some(index) = existing.iter().position(|candidate| {
+            if let Some(path) = track.full_path.as_ref()
+                && candidate.full_path.as_deref() == Some(path.as_str())
+            {
+                return true;
             }
-        } else {
-            let Some(path) = track.full_path.as_ref() else {
-                continue;
-            };
-            let lower = path.to_lowercase();
-            if existing_paths.contains(&lower) {
-                continue;
-            }
+            track.is_embedded
+                && candidate.is_embedded
+                && track.track_index.is_some()
+                && candidate.track_index == track.track_index
+                && candidate.codec == track.codec
+        }) {
+            // Back-fill only null/missing fields on the existing row.
+            let cur = &existing[index];
+            let filename = cur.filename.clone().or_else(|| track.filename.clone());
+            let format = cur.format.clone().or_else(|| track.format.clone());
+            let encoding = cur.encoding.clone().or_else(|| track.encoding.clone());
+            let file_size = cur.file_size.or(track.file_size);
+            let language_code = cur
+                .language_code
+                .clone()
+                .or_else(|| track.language_code.clone());
+            let language_name = cur
+                .language_name
+                .clone()
+                .or_else(|| track.language_name.clone());
+            let display_name = cur
+                .display_name
+                .clone()
+                .or_else(|| track.display_name.clone());
+            let codec = cur.codec.clone().or_else(|| track.codec.clone());
+            let track_index = cur.track_index.or(track.track_index);
+            let is_ai_generated = cur.is_ai_generated.or(Some(track.is_ai_generated));
+            sqlx::query(
+                "UPDATE subtitle_track SET filename = ?2, format = ?3, encoding = ?4, file_size = ?5, \
+                 language_code = ?6, language_name = ?7, display_name = ?8, codec = ?9, \
+                 track_index = ?10, is_ai_generated = ?11 WHERE id = ?1",
+            )
+            .bind(cur.id)
+            .bind(&filename)
+            .bind(&format)
+            .bind(&encoding)
+            .bind(file_size)
+            .bind(&language_code)
+            .bind(&language_name)
+            .bind(&display_name)
+            .bind(&codec)
+            .bind(track_index)
+            .bind(is_ai_generated)
+            .execute(pool)
+            .await?;
+            let row = &mut existing[index];
+            row.filename = filename;
+            row.format = format;
+            row.encoding = encoding;
+            row.file_size = file_size;
+            row.language_code = language_code;
+            row.language_name = language_name;
+            row.display_name = display_name;
+            row.codec = codec;
+            row.track_index = track_index;
+            row.is_ai_generated = is_ai_generated;
+            continue;
         }
-        let mut to_insert = track.clone();
-        // Only the first default survives the merge.
-        if to_insert.is_default && has_default {
-            to_insert.is_default = false;
-        }
-        if to_insert.is_default {
-            has_default = true;
-        }
-        insert_subtitle_track(pool, video_id, &to_insert, false).await?;
-        if let Some(path) = track.full_path.as_ref() {
-            existing_paths.push(path.to_lowercase());
-        }
-        if let Some(idx) = track.track_index {
-            existing_embedded.push(idx);
-        }
+        insert_subtitle_track(pool, video_id, track, false).await?;
+        existing.push(SubtitleTrackRow {
+            id: 0,
+            video_id: Some(video_id),
+            filename: track.filename.clone(),
+            full_path: track.full_path.clone(),
+            format: track.format.clone(),
+            encoding: track.encoding.clone(),
+            file_size: track.file_size,
+            language_code: track.language_code.clone(),
+            language_name: track.language_name.clone(),
+            display_name: track.display_name.clone(),
+            is_forced: track.is_forced,
+            is_sdh: track.is_sdh,
+            is_default: track.is_default,
+            is_embedded: track.is_embedded,
+            is_manual: Some(false),
+            styling_data: None,
+            track_index: track.track_index,
+            codec: track.codec.clone(),
+            user_preference_order: None,
+            is_ai_generated: Some(track.is_ai_generated),
+            is_active: true,
+        });
         inserted += 1;
     }
+    sqlx::query("UPDATE video SET has_subtitles = 1, date_modified = ?2 WHERE id = ?1")
+        .bind(video_id)
+        .bind(crate::music_repo::now_local_iso())
+        .execute(pool)
+        .await?;
     Ok(inserted)
 }
 
@@ -2772,8 +2998,8 @@ pub async fn replace_audio_tracks_for_video(
         .execute(pool)
         .await?;
     let mut default_audio: Option<i64> = None;
-    for (i, track) in audio.iter().enumerate() {
-        let is_default = track.is_default || i == 0;
+    for track in audio {
+        let is_default = track.is_default;
         let res = sqlx::query(
             "INSERT INTO audio_track (video_id, filename, full_path, format, language_code, language_name, \
              display_name, is_default, is_embedded, track_index, codec, channels, bitrate, sample_rate, title, is_active) \
@@ -2806,6 +3032,38 @@ pub async fn replace_audio_tracks_for_video(
     .bind(video_id)
     .bind(audio.len() > 1)
     .bind(default_audio)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Restore/preserve a saved default audio track id after a track replacement.
+pub async fn set_video_default_audio_track(
+    pool: &SqlitePool,
+    video_id: i64,
+    default_track_id: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE video SET default_audio_track_id = ?2 WHERE id = ?1")
+        .bind(video_id)
+        .bind(default_track_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Set the auto-selected default audio track and its language on a video.
+pub async fn set_video_default_audio_track_and_language(
+    pool: &SqlitePool,
+    video_id: i64,
+    default_track_id: i64,
+    preferred_language: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE video SET default_audio_track_id = ?2, preferred_audio_language = ?3 WHERE id = ?1",
+    )
+    .bind(video_id)
+    .bind(default_track_id)
+    .bind(preferred_language)
     .execute(pool)
     .await?;
     Ok(())
@@ -3100,7 +3358,7 @@ pub async fn list_all_regular_episodes(pool: &SqlitePool) -> Result<Vec<VideoRow
     let sql = select_video_sql(
         "WHERE type = 'episode' AND is_active = 1 \
          AND (content_type IS NULL OR LOWER(content_type) = 'episode') \
-         ORDER BY series_title ASC, season_number ASC, episode_number ASC",
+         ORDER BY release_year DESC, id ASC",
     );
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
@@ -3862,6 +4120,31 @@ pub async fn update_collection_progress(
         .await?;
     }
     find_collection_progress(pool, profile_id, collection_id).await
+}
+
+/// `CollectionWatchProgressService.markCompleted`: mark an existing progress row
+/// complete (completedEntries = totalEntries, progress = 1.0). Missing
+/// collection or progress row is a no-op.
+pub async fn mark_collection_completed(
+    pool: &SqlitePool,
+    profile_id: i64,
+    collection_id: i64,
+) -> Result<(), sqlx::Error> {
+    if find_collection(pool, collection_id).await?.is_none() {
+        return Ok(());
+    }
+    let Some(existing) = find_collection_progress(pool, profile_id, collection_id).await? else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE collection_watch_progress SET completed_entries = total_entries, \
+         progress = 1.0, last_updated = ?2 WHERE id = ?1",
+    )
+    .bind(existing.id)
+    .bind(now_local_iso())
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// `CollectionWatchProgressService.getInProgress`: rows with 0 < progress < 1.

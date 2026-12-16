@@ -758,15 +758,62 @@ impl VActor {
             tracing::warn!("Video history add failed for video {}: {}", cur, e);
         }
         if st.cue.is_empty() {
-            if st.collection_id.is_some() {
+            if let Some(collection_id) = st.collection_id {
+                if let Err(e) =
+                    video_repo::mark_collection_completed(&self.pool, profile_id, collection_id)
+                        .await
+                {
+                    tracing::warn!(
+                        "Collection {} mark completed failed for profile {}: {}",
+                        collection_id,
+                        profile_id,
+                        e
+                    );
+                }
                 st.collection_id = None;
             }
             return self.stop_playback(profile_id).await;
         }
         let next_video_id = queue_advance(&mut st, forward);
         let Some(next_id) = next_video_id else {
+            if let Some(collection_id) = st.collection_id {
+                if let Err(e) =
+                    video_repo::mark_collection_completed(&self.pool, profile_id, collection_id)
+                        .await
+                {
+                    tracing::warn!(
+                        "Collection {} mark completed failed for profile {}: {}",
+                        collection_id,
+                        profile_id,
+                        e
+                    );
+                }
+                st.collection_id = None;
+            }
             return self.stop_playback(profile_id).await;
         };
+        if let Some(collection_id) = st.collection_id {
+            let total_entries = st.cue.len() as i64;
+            let entry_index = st.cue_index as i64;
+            if let Err(e) = video_repo::update_collection_progress(
+                &self.pool,
+                profile_id,
+                collection_id,
+                Some(next_id),
+                entry_index,
+                total_entries,
+                entry_index,
+            )
+            .await
+            {
+                tracing::warn!(
+                    "Collection {} progress update failed for profile {}: {}",
+                    collection_id,
+                    profile_id,
+                    e
+                );
+            }
+        }
         st.current_video_id = Some(next_id);
         st.current_time = 0.0;
         st.playing = true;

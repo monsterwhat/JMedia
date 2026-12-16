@@ -21,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("creating log dir {}", cfg.log_dir.display()))?;
 
     let _log_guard = logging::init(&cfg.log_dir, cfg.max_log_files)?;
+    jmedia_server::activity_snapshot::mark_server_started();
     tracing::info!("JMedia (Rust) {} starting", jmedia_core::VERSION);
 
     // SingleInstanceGuard (@Priority(1)): hold app.lock before opening DBs.
@@ -34,6 +35,30 @@ async fn main() -> anyhow::Result<()> {
     let video = open_db(&cfg, DbKind::Video).await?;
 
     bootstrap_admin(&settings).await?;
+
+    // VideoFavoriteBackfill (idempotent startup migration): copy the legacy
+    // global `video.favorite` flag into per-profile video_progress rows.
+    match jmedia_db::repo::list_all_profiles(&settings).await {
+        Ok(profiles) => {
+            let profile_ids: Vec<i64> = profiles.iter().map(|p| p.id).collect();
+            match jmedia_db::video_repo::backfill_favorites_from_legacy(&video, &profile_ids).await
+            {
+                Ok(filled) if filled > 0 => tracing::info!(
+                    "[VideoFavoriteBackfill] Marked {} VideoState row(s) favorite from legacy column",
+                    filled
+                ),
+                Ok(_) => {}
+                Err(e) => tracing::error!(
+                    "[VideoFavoriteBackfill] Backfill failed unexpectedly: {}",
+                    e
+                ),
+            }
+        }
+        Err(e) => tracing::error!(
+            "[VideoFavoriteBackfill] Could not load profiles for favorite backfill: {}",
+            e
+        ),
+    }
 
     let config = Arc::new(cfg.clone());
     let music_handle = jmedia_server::music_controller::MusicHandle::spawn(

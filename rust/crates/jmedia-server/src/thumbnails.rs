@@ -30,6 +30,7 @@ use jmedia_core::media_paths::{self, MediaNaming};
 use jmedia_db::settings_repo;
 use jmedia_db::video_repo::{self, SeriesFields, SeriesRow, VideoRow};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::process::Command;
 use tracing::{debug, error, info, warn};
 
@@ -91,6 +92,47 @@ impl ThumbnailProcessingStatus {
             last_api_call_time: 0,
             estimated_time_remaining: 0,
         }
+    }
+
+    /// Wire JSON including Java's three computed getters:
+    /// `remainingJobs`, `progressPercentage` and `progressText`.
+    pub fn to_json(&self) -> Value {
+        let remaining_jobs = self.total_jobs - self.processed_jobs;
+        let progress_percentage = if self.initial_total_jobs == 0 {
+            0.0
+        } else {
+            self.processed_jobs as f64 / self.initial_total_jobs as f64 * 100.0
+        };
+        let progress_text = if !self.is_processing {
+            "No active processing".to_string()
+        } else {
+            let display_current = self.processed_jobs.min(self.initial_total_jobs);
+            let display_total = if self.initial_total_jobs > 0 {
+                self.initial_total_jobs
+            } else {
+                self.total_jobs
+            };
+            format!(
+                "Processing {display_current}/{display_total} ({progress_percentage:.1}%) - API: {}, Local: {}, Failed: {}",
+                self.successful_api, self.successful_local, self.failed
+            )
+        };
+        json!({
+            "initialTotalJobs": self.initial_total_jobs,
+            "totalJobs": self.total_jobs,
+            "processedJobs": self.processed_jobs,
+            "successfulApi": self.successful_api,
+            "successfulLocal": self.successful_local,
+            "failed": self.failed,
+            "isProcessing": self.is_processing,
+            "currentJob": self.current_job,
+            "isOnline": self.is_online,
+            "lastApiCallTime": self.last_api_call_time,
+            "estimatedTimeRemaining": self.estimated_time_remaining,
+            "remainingJobs": remaining_jobs,
+            "progressPercentage": progress_percentage,
+            "progressText": progress_text,
+        })
     }
 }
 

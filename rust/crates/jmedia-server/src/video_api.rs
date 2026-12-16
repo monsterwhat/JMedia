@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -21,7 +22,7 @@ use jmedia_video::scanner::{self, ScanProgress};
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
-use crate::http::{err, ok, raw_json};
+use crate::http::{err, ok, ok_empty, raw_json};
 use crate::middleware::AuthContext;
 
 type Q = HashMap<String, String>;
@@ -690,71 +691,103 @@ pub async fn get_all_genres(State(state): State<AppState>) -> Response {
     }
 }
 
-/// Videos of a genre identified by a slug (resolved through the `genre` table and
-/// matched against the video's `genres` list).
-async fn find_videos_for_genre_slugs(
+fn genre_series_key(episode: &VideoRow) -> String {
+    // Java: seriesTitle.toLowerCase().replaceAll("[^a-z0-9]", "")
+    match episode.series_title.as_deref() {
+        Some(title) => title
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .collect(),
+        None => episode.id.to_string(),
+    }
+}
+
+/// Deduplicated episode half of `VideoService.findByGenre`: one active episode
+/// per matching series whose `Series.genres` contains the genre name.
+async fn load_genre_episodes(
     state: &AppState,
-    slugs: &[String],
+    genre_name: &str,
+) -> Result<Vec<VideoRow>, sqlx::Error> {
+    if genre_name.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let titles = video_repo::list_series_titles_matching_genre(&state.video_db, genre_name).await?;
+    if titles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let episodes =
+        video_repo::list_active_episodes_for_series_titles(&state.video_db, &titles).await?;
+    let mut seen_series: HashSet<String> = HashSet::new();
+    Ok(episodes
+        .into_iter()
+        .filter(|episode| seen_series.insert(genre_series_key(episode)))
+        .collect())
+}
+
+/// Merge/paginate exactly like `VideoService.findByGenre` (including the Java
+/// quirk that the movie query is paginated first and the merged list is then
+/// paginated again with the same offset). Also returns the count Java computes
+/// via `findByGenre(slug, 1, Integer.MAX_VALUE).size()`.
+fn merge_genre_page(
+    all_movies: Vec<VideoRow>,
+    episodes: &[VideoRow],
     page: i64,
     limit: i64,
-) -> Result<(Vec<VideoRow>, i64), sqlx::Error> {
-    let all_genres = video_repo::list_active_genres(&state.video_db)
-        .await
-        .unwrap_or_default();
-    let mut names: Vec<String> = Vec::new();
-    for slug in slugs {
-        let target = slug.trim().to_lowercase();
-        if target.is_empty() {
-            continue;
-        }
-        for g in &all_genres {
-            let g_slug = g
-                .get("slug")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_lowercase();
-            let g_name = g
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_lowercase();
-            if (g_slug == target || g_name == target)
-                && let Some(name) = g.get("name").and_then(Value::as_str)
-                && !names.contains(&name.to_string())
-            {
-                names.push(name.to_string());
-            }
-        }
+) -> (Vec<VideoRow>, i64) {
+    let limit = limit.max(0);
+    let mut total_ids: HashSet<i64> = HashSet::new();
+    for movie in &all_movies {
+        total_ids.insert(movie.id);
     }
-    if names.is_empty() {
-        return Ok((Vec::new(), 0));
+    for episode in episodes {
+        total_ids.insert(episode.id);
     }
-    let videos = video_repo::list_all_videos(&state.video_db).await?;
-    let matched: Vec<VideoRow> = videos
-        .into_iter()
-        .filter(|v| {
-            let Some(raw) = v.genres_json.as_deref() else {
-                return false;
-            };
-            let Ok(Value::Array(list)) = serde_json::from_str::<Value>(raw) else {
-                return false;
-            };
-            list.iter().any(|g| {
-                g.as_str()
-                    .map(|gs| names.iter().any(|n| n.eq_ignore_ascii_case(gs)))
-                    .unwrap_or(false)
-            })
-        })
-        .collect();
-    let total = matched.len() as i64;
-    let limit = limit.max(1);
-    let offset = ((page.max(1) - 1) * limit) as usize;
-    let page_rows = matched
+    let total = total_ids.len() as i64;
+    if limit == 0 {
+        return (Vec::new(), total);
+    }
+    let offset = ((page.max(1) - 1).saturating_mul(limit)) as usize;
+    let movie_page: Vec<VideoRow> = all_movies
         .into_iter()
         .skip(offset)
         .take(limit as usize)
         .collect();
-    Ok((page_rows, total))
+    let mut seen_ids: HashSet<i64> = HashSet::new();
+    let mut merged: Vec<VideoRow> = Vec::new();
+    for movie in movie_page {
+        if seen_ids.insert(movie.id) {
+            merged.push(movie);
+        }
+    }
+    for episode in episodes {
+        if seen_ids.insert(episode.id) {
+            merged.push(episode.clone());
+        }
+    }
+    let page_rows = merged
+        .into_iter()
+        .skip(offset)
+        .take(limit as usize)
+        .collect();
+    (page_rows, total)
+}
+
+/// Full `VideoService.findByGenre(slug, page, limit)` (movie join table +
+/// series-genre episodes, deduped and paginated with the Java quirks).
+async fn find_videos_for_genre_slug(
+    state: &AppState,
+    slug: &str,
+    page: i64,
+    limit: i64,
+) -> Result<(Vec<VideoRow>, i64), sqlx::Error> {
+    let Some(genre) = video_repo::find_genre_by_slug(&state.video_db, slug).await? else {
+        return Ok((Vec::new(), 0));
+    };
+    let movies = video_repo::list_genre_movies_all(&state.video_db, genre.id).await?;
+    let genre_name = genre.name.as_deref().unwrap_or("");
+    let episodes = load_genre_episodes(state, genre_name).await?;
+    Ok(merge_genre_page(movies, &episodes, page, limit))
 }
 
 /// `GET /api/video/genre/{genreSlug}?page=1&limit=20`
@@ -765,8 +798,7 @@ pub async fn get_videos_by_genre(
 ) -> Response {
     let page = qi64(&q, "page", 1);
     let limit = qi64(&q, "limit", 20).max(1);
-    match find_videos_for_genre_slugs(&state, std::slice::from_ref(&genre_slug), page, limit).await
-    {
+    match find_videos_for_genre_slug(&state, &genre_slug, page, limit).await {
         Ok((videos, total)) => {
             let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
             ok(json!({
@@ -818,25 +850,38 @@ pub async fn get_videos_by_multiple_genres(
     }
     let page = qi64(&q, "page", 1);
     let limit = qi64(&q, "limit", 20).max(1);
-    match find_videos_for_genre_slugs(&state, &slugs, page, limit).await {
-        Ok((videos, total)) => {
-            let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
-            ok(json!({
-                "videos": json_list(&videos),
-                "page": page,
-                "limit": limit,
-                "totalItems": total,
-                "totalPages": total_pages,
-            }))
-        }
+    let offset = (page.max(1) - 1).saturating_mul(limit);
+    let videos =
+        match video_repo::list_videos_for_genre_slugs_page(&state.video_db, &slugs, limit, offset)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("Error getting videos by genres: {}", e);
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to get videos by genres",
+                );
+            }
+        };
+    let total = match video_repo::count_videos_for_genre_slugs(&state.video_db, &slugs).await {
+        Ok(v) => v,
         Err(e) => {
-            tracing::error!("Error getting videos by genres: {}", e);
-            err(
+            tracing::error!("Error counting videos by genres: {}", e);
+            return err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to get videos by genres",
-            )
+            );
         }
-    }
+    };
+    let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
+    ok(json!({
+        "videos": json_list(&videos),
+        "page": page,
+        "limit": limit,
+        "totalItems": total,
+        "totalPages": total_pages,
+    }))
 }
 
 fn url_decode(v: &str) -> String {
@@ -877,9 +922,20 @@ pub async fn get_recommended_by_genre(
     if qopt_i64(&q, "userId").is_none() {
         return err(StatusCode::BAD_REQUEST, "userId required");
     }
-    let limit = qi64(&q, "limit", 10).max(1);
-    match find_videos_for_genre_slugs(&state, std::slice::from_ref(&genre_slug), 1, limit).await {
-        Ok((videos, _)) => ok(json_list(&videos)),
+    let limit = qi64(&q, "limit", 10);
+    if limit < 0 {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to get recommendations",
+        );
+    }
+    // Java `findRecommendedByGenre`: findByGenre(slug, 1, 20), then the
+    // service limits to 10, and the endpoint slices only if `limit` is smaller.
+    match find_videos_for_genre_slug(&state, &genre_slug, 1, 20).await {
+        Ok((mut videos, _)) => {
+            videos.truncate(10usize.min(limit as usize));
+            ok(json_list(&videos))
+        }
         Err(e) => {
             tracing::error!(
                 "Error getting genre recommendations for {}: {}",
@@ -899,10 +955,17 @@ pub async fn get_all_genre_carousels(
     State(state): State<AppState>,
     Query(q): Query<Q>,
 ) -> Response {
-    let items_per_genre = qi64(&q, "itemsPerGenre", 8).max(1) as usize;
-    let genres = video_repo::list_active_genres(&state.video_db)
-        .await
-        .unwrap_or_default();
+    let items_per_genre = qi64(&q, "itemsPerGenre", 8).max(1);
+    let genres = match video_repo::list_active_genres(&state.video_db).await {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::error!("Error loading genres for genre carousels: {}", e);
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to get genre carousels",
+            );
+        }
+    };
     let mut carousels = Map::new();
     for g in genres {
         let name = g
@@ -915,13 +978,24 @@ pub async fn get_all_genre_carousels(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if name.is_empty() {
+        if name.is_empty() || slug.is_empty() {
             continue;
         }
-        let (videos, _) = find_videos_for_genre_slugs(&state, &[slug], 1, items_per_genre as i64)
-            .await
-            .unwrap_or_default();
-        carousels.insert(name, json!(json_list(&videos)));
+        match find_videos_for_genre_slug(&state, &slug, 1, items_per_genre).await {
+            Ok((videos, _)) => {
+                // Java skips genres with no movie/episode matches entirely.
+                if !videos.is_empty() {
+                    carousels.insert(name, json!(json_list(&videos)));
+                }
+            }
+            Err(e) => {
+                tracing::error!("Error getting genre carousel for '{}': {}", name, e);
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to get genre carousels",
+                );
+            }
+        }
     }
     ok(Value::Object(carousels))
 }
@@ -1173,7 +1247,7 @@ pub async fn report_progress(
         tracing::error!("reportProgress failed for video {}: {}", video_id, e);
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    ok(Value::Null)
+    ok_empty()
 }
 
 // ---------------------------------------------------------------- scan / maintenance
@@ -1712,28 +1786,136 @@ pub async fn reload_metadata_for_season(
     ok("Metadata reload started for season.")
 }
 
-/// `GET /api/video/{videoId}/audio-tracks` (AudioTrack entity list)
+/// Negative cache for lazy audio-track probes (`VideoService.audioTrackProbeFailures`).
+static AUDIO_TRACK_PROBE_FAILURES: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
+const AUDIO_TRACK_PROBE_FAILURE_TTL_MS: i64 = 10 * 60_000;
+
+fn audio_probe_failures() -> &'static Mutex<HashMap<i64, i64>> {
+    AUDIO_TRACK_PROBE_FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Java `AudioTrack` entity JSON: Lombok's `isXxx()` getters add the alias keys
+/// `default`, `embedded` and `active` alongside the public `isXxx` fields.
+fn audio_track_entity_json(track: &jmedia_db::video_repo::AudioTrackRow) -> Value {
+    let mut value = serde_json::to_value(track).unwrap_or(Value::Null);
+    if let Some(map) = value.as_object_mut() {
+        map.insert("default".to_string(), json!(track.is_default));
+        map.insert("embedded".to_string(), json!(track.is_embedded));
+        map.insert("active".to_string(), json!(track.is_active));
+    }
+    value
+}
+
+fn mark_audio_probe_failure(video_id: i64) {
+    let mut guard = audio_probe_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.insert(video_id, now_epoch_ms() + AUDIO_TRACK_PROBE_FAILURE_TTL_MS);
+}
+
+fn audio_probe_recently_failed(video_id: i64) -> bool {
+    let guard = audio_probe_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(&video_id)
+        .is_some_and(|skip_until| now_epoch_ms() < *skip_until)
+}
+
+fn clear_audio_probe_failure(video_id: i64) {
+    let mut guard = audio_probe_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(&video_id);
+}
+
+/// `GET /api/video/{videoId}/audio-tracks` (AudioTrack entity list, with
+/// `VideoService.getAudioTracks` lazy on-demand ffprobe extraction for old
+/// library rows that have no persisted tracks yet).
 pub async fn get_video_audio_tracks(
     State(state): State<AppState>,
     Path(video_id): Path<i64>,
 ) -> Response {
-    let exists = matches!(
-        video_repo::find_video(&state.video_db, video_id).await,
-        Ok(Some(_))
-    );
-    if !exists {
-        return err(StatusCode::NOT_FOUND, "Video not found");
-    }
-    match video_repo::list_audio_tracks(&state.video_db, video_id).await {
-        Ok(tracks) => ok(tracks),
+    let video = match video_repo::find_video(&state.video_db, video_id).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "Video not found"),
         Err(e) => {
-            tracing::error!("audio tracks lookup failed for video {}: {}", video_id, e);
-            err(
+            tracing::error!("audio tracks video lookup failed for {}: {}", video_id, e);
+            return err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to load audio tracks",
-            )
+            );
         }
+    };
+    let tracks: Vec<jmedia_db::video_repo::AudioTrackRow> =
+        match video_repo::list_audio_tracks(&state.video_db, video_id).await {
+            Ok(tracks) if !tracks.is_empty() => {
+                return ok(tracks
+                    .iter()
+                    .map(audio_track_entity_json)
+                    .collect::<Vec<_>>());
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => {
+                tracing::error!("audio tracks lookup failed for video {}: {}", video_id, e);
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load audio tracks",
+                );
+            }
+        };
+    if audio_probe_recently_failed(video_id) {
+        return ok(tracks);
     }
+    let Some(abs) = crate::thumbnails::video_full_path(&state, &video).await else {
+        mark_audio_probe_failure(video_id);
+        return ok(tracks);
+    };
+    let readable = tokio::fs::metadata(&abs)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    if !readable {
+        tracing::warn!(
+            "Could not extract audio tracks for {}: file not found or unreadable",
+            abs.display()
+        );
+        mark_audio_probe_failure(video_id);
+        return ok(tracks);
+    }
+    let extracted =
+        jmedia_video::scanner::refresh_audio_tracks_for_video(&state.video_db, &abs, video_id)
+            .await;
+    if extracted == 0 {
+        mark_audio_probe_failure(video_id);
+        return ok(tracks);
+    }
+    let tracks = match video_repo::list_audio_tracks(&state.video_db, video_id).await {
+        Ok(tracks) => tracks,
+        Err(e) => {
+            tracing::error!(
+                "audio tracks reload after extraction failed for video {}: {}",
+                video_id,
+                e
+            );
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to load audio tracks",
+            );
+        }
+    };
+    clear_audio_probe_failure(video_id);
+    ok(tracks
+        .iter()
+        .map(audio_track_entity_json)
+        .collect::<Vec<_>>())
 }
 
 // ---------------------------------------------------------------- series layout (API-friendly)

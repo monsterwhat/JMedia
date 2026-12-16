@@ -9,6 +9,9 @@ pub mod api;
 /// Authentication helpers: password policy/hashing, CIDR matching, session ids.
 pub mod auth;
 
+/// Audio-track auto-selection (`Services/AudioPreferenceEngine.java`).
+pub mod audio_preferences;
+
 /// Request/response DTOs shared by the HTTP handlers.
 pub mod dto;
 

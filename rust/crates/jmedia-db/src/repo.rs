@@ -293,6 +293,10 @@ impl ProfileRow {
             hls_streaming: self.hls_streaming,
             user_id: self.user_id,
             hidden_playlist_ids_json: self.hidden_playlist_ids_json.clone(),
+            // Lombok exposes the public `isMainProfile` field under its raw name
+            // and also generates a JavaBean getter, which Jackson serializes as
+            // `mainProfile`. Both keys appear in the Java wire payload.
+            main_profile: self.is_main_profile,
             hidden_playlist_ids: self.hidden_ids(),
         }
     }
@@ -309,6 +313,7 @@ pub struct ProfileJson {
     pub hls_streaming: bool,
     pub user_id: Option<i64>,
     pub hidden_playlist_ids_json: Option<String>,
+    pub main_profile: bool,
     pub hidden_playlist_ids: Vec<i64>,
 }
 

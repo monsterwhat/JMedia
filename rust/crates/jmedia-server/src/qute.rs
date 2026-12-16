@@ -7,8 +7,9 @@
 //! `{#let x = expr}`, `{#include name /}`, `{! comments !}`, and output
 //! expressions `{expr}` with dotted/safe navigation, `.size`/`.isEmpty`/method
 //! calls, `?:`, ternary `? :`, `&&`/`||`/`!`, comparisons and `+`.
-//! Output is HTML-escaped like Qute; a `{` preceded by `$` (JS template literals
-//! such as `${this.profileId}`) is left untouched.
+//! Output is HTML-escaped like Qute. Like Quarkus Qute, `{...}` expressions are
+//! evaluated even when preceded by `$` (e.g. `${this.profileId}` -> `$<id>`),
+//! and lines containing only section/comment tags are removed.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -142,6 +143,10 @@ enum Node {
         name: String,
         args: Vec<(String, Expr)>,
     },
+    /// Qute dummy comment node (renders nothing; marks standalone lines).
+    Comment,
+    /// Closing marker for `{#let}` blocks (renders nothing; marks standalone lines).
+    LetEnd,
 }
 
 #[derive(Debug, Clone)]
@@ -212,7 +217,12 @@ fn parse_template(source: &str) -> Result<Vec<Node>, String> {
     if let Some(t) = term {
         return Err(format!("unexpected tag `{t:?}`"));
     }
-    Ok(nodes)
+    // Quarkus Qute defaults to `quarkus.qute.remove-standalone-lines=true`.
+    if source.contains('\n') {
+        Ok(remove_standalone_lines(nodes))
+    } else {
+        Ok(nodes)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -272,14 +282,6 @@ impl<'a> TemplateParser<'a> {
                 break;
             };
             let brace = self.pos + rel;
-            // JS template literal `${...}` stays literal.
-            let preceded_by_dollar = brace > 0 && bytes[brace - 1] == b'$';
-            if preceded_by_dollar {
-                let piece = &self.src[self.pos..brace + 1];
-                text.push_str(piece);
-                self.pos = brace + 1;
-                continue;
-            }
             // Escaped brace `\{`: literal `{`, not a tag start.
             if brace > self.pos && bytes[brace - 1] == b'\\' {
                 let before = &self.src[self.pos..brace - 1];
@@ -299,6 +301,7 @@ impl<'a> TemplateParser<'a> {
                     return Err("unterminated comment".to_string());
                 };
                 self.pos += 2 + end + 2;
+                nodes.push(Node::Comment);
                 continue;
             }
             if after.starts_with("{#") {
@@ -406,6 +409,7 @@ impl<'a> TemplateParser<'a> {
                 // `{#let}` sections may carry a closing `{/let}` tag; the variable stays
                 // visible in the enclosing scope (harmless superset of Qute scoping).
                 if closing == "/let" {
+                    nodes.push(Node::LetEnd);
                     continue;
                 }
                 if stops.iter().any(|s| *s == closing) {
@@ -513,6 +517,202 @@ fn find_expr_end(src: &str, start: usize) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+// ---------------------------------------------------------------- standalone line removal
+
+#[derive(Debug, Clone)]
+struct LineText {
+    text: String,
+    id: usize,
+}
+
+#[derive(Debug, Clone)]
+enum TNode {
+    Text(LineText),
+    Expr(Expr),
+    Comment,
+    Let {
+        name: String,
+        expr: Expr,
+    },
+    LetEnd,
+    If {
+        branches: Vec<(Option<Expr>, Vec<TNode>)>,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Vec<TNode>,
+    },
+    Include {
+        name: String,
+        args: Vec<(String, Expr)>,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum LineTok {
+    Text(usize),
+    Expr,
+    Marker,
+    Comment,
+}
+
+fn split_line_segments(s: &str, next_id: &mut usize, texts: &mut Vec<String>) -> Vec<TNode> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while let Some(rel) = s[start..].find('\n') {
+        let end = start + rel + 1;
+        let seg = &s[start..end];
+        let id = *next_id;
+        *next_id += 1;
+        texts.push(seg.to_string());
+        out.push(TNode::Text(LineText {
+            text: seg.to_string(),
+            id,
+        }));
+        start = end;
+    }
+    if start < s.len() {
+        let seg = &s[start..];
+        let id = *next_id;
+        *next_id += 1;
+        texts.push(seg.to_string());
+        out.push(TNode::Text(LineText {
+            text: seg.to_string(),
+            id,
+        }));
+    }
+    out
+}
+
+fn nodes_to_tnodes(nodes: Vec<Node>, next_id: &mut usize, texts: &mut Vec<String>) -> Vec<TNode> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Text(s) => out.extend(split_line_segments(&s, next_id, texts)),
+            Node::Expr(e) => out.push(TNode::Expr(e)),
+            Node::Comment => out.push(TNode::Comment),
+            Node::Let { name, expr } => out.push(TNode::Let { name, expr }),
+            Node::LetEnd => out.push(TNode::LetEnd),
+            Node::If { branches } => out.push(TNode::If {
+                branches: branches
+                    .into_iter()
+                    .map(|(cond, body)| (cond, nodes_to_tnodes(body, next_id, texts)))
+                    .collect(),
+            }),
+            Node::For { var, iter, body } => out.push(TNode::For {
+                var,
+                iter,
+                body: nodes_to_tnodes(body, next_id, texts),
+            }),
+            Node::Include { name, args } => out.push(TNode::Include { name, args }),
+        }
+    }
+    out
+}
+
+fn collect_line_tokens(nodes: &[TNode], cur: &mut Vec<LineTok>, lines: &mut Vec<Vec<LineTok>>) {
+    for node in nodes {
+        match node {
+            TNode::Text(lt) => {
+                cur.push(LineTok::Text(lt.id));
+                if lt.text.ends_with('\n') {
+                    lines.push(std::mem::take(cur));
+                }
+            }
+            TNode::Expr(_) => cur.push(LineTok::Expr),
+            TNode::Comment => cur.push(LineTok::Comment),
+            TNode::Let { .. } | TNode::LetEnd | TNode::Include { .. } => {
+                // A section node is simulated on the line of its start and end tag.
+                cur.push(LineTok::Marker);
+                cur.push(LineTok::Marker);
+            }
+            TNode::If { branches } => {
+                cur.push(LineTok::Marker);
+                for (_, body) in branches {
+                    cur.push(LineTok::Marker);
+                    collect_line_tokens(body, cur, lines);
+                    cur.push(LineTok::Marker);
+                }
+                cur.push(LineTok::Marker);
+            }
+            TNode::For { body, .. } => {
+                cur.push(LineTok::Marker);
+                cur.push(LineTok::Marker);
+                collect_line_tokens(body, cur, lines);
+                cur.push(LineTok::Marker);
+                cur.push(LineTok::Marker);
+            }
+        }
+    }
+}
+
+fn tnodes_to_nodes(nodes: Vec<TNode>, removed: &std::collections::HashSet<usize>) -> Vec<Node> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            TNode::Text(lt) => {
+                if !removed.contains(&lt.id) && !lt.text.is_empty() {
+                    out.push(Node::Text(lt.text));
+                }
+            }
+            TNode::Expr(e) => out.push(Node::Expr(e)),
+            TNode::Comment | TNode::LetEnd => {}
+            TNode::Let { name, expr } => out.push(Node::Let { name, expr }),
+            TNode::If { branches } => out.push(Node::If {
+                branches: branches
+                    .into_iter()
+                    .map(|(cond, body)| (cond, tnodes_to_nodes(body, removed)))
+                    .collect(),
+            }),
+            TNode::For { var, iter, body } => out.push(Node::For {
+                var,
+                iter,
+                body: tnodes_to_nodes(body, removed),
+            }),
+            TNode::Include { name, args } => out.push(Node::Include { name, args }),
+        }
+    }
+    out
+}
+
+/// Port of Qute's `Parser.readLines` + `isStandalone` + `optimizeNodes`
+/// (`removeStandaloneLines=true`): a line containing no output expressions and
+/// at least one section/comment marker, whose text nodes are all whitespace, has
+/// its text/newline nodes removed while section structure nodes are kept.
+fn remove_standalone_lines(nodes: Vec<Node>) -> Vec<Node> {
+    let mut next_id = 0usize;
+    let mut texts: Vec<String> = Vec::new();
+    let tnodes = nodes_to_tnodes(nodes, &mut next_id, &mut texts);
+    let mut lines: Vec<Vec<LineTok>> = Vec::new();
+    let mut cur: Vec<LineTok> = Vec::new();
+    collect_line_tokens(&tnodes, &mut cur, &mut lines);
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    let mut removed: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for line in &lines {
+        let has_marker = line
+            .iter()
+            .any(|t| matches!(t, LineTok::Marker | LineTok::Comment));
+        if !has_marker || line.iter().any(|t| matches!(t, LineTok::Expr)) {
+            continue;
+        }
+        let blank = line.iter().all(|t| match t {
+            LineTok::Text(id) => texts[*id].chars().all(char::is_whitespace),
+            _ => true,
+        });
+        if blank {
+            for tok in line {
+                if let LineTok::Text(id) = tok {
+                    removed.insert(*id);
+                }
+            }
+        }
+    }
+    tnodes_to_nodes(tnodes, &removed)
 }
 
 // ---------------------------------------------------------------- expression parser
@@ -962,6 +1162,7 @@ fn render_nodes_into(
             Node::Text(t) => out.push_str(t),
             Node::Expr(e) => {
                 let v = eval(e, ctx);
+                check_missing(&v)?;
                 if let Value::Object(map) = &v
                     && let Some(raw) = map.get("__safe").and_then(Value::as_str)
                 {
@@ -972,13 +1173,18 @@ fn render_nodes_into(
             }
             Node::Let { name, expr } => {
                 let v = eval(expr, ctx);
+                check_missing(&v)?;
                 ctx.set_local(name, v);
             }
             Node::If { branches } => {
                 let mut matched = false;
                 for (cond, body) in branches {
                     let take = match cond {
-                        Some(c) => truthy(&eval(c, ctx)),
+                        Some(c) => {
+                            let v = eval(c, ctx);
+                            check_missing(&v)?;
+                            truthy(&v)
+                        }
                         None => true,
                     };
                     if take {
@@ -991,6 +1197,7 @@ fn render_nodes_into(
             }
             Node::For { var, iter, body } => {
                 let list = eval(iter, ctx);
+                check_missing(&list)?;
                 let items: Vec<Value> = match list {
                     Value::Array(arr) => arr,
                     Value::Null => Vec::new(),
@@ -1016,6 +1223,10 @@ fn render_nodes_into(
                     scope.insert(format!("{var}_hasNext"), Value::Bool(i + 1 < len));
                     scope.insert(format!("{var}_isLast"), Value::Bool(i + 1 == len));
                     scope.insert(format!("{var}_isFirst"), Value::Bool(i == 0));
+                    // Quarkus Qute resolves the bare loop metadata `count` in
+                    // detailsFragment.html as the zero-based iteration index
+                    // (`{#if count < 6}` renders six cast members).
+                    scope.insert("count".to_string(), Value::from(i));
                     let item_for_it = scope.get(var).cloned().unwrap_or(Value::Null);
                     scope.insert("it".to_string(), item_for_it);
                     scope.insert("it_index".to_string(), Value::from(i));
@@ -1027,13 +1238,16 @@ fn render_nodes_into(
                     res?;
                 }
             }
+            Node::Comment | Node::LetEnd => {}
             Node::Include { name, args } => {
                 let mut root = root_from_scopes(ctx);
                 if !args.is_empty()
                     && let Value::Object(map) = &mut root
                 {
                     for (key, expr) in args {
-                        map.insert(key.clone(), eval(expr, ctx));
+                        let v = eval(expr, ctx);
+                        check_missing(&v)?;
+                        map.insert(key.clone(), v);
                     }
                 }
                 let rendered = engine.render(name, &root)?;
@@ -1066,15 +1280,37 @@ fn display_value(v: &Value) -> String {
                 u.to_string()
             } else {
                 let f = n.as_f64().unwrap_or(0.0);
-                if f.fract() == 0.0 {
-                    format!("{f:.0}")
+                // Java `Double.toString(0.0)` -> "0.0" (resumeTime and other
+                // double fields are rendered directly by Qute templates).
+                if f.is_finite() && f.fract() == 0.0 {
+                    format!("{f:.1}")
                 } else {
                     format!("{f}")
                 }
             }
         }
         Value::String(s) => s.clone(),
-        Value::Array(_) | Value::Object(_) => String::new(),
+        // Java Qute renders collections/maps via their toString() when output
+        // directly (e.g. `{infoSection.cast}` -> `[actor1, actor2]`).
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|v| match v {
+                    Value::Null => "null".to_string(),
+                    other => display_value(other),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .filter(|(k, _)| !k.starts_with("__"))
+                .map(|(k, v)| format!("{k}={}", display_value(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1118,6 +1354,25 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+fn missing_value(name: &str) -> Value {
+    serde_json::json!({ "__missing": name })
+}
+
+fn is_missing_value(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| o.contains_key("__missing"))
+}
+
+fn check_missing(v: &Value) -> RenderResult {
+    if let Some(name) = v
+        .as_object()
+        .and_then(|o| o.get("__missing"))
+        .and_then(Value::as_str)
+    {
+        return Err(format!("Key \"{name}\" not found in the template data map"));
+    }
+    Ok(())
+}
+
 fn eval(expr: &Expr, ctx: &RenderCtx) -> Value {
     match expr {
         Expr::Null => Value::Null,
@@ -1132,9 +1387,20 @@ fn eval(expr: &Expr, ctx: &RenderCtx) -> Value {
             }
         }
         Expr::Str(s) => Value::String(s.clone()),
-        Expr::Ident(name) => ctx.get(name).unwrap_or(Value::Null),
+        Expr::Ident(name) if name == "this" => root_from_scopes(ctx),
+        Expr::Ident(name) => ctx.get(name).unwrap_or_else(|| missing_value(name)),
         Expr::Prop { base, name, safe } => {
+            // Qute resolves `this` to the current context object, so
+            // `{this.profileId}` reads the root `profileId` data key.
+            if let Expr::Ident(ident) = base.as_ref()
+                && ident == "this"
+            {
+                return ctx.get(name).unwrap_or_else(|| missing_value(name));
+            }
             let b = eval(base, ctx);
+            if is_missing_value(&b) {
+                return b;
+            }
             if b.is_null() && *safe {
                 return Value::Null;
             }
@@ -1147,18 +1413,34 @@ fn eval(expr: &Expr, ctx: &RenderCtx) -> Value {
             safe,
         } => {
             let b = eval(base, ctx);
+            if is_missing_value(&b) {
+                return b;
+            }
             if b.is_null() && *safe {
                 return Value::Null;
             }
-            let evaluated: Vec<Value> = args.iter().map(|a| eval(a, ctx)).collect();
+            let mut evaluated: Vec<Value> = Vec::with_capacity(args.len());
+            for a in args {
+                let v = eval(a, ctx);
+                if is_missing_value(&v) {
+                    return v;
+                }
+                evaluated.push(v);
+            }
             call_method(&b, name, &evaluated, ctx)
         }
         Expr::Index { base, index, safe } => {
             let b = eval(base, ctx);
+            if is_missing_value(&b) {
+                return b;
+            }
             if b.is_null() && *safe {
                 return Value::Null;
             }
             let idx = eval(index, ctx);
+            if is_missing_value(&idx) {
+                return idx;
+            }
             match (&b, &idx) {
                 (Value::Array(arr), _) => idx
                     .as_i64()
@@ -1170,24 +1452,48 @@ fn eval(expr: &Expr, ctx: &RenderCtx) -> Value {
                 _ => Value::Null,
             }
         }
-        Expr::Not(inner) => Value::Bool(!truthy(&eval(inner, ctx))),
-        Expr::Neg(inner) => as_number(&eval(inner, ctx))
-            .map(|n| {
-                serde_json::Number::from_f64(-n)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null)
-            })
-            .unwrap_or(Value::Null),
+        Expr::Not(inner) => {
+            let v = eval(inner, ctx);
+            if is_missing_value(&v) {
+                v
+            } else {
+                Value::Bool(!truthy(&v))
+            }
+        }
+        Expr::Neg(inner) => {
+            let v = eval(inner, ctx);
+            if is_missing_value(&v) {
+                return v;
+            }
+            as_number(&v)
+                .map(|n| {
+                    serde_json::Number::from_f64(-n)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null)
+                })
+                .unwrap_or(Value::Null)
+        }
         Expr::Elvis { left, right } => {
             let l = eval(left, ctx);
-            if truthy(&l) { l } else { eval(right, ctx) }
+            // Qute's `?:` elvis falls back when the left side resolves to null
+            // (or a not-found property in strict mode). Empty strings/0/false
+            // are non-null values and kept as-is.
+            if matches!(l, Value::Null) || is_missing_value(&l) {
+                eval(right, ctx)
+            } else {
+                l
+            }
         }
         Expr::Ternary {
             cond,
             then,
             otherwise,
         } => {
-            if truthy(&eval(cond, ctx)) {
+            let c = eval(cond, ctx);
+            if is_missing_value(&c) {
+                return c;
+            }
+            if truthy(&c) {
                 eval(then, ctx)
             } else {
                 eval(otherwise, ctx)
@@ -1196,15 +1502,29 @@ fn eval(expr: &Expr, ctx: &RenderCtx) -> Value {
         Expr::Binary { op, left, right } => match op {
             BinOp::Or => {
                 let l = eval(left, ctx);
-                if truthy(&l) { l } else { eval(right, ctx) }
+                if is_missing_value(&l) || truthy(&l) {
+                    l
+                } else {
+                    eval(right, ctx)
+                }
             }
             BinOp::And => {
                 let l = eval(left, ctx);
-                if !truthy(&l) { l } else { eval(right, ctx) }
+                if is_missing_value(&l) || !truthy(&l) {
+                    l
+                } else {
+                    eval(right, ctx)
+                }
             }
             _ => {
                 let l = eval(left, ctx);
+                if is_missing_value(&l) {
+                    return l;
+                }
                 let r = eval(right, ctx);
+                if is_missing_value(&r) {
+                    return r;
+                }
                 eval_binary(*op, &l, &r)
             }
         },
@@ -1568,11 +1888,75 @@ mod tests {
     }
 
     #[test]
-    fn js_template_literals_and_loose_numeric_eq() {
-        let src = "x = `${this.profileId}`; {#if playlistId == 0}zero{/if} {'a': 1}";
-        let ctx = json!({"playlistId": "0"});
+    fn bare_loop_count_and_collection_rendering_match_qute() {
+        let src = "{#for actor in cast}{#if count < 6}{actor}{#if count < 5 && count < cast.size()}, {/if}{/if}{/for}|{info.cast}";
+        let ctx = json!({
+            "cast": ["A", "B", "C", "D", "E", "F", "G"],
+            "info": {"cast": ["A", "B"]}
+        });
         let out = engine().render_source(src, &ctx).unwrap();
-        assert_eq!(out, "x = `${this.profileId}`; zero {'a': 1}");
+        assert_eq!(out, "A, B, C, D, E, F|[A, B]");
+    }
+
+    #[test]
+    fn elvis_only_falls_back_for_null() {
+        let ctx = json!({"empty": "", "zero": 0, "flag": false, "missing": null});
+        let out = engine()
+            .render_source(
+                "{empty ?: 'fallback'}|{zero ?: 9}|{flag ?: true}|{missing ?: 'fallback'}",
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(out, "|0|false|fallback");
+    }
+
+    #[test]
+    fn double_values_render_like_java_double_to_string() {
+        let ctx = json!({"zero": 0.0, "half": 4.5, "int": 7});
+        assert_eq!(
+            engine().render_source("{zero}|{half}|{int}", &ctx).unwrap(),
+            "0.0|4.5|7"
+        );
+    }
+
+    #[test]
+    fn js_template_literals_and_loose_numeric_eq() {
+        // Java Qute parses `{...}` even after `$`, and `this` resolves to the
+        // current context object (observed: `${this.profileId}` -> `$1`).
+        let src = "x = `${this.profileId}`; {#if playlistId == 0}zero{/if} {'a': 1}";
+        let ctx = json!({"playlistId": "0", "profileId": "1"});
+        let out = engine().render_source(src, &ctx).unwrap();
+        assert_eq!(out, "x = `$1`; zero {'a': 1}");
+    }
+
+    #[test]
+    fn standalone_lines_match_quarkus_qute() {
+        let src = "A\n  {#if flag}\nB\n  {/if}\nC\n";
+        assert_eq!(
+            engine().render_source(src, &json!({"flag": true})).unwrap(),
+            "A\nB\nC\n"
+        );
+        // Whitespace before a block end tag belongs to the last branch; Qute's
+        // standalone-line pass keeps it in the else branch only.
+        let branches = "A\n  {#if flag}\n  B\n  {#else}\n  D\n  {/if}Z\nC\n";
+        assert_eq!(
+            engine()
+                .render_source(branches, &json!({"flag": true}))
+                .unwrap(),
+            "A\n  B\nZ\nC\n"
+        );
+        assert_eq!(
+            engine()
+                .render_source(branches, &json!({"flag": false}))
+                .unwrap(),
+            "A\n  D\n  Z\nC\n"
+        );
+        assert_eq!(
+            engine()
+                .render_source("A\n  {! comment !}\nB\n", &json!({}))
+                .unwrap(),
+            "A\nB\n"
+        );
     }
 
     #[test]
@@ -1684,7 +2068,8 @@ mod tests {
         let ctx = json!({
             "raw": "<b>&\"x\"</b>",
             "blank": "  \t ",
-            "filled": " x "
+            "filled": " x ",
+            "missing": null
         });
         let out = engine
             .render_source(
@@ -1695,6 +2080,15 @@ mod tests {
         assert_eq!(
             out,
             "&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;|<b>&\"x\"</b>|true|false|true"
+        );
+        // Qute strict rendering: an unknown data key on an output expression
+        // is a render error (unless `?:` handles it), not an empty value.
+        assert!(engine.render_source("x {missing}", &json!({})).is_err());
+        assert_eq!(
+            engine
+                .render_source("x {missing ?: 'fallback'}", &json!({}))
+                .unwrap(),
+            "x fallback"
         );
     }
 

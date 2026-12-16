@@ -463,125 +463,130 @@ pub fn language_name(code: &str) -> String {
     name.to_string()
 }
 
-/// Two/three-letter subtitle language tokens (lowercase) accepted in sidecar names.
-fn parse_language_token(token: &str) -> Option<String> {
-    let lower = token.trim().to_lowercase();
-    if lower.is_empty() || !lower.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    const CODES: &[&str] = &[
-        "en", "eng", "es", "spa", "esp", "fr", "fre", "fra", "de", "ger", "deu", "it", "ita", "ja",
-        "jpn", "ko", "kor", "pt", "por", "ru", "rus", "zh", "chi", "zho", "cmn", "ar", "ara", "hi",
-        "hin", "nl", "dut", "nld", "sv", "swe", "no", "nor", "nb", "nob", "da", "dan", "fi", "fin",
-        "pl", "pol", "tr", "tur", "he", "heb", "iw", "el", "gre", "ell", "cs", "cze", "ces", "hu",
-        "hun", "ro", "rum", "ron", "uk", "ukr", "vi", "vie", "th", "tha", "id", "ind", "ms", "may",
-        "msa", "bn", "ben", "ta", "tam", "te", "tel", "fa", "per", "fas", "ur", "urd", "sr", "srp",
-        "hr", "hrv", "bg", "bul", "sk", "slo", "slk", "sl", "slv", "ca", "cat", "eu", "baq", "eus",
-        "gl", "glg", "tl", "tgl", "fil", "et", "est", "lv", "lav", "lt", "lit", "is", "ice", "isl",
-    ];
-    if CODES.contains(&lower.as_str()) {
-        Some(lower)
-    } else {
-        None
+/// Supported subtitle extensions for recursive sidecar discovery
+/// (`EnhancedSubtitleMatcher.SUPPORTED_FORMATS`).
+pub fn is_discoverable_subtitle_filename(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".srt")
+        || lower.ends_with(".vtt")
+        || lower.ends_with(".ass")
+        || lower.ends_with(".ssa")
+}
+
+/// `EnhancedSubtitleMatcher.getFileExtension`.
+pub fn subtitle_file_extension(filename: &str) -> String {
+    match filename.rfind('.') {
+        Some(idx) if idx > 0 && idx < filename.len() - 1 => filename[idx + 1..].to_lowercase(),
+        _ => String::new(),
     }
 }
 
-/// Parsed subtitle sidecar file next to a video (`EnhancedSubtitleMatcher` subset).
+/// `EnhancedSubtitleMatcher.isSubtitleForVideo(String, String)`: filename
+/// match with delimiters `.`, `_`, `-`, ` ` or containing the video basename
+/// followed by one of those delimiters.
+pub fn subtitle_name_matches_video(sub_name: &str, video_basename: &str) -> bool {
+    let sub = sub_name.to_lowercase();
+    let vid = video_basename.to_lowercase();
+    if vid.is_empty() {
+        return false;
+    }
+    if let Some(rest) = sub.strip_prefix(&vid) {
+        if rest.is_empty() {
+            return true;
+        }
+        if rest
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '.' | '_' | '-' | ' '))
+        {
+            return true;
+        }
+    }
+    if let Some(index) = sub.find(&vid) {
+        let rest = &sub[index + vid.len()..];
+        match rest.chars().next() {
+            Some(c) => matches!(c, '.' | '_' | '-' | ' '),
+            None => true,
+        }
+    } else {
+        false
+    }
+}
+
+/// `EnhancedSubtitleMatcher.isAiGeneratedSubtitleForVideo`.
+pub fn is_ai_generated_subtitle_name(filename: &str, video_basename: &str) -> bool {
+    let lower = filename.to_lowercase();
+    let vid = video_basename.to_lowercase();
+    if lower.starts_with(&format!("{vid}.")) {
+        return true;
+    }
+    lower.contains(&vid) && (lower.contains(".parakeet.") || lower.contains(".ai."))
+}
+
+/// `EnhancedSubtitleMatcher.isSubtitleForVideo(Path, Path, String)`: filename
+/// match, any video-named subfolder component, or AI-generated naming.
+pub fn subtitle_file_matches_video(
+    filename: &str,
+    relative_folders: &[String],
+    video_basename: &str,
+) -> bool {
+    if subtitle_name_matches_video(filename, video_basename) {
+        return true;
+    }
+    if relative_folders
+        .iter()
+        .any(|part| subtitle_name_matches_video(part, video_basename))
+    {
+        return true;
+    }
+    is_ai_generated_subtitle_name(filename, video_basename)
+}
+
+/// Parsed subtitle sidecar file (`EnhancedSubtitleMatcher.createTrackFromFile`
+/// minus the `Video` relationship).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SidecarSubtitle {
-    pub language_code: String,
-    pub language_name: String,
+    pub language_code: Option<String>,
+    pub language_name: Option<String>,
     pub display_name: String,
     pub forced: bool,
     pub sdh: bool,
-    pub default: bool,
+    pub is_ai_generated: bool,
     pub format: String,
 }
 
-/// Match `other_filename` as a subtitle sidecar for a video whose file stem is
-/// `video_stem` (e.g. `Movie.2020.1080p` matches `Movie.2020.1080p.en.forced.srt`).
-pub fn parse_subtitle_sidecar(video_stem: &str, other_filename: &str) -> Option<SidecarSubtitle> {
-    let (stem, ext) = other_filename.rsplit_once('.')?;
-    let ext_lower = ext.to_lowercase();
-    if !matches!(ext_lower.as_str(), "srt" | "vtt" | "ass" | "ssa" | "sub") {
+/// Build a sidecar subtitle track from a file already matched to the video.
+pub fn sidecar_subtitle_metadata(
+    video_basename: &str,
+    other_filename: &str,
+) -> Option<SidecarSubtitle> {
+    if !is_discoverable_subtitle_filename(other_filename) {
         return None;
     }
-    let video_stem_lower = video_stem.to_lowercase();
-    let stem_lower = stem.to_lowercase();
-    if stem_lower == video_stem_lower {
-        return Some(SidecarSubtitle {
-            language_code: String::new(),
-            language_name: String::new(),
-            display_name: "Default".to_string(),
-            forced: false,
-            sdh: false,
-            default: false,
-            format: ext_lower,
-        });
-    }
-    let rest = stem_lower.strip_prefix(&video_stem_lower)?;
-    if !rest.starts_with('.') {
-        return None;
-    }
-    let tokens: Vec<&str> = rest
-        .trim_start_matches('.')
-        .split('.')
-        .filter(|t| !t.is_empty())
-        .collect();
-    if tokens.is_empty() {
-        return None;
-    }
-    let mut language_code = String::new();
-    let mut forced = false;
-    let mut sdh = false;
-    let mut default = false;
-    for token in tokens {
-        let lower = token.to_lowercase();
-        if lower == "forced" {
-            forced = true;
-        } else if lower == "sdh" || lower == "cc" || lower == "hi" {
-            sdh = true;
-        } else if lower == "default" {
-            default = true;
-        } else {
-            // Multiple language tokens (e.g. `movie.en.fr.srt` from a translated
-            // sidecar): like Java's `extractLanguageTag` (scanning from the end),
-            // the last valid language token wins.
-            let code = parse_language_token(&lower)?;
-            language_code = code;
-        }
-    }
-    // Normalize to the ISO 639-2 code Java stores (`EnhancedSubtitleMatcher.normalizeLanguageCode`).
-    if !language_code.is_empty()
-        && let Some((iso639_2, _)) = crate::subtitle::language_info(&language_code)
-    {
-        language_code = iso639_2.to_string();
-    }
-    let language_name = if language_code.is_empty() {
-        String::new()
-    } else {
-        language_name(&language_code)
-    };
-    let mut display = if language_name.is_empty() {
-        "Default".to_string()
-    } else {
-        language_name.clone()
-    };
-    if forced {
-        display.push_str(" (Forced)");
-    }
-    if sdh {
-        display.push_str(" SDH");
-    }
+    let tags = crate::subtitle::extract_language_and_tags(other_filename);
     Some(SidecarSubtitle {
-        language_code,
-        language_name,
-        display_name: display,
-        forced,
-        sdh,
-        default,
-        format: ext_lower,
+        language_code: tags.language_code,
+        language_name: tags.language_name,
+        display_name: tags.display_name,
+        forced: tags.forced,
+        sdh: tags.sdh,
+        is_ai_generated: is_ai_generated_subtitle_name(other_filename, video_basename),
+        format: subtitle_file_extension(other_filename),
     })
+}
+
+/// Match `other_filename` as a subtitle sidecar for a video whose file stem is
+/// `video_basename` (e.g. `Movie.2020` matches `Movie.2020.en.forced.srt`).
+pub fn parse_subtitle_sidecar(
+    video_basename: &str,
+    other_filename: &str,
+) -> Option<SidecarSubtitle> {
+    if !is_discoverable_subtitle_filename(other_filename)
+        || !subtitle_name_matches_video(other_filename, video_basename)
+    {
+        return None;
+    }
+    sidecar_subtitle_metadata(video_basename, other_filename)
 }
 
 /// Browser direct-play container rule (`VideoStreamResource.isDirectPlayableContainer`).
@@ -697,28 +702,53 @@ mod stream_tests {
             parse_subtitle_sidecar("Breaking.Bad.S01E01.Pilot", "Breaking.Bad.S01E01.Pilot.srt")
                 .unwrap();
         assert_eq!(plain.format, "srt");
-        assert_eq!(plain.language_name, "");
+        // Java scans filename parts from the end: `Bad` matches the 2-3 letter
+        // language pattern and becomes the language code/name.
+        assert_eq!(plain.language_code.as_deref(), Some("bad"));
+        assert_eq!(plain.language_name.as_deref(), Some("BAD"));
+        assert_eq!(plain.display_name, "BAD");
+        // Any filename starting with `<basename>.` is flagged AI-generated by
+        // Java (including ordinary `<basename>.<lang>.srt` sidecars).
+        assert!(plain.is_ai_generated);
         let en = parse_subtitle_sidecar("Movie.2020", "Movie.2020.en.sdh.srt").unwrap();
-        assert_eq!(en.language_code, "eng");
-        assert_eq!(
-            parse_subtitle_sidecar("Movie.2020", "Movie.2020.es.forced.srt")
-                .unwrap()
-                .language_code,
-            "spa"
-        );
-        assert_eq!(en.language_name, "English");
+        // `.sdh` is scanned first and treated as the language tag (Java quirk).
+        assert_eq!(en.language_code.as_deref(), Some("sdh"));
+        assert_eq!(en.language_name.as_deref(), Some("SDH"));
         assert!(en.sdh);
-        assert_eq!(en.display_name, "English SDH");
-        let fr = parse_subtitle_sidecar("Movie.2020", "Movie.2020.fra.forced.vtt").unwrap();
-        assert_eq!(fr.language_name, "French");
-        assert!(fr.forced);
-        assert_eq!(fr.display_name, "French (Forced)");
+        assert_eq!(en.display_name, "SDH (SDH)");
+        let es_sdh = parse_subtitle_sidecar("Movie.2020", "Movie.2020.es.sdh.srt").unwrap();
+        // `.sdh` is scanned before `.es` and wins as the language tag too.
+        assert_eq!(es_sdh.language_code.as_deref(), Some("sdh"));
+        assert_eq!(es_sdh.display_name, "SDH (SDH)");
+        let es = parse_subtitle_sidecar("Movie.2020", "Movie.2020.es.srt").unwrap();
+        assert_eq!(es.language_code.as_deref(), Some("spa"));
+        assert_eq!(es.language_name.as_deref(), Some("Español"));
+        let es_forced = parse_subtitle_sidecar("Movie.2020", "Movie.2020.es.forced.srt").unwrap();
+        assert_eq!(es_forced.language_code.as_deref(), Some("forced"));
+        assert!(es_forced.forced);
+        let fra = parse_subtitle_sidecar("Movie.2020", "Movie.2020.fra.forced.vtt").unwrap();
+        // `fra` is not in Java's map and `.forced` wins the language scan.
+        assert_eq!(fra.language_code.as_deref(), Some("forced"));
+        assert_eq!(fra.language_name.as_deref(), Some("FORCED"));
+        assert!(fra.forced);
+        assert_eq!(fra.format, "vtt");
         let translated = parse_subtitle_sidecar("Movie.2020", "Movie.2020.en.fr.srt").unwrap();
-        assert_eq!(translated.language_code, "fre");
-        assert_eq!(translated.language_name, "French");
+        assert_eq!(translated.language_code.as_deref(), Some("fre"));
+        assert_eq!(translated.language_name.as_deref(), Some("Français"));
         assert!(parse_subtitle_sidecar("Movie.2020", "Movie.2020.otherfilm.mkv").is_none());
-        assert!(parse_subtitle_sidecar("Movie.2020", "Movie.2020.bogus.srt").is_none());
+        assert!(parse_subtitle_sidecar("Movie.2020", "Movie.2020.bogus.srt").is_some());
         assert!(parse_subtitle_sidecar("Movie.2020", "Different.srt").is_none());
+        // Subfolder matching uses each relative folder component.
+        assert!(subtitle_file_matches_video(
+            "English.srt",
+            &["Movie.2020".to_string(), "Subs".to_string()],
+            "Movie.2020"
+        ));
+        assert!(subtitle_file_matches_video(
+            "Movie.2020.parakeet.en.srt",
+            &[],
+            "Movie.2020"
+        ));
     }
 
     #[test]

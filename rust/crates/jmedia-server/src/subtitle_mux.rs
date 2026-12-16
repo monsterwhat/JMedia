@@ -34,138 +34,15 @@ const ENV_FFMPEG_PATH: &str = "JMEDIA_FFMPEG_PATH";
 
 // ---------------------------------------------------------------- pure helpers
 
-/// `EnhancedSubtitleMatcher.isSubtitleForVideo(String, String)`: filename match
-/// with delimiters `.`, `_`, `-`, ` ` or containing the video basename followed
-/// by one of those delimiters.
-pub fn subtitle_name_matches_video(sub_name: &str, video_basename: &str) -> bool {
-    let sub = sub_name.to_lowercase();
-    let vid = video_basename.to_lowercase();
-    if vid.is_empty() {
-        return false;
-    }
-    if let Some(rest) = sub.strip_prefix(&vid) {
-        if rest.is_empty() {
-            return true;
-        }
-        if rest
-            .chars()
-            .next()
-            .is_some_and(|c| matches!(c, '.' | '_' | '-' | ' '))
-        {
-            return true;
-        }
-    }
-    if let Some(index) = sub.find(&vid) {
-        let rest = &sub[index + vid.len()..];
-        match rest.chars().next() {
-            Some(c) => matches!(c, '.' | '_' | '-' | ' '),
-            None => true,
-        }
-    } else {
-        false
-    }
-}
+pub use jmedia_core::video::{
+    is_ai_generated_subtitle_name, is_discoverable_subtitle_filename, subtitle_file_matches_video,
+    subtitle_name_matches_video,
+};
 
-/// `EnhancedSubtitleMatcher.isAiGeneratedSubtitleForVideo`.
-pub fn is_ai_generated_subtitle_name(filename: &str, video_basename: &str) -> bool {
-    let lower = filename.to_lowercase();
-    let vid = video_basename.to_lowercase();
-    if lower.starts_with(&format!("{vid}.")) {
-        return true;
-    }
-    lower.contains(&vid) && (lower.contains(".parakeet.") || lower.contains(".ai."))
-}
-
-/// True when the file belongs to this video: filename match, sits in a
-/// video-named subfolder (each relative folder component checked with the same
-/// rules), or looks like an AI-generated subtitle for this video.
-pub fn subtitle_file_matches_video(
-    filename: &str,
-    relative_folders: &[String],
-    video_basename: &str,
-) -> bool {
-    if subtitle_name_matches_video(filename, video_basename) {
-        return true;
-    }
-    if relative_folders
-        .iter()
-        .any(|part| subtitle_name_matches_video(part, video_basename))
-    {
-        return true;
-    }
-    is_ai_generated_subtitle_name(filename, video_basename)
-}
-
-/// Supported sidecar subtitle extensions for recursive discovery.
-pub fn is_discoverable_subtitle_filename(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.ends_with(".srt")
-        || lower.ends_with(".vtt")
-        || lower.ends_with(".ass")
-        || lower.ends_with(".ssa")
-}
-
-fn known_language_iso639_2(part: &str) -> Option<&'static str> {
-    match part {
-        "eng" | "en" => Some("eng"),
-        "fre" | "fr" => Some("fre"),
-        "spa" | "es" => Some("spa"),
-        "spl" => Some("spl"),
-        "deu" | "de" => Some("deu"),
-        "ita" | "it" => Some("ita"),
-        "por" | "pt" => Some("por"),
-        "rus" | "ru" => Some("rus"),
-        "jpn" | "ja" => Some("jpn"),
-        "kor" | "ko" => Some("kor"),
-        "chi" | "zh" => Some("chi"),
-        _ => None,
-    }
-}
-
-fn known_language_display_name(code: &str) -> Option<&'static str> {
-    match code {
-        "eng" => Some("English"),
-        "fre" => Some("Français"),
-        "spa" => Some("Español"),
-        "spl" => Some("Español (LATAM)"),
-        "deu" => Some("Deutsch"),
-        "ita" => Some("Italiano"),
-        "por" => Some("Português"),
-        "rus" => Some("Русский"),
-        "jpn" => Some("日本語"),
-        "kor" => Some("한국어"),
-        "chi" => Some("中文"),
-        _ => None,
-    }
-}
-
-/// `EnhancedSubtitleMatcher.extractLanguageTag` + `normalizeLanguageCode`.
-/// Scans filename parts from the end (before the extension); note Java's
-/// `LANGUAGE_PATTERN` also matches the literal tokens `forced` and `sdh`, so a
-/// trailing `.forced.` tag is treated as a language code — preserved here.
+/// `EnhancedSubtitleMatcher.extractLanguageTag` + `normalizeLanguageCode`
+/// (language code only; full tag/display parsing lives in jmedia-core).
 pub fn extract_sidecar_language_code(filename: &str) -> Option<String> {
-    let lower = filename.to_lowercase();
-    let parts: Vec<&str> = lower.split('.').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    for part in parts[..parts.len() - 1].iter().rev() {
-        if let Some(iso) = known_language_iso639_2(part) {
-            return Some(iso.to_string());
-        }
-        let is_code = matches!(part.len(), 2 | 3) && part.chars().all(|c| c.is_ascii_alphabetic());
-        let is_special = *part == "forced" || *part == "sdh";
-        if (is_code || is_special) && *part != "srt" && *part != "vtt" {
-            if matches!(
-                *part,
-                "720p" | "1080p" | "2160p" | "x264" | "x265" | "aac" | "dts"
-            ) {
-                continue;
-            }
-            return Some((*part).to_string());
-        }
-    }
-    None
+    jmedia_core::subtitle::extract_language_and_tags(filename).language_code
 }
 
 /// One sidecar subtitle discovered next to a video.
@@ -487,22 +364,15 @@ async fn discover_sidecar_tracks(video_path: &Path) -> Vec<DiscoveredSubtitle> {
                 && is_discoverable_subtitle_filename(&name)
                 && subtitle_file_matches_video(&name, &rel_parts, &basename)
             {
-                let format = name
-                    .rsplit_once('.')
-                    .map(|(_, ext)| ext.to_lowercase())
-                    .unwrap_or_default();
-                let language_code = extract_sidecar_language_code(&name);
-                let language_name = language_code.as_deref().map(|code| {
-                    known_language_display_name(code)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| code.to_uppercase())
-                });
+                let tags = jmedia_core::subtitle::extract_language_and_tags(&name);
                 results.push(DiscoveredSubtitle {
                     filename: name,
                     full_path: entry.path().to_string_lossy().to_string(),
-                    format,
-                    language_code,
-                    language_name,
+                    format: jmedia_core::video::subtitle_file_extension(
+                        &entry.file_name().to_string_lossy(),
+                    ),
+                    language_code: tags.language_code,
+                    language_name: tags.language_name,
                 });
             }
         }

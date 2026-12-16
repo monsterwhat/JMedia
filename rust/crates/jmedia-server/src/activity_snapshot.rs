@@ -6,9 +6,10 @@
 //! video from persisted rows only, HLS/transcodes from their live maps.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use chrono::NaiveDateTime;
 use jmedia_core::VERSION;
 use jmedia_db::repo;
 use jmedia_db::video_repo::{self, VideoRow};
@@ -19,6 +20,14 @@ use crate::AppState;
 use crate::xtream_session;
 
 static SERVER_START: OnceLock<Instant> = OnceLock::new();
+/// Previous `/proc/stat` `(total, idle)` jiffies for CPU-load deltas.
+static CPU_SAMPLE: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
+
+/// Pin server uptime to process startup (call once from `main`). Falls back to
+/// the first activity request if not called.
+pub fn mark_server_started() {
+    let _ = SERVER_START.get_or_init(Instant::now);
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -55,18 +64,25 @@ fn value_string(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn epoch_ms_rfc3339(raw: Option<&str>) -> Option<i64> {
+/// Convert session/Xtream timestamps (RFC3339, or SQLite text without an
+/// offset) to epoch milliseconds. Java `Session.createdAt/lastActivity` and
+/// `XtreamSession.startedAt/lastActivity` are `Instant`s (UTC), so naive
+/// values left by the import (e.g. `2026-11-15 00:19:21.288`) are UTC too.
+fn epoch_ms_timestamp(raw: Option<&str>) -> Option<i64> {
     let raw = raw?.trim();
     if raw.is_empty() {
         return None;
     }
-    match chrono::DateTime::parse_from_rfc3339(raw) {
-        Ok(dt) => Some(dt.timestamp_millis()),
-        Err(e) => {
-            debug!("Activity: unparseable timestamp '{}': {}", raw, e);
-            None
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.timestamp_millis());
+    }
+    for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(raw, fmt) {
+            return Some(naive.and_utc().timestamp_millis());
         }
     }
+    debug!("Activity: unparseable timestamp '{}'", raw);
+    None
 }
 
 fn parse_height(resolution: Option<&str>) -> Option<i64> {
@@ -764,7 +780,7 @@ async fn append_xtream(
                 row.insert("userAgent".to_string(), json!(xs.user_agent));
                 row.insert(
                     "startedAt".to_string(),
-                    json!(epoch_ms_rfc3339(xs.started_at.as_deref())),
+                    json!(epoch_ms_timestamp(xs.started_at.as_deref())),
                 );
                 row.insert("requests".to_string(), json!(0));
                 row.insert("positionSeconds".to_string(), Value::Null);
@@ -782,7 +798,7 @@ async fn append_xtream(
         let row = &mut rows[row_index];
         let requests = row.get("requests").and_then(Value::as_i64).unwrap_or(0) + 1;
         row.insert("requests".to_string(), json!(requests));
-        if let Some(last) = epoch_ms_rfc3339(xs.last_activity.as_deref()) {
+        if let Some(last) = epoch_ms_timestamp(xs.last_activity.as_deref()) {
             let previous = row.get("lastActivity").and_then(Value::as_i64);
             if previous.map(|p| last > p).unwrap_or(true) {
                 row.insert("lastActivity".to_string(), json!(last));
@@ -947,8 +963,8 @@ async fn load_clients(state: &AppState, profile_names: &HashMap<i64, String>) ->
                     "username": session.username,
                     "ip": session.ip_address,
                     "device": session.user_agent,
-                    "createdAt": epoch_ms_rfc3339(session.created_at.as_deref()),
-                    "lastActivity": epoch_ms_rfc3339(session.last_activity.as_deref()),
+                    "createdAt": epoch_ms_timestamp(session.created_at.as_deref()),
+                    "lastActivity": epoch_ms_timestamp(session.last_activity.as_deref()),
                 }));
             }
         }
@@ -969,6 +985,88 @@ async fn load_clients(state: &AppState, profile_names: &HashMap<i64, String>) ->
     clients
 }
 
+/// `[MemTotalKb, MemAvailableKb]` from `/proc/meminfo`, or `None` off Linux
+/// (matches `SystemInfoService.readMemInfoKb`).
+async fn read_meminfo_kb() -> Option<(i64, i64)> {
+    let content = tokio::fs::read_to_string("/proc/meminfo").await.ok()?;
+    let mut total: Option<i64> = None;
+    let mut available: Option<i64> = None;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<i64>().ok());
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            available = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<i64>().ok());
+        }
+        if let (Some(t), Some(a)) = (total, available)
+            && t > 0
+            && a >= 0
+        {
+            return Some((t, a));
+        }
+    }
+    None
+}
+
+/// Resident set size of this process in MB from `/proc/self/status`.
+async fn read_process_rss_mb() -> Option<i64> {
+    let content = tokio::fs::read_to_string("/proc/self/status").await.ok()?;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb = rest.split_whitespace().next()?.parse::<i64>().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
+}
+
+/// System CPU load percentage from `/proc/stat` deltas (first call uses the
+/// since-boot average). Rounded to one decimal like Java's `getCpuLoad()`.
+async fn read_cpu_load_pct() -> Option<f64> {
+    let content = tokio::fs::read_to_string("/proc/stat").await.ok()?;
+    let first = content.lines().next()?;
+    let mut parts = first.split_whitespace();
+    if parts.next()? != "cpu" {
+        return None;
+    }
+    let mut vals: Vec<u64> = Vec::with_capacity(8);
+    for _ in 0..8 {
+        match parts.next() {
+            Some(v) => vals.push(v.parse::<u64>().ok()?),
+            None => break,
+        }
+    }
+    if vals.len() < 4 {
+        return None;
+    }
+    let total = vals.iter().copied().fold(0u64, u64::saturating_add);
+    let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
+    let sample_lock = CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+    let previous = {
+        let mut guard = sample_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *guard;
+        *guard = Some((total, idle));
+        prev
+    };
+    let (total_delta, idle_delta) = match previous {
+        Some((prev_total, prev_idle)) if total >= prev_total && idle >= prev_idle => {
+            (total - prev_total, idle - prev_idle)
+        }
+        _ => (total, idle),
+    };
+    if total_delta == 0 {
+        return Some(0.0);
+    }
+    let busy = total_delta.saturating_sub(idle_delta.min(total_delta));
+    let pct = busy as f64 * 100.0 / total_delta as f64;
+    Some((pct * 10.0).round() / 10.0)
+}
+
 async fn system_snapshot(state: &AppState) -> Value {
     let started = *SERVER_START.get_or_init(Instant::now);
     let mut db_bytes = Map::new();
@@ -986,12 +1084,51 @@ async fn system_snapshot(state: &AppState) -> Value {
     let processors = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    json!({
-        "version": VERSION,
-        "availableProcessors": processors,
-        "uptimeMs": started.elapsed().as_millis() as i64,
-        "dbBytes": db_bytes,
-    })
+    let rss_mb = read_process_rss_mb().await;
+    let mem = read_meminfo_kb().await;
+    let cpu_load = read_cpu_load_pct().await;
+    let ram_total_mb = mem.map(|(total_kb, _)| total_kb / 1024);
+
+    let mut system = Map::new();
+    system.insert("version".to_string(), json!(VERSION));
+    // Rust has no JVM heap. Keep the Java snapshot keys populated so the
+    // activity board renders meaningful numbers: app memory is the process RSS
+    // and the upper bound is the host's total RAM (the JVM's max heap behaves
+    // similarly as an upper bound derived from host memory).
+    system.insert("heapUsedMb".to_string(), json!(rss_mb.unwrap_or(0)));
+    system.insert("heapMaxMb".to_string(), json!(ram_total_mb.unwrap_or(0)));
+    system.insert(
+        "uptimeMs".to_string(),
+        json!(started.elapsed().as_millis() as i64),
+    );
+    system.insert("availableProcessors".to_string(), json!(processors));
+    if let Some((total_kb, available_kb)) = mem {
+        let total_mb = total_kb / 1024;
+        let used_mb = (total_kb - available_kb) / 1024;
+        system.insert("ramTotalMb".to_string(), json!(total_mb));
+        system.insert("ramAvailableMb".to_string(), json!(available_kb / 1024));
+        system.insert("ramUsedMb".to_string(), json!(used_mb));
+        system.insert(
+            "ramUsedPct".to_string(),
+            if total_mb > 0 {
+                json!((used_mb as f64 * 100.0 / total_mb as f64).round() as i64)
+            } else {
+                Value::Null
+            },
+        );
+    }
+    system.insert(
+        "processRssMb".to_string(),
+        match rss_mb {
+            Some(v) => json!(v),
+            None => Value::Null,
+        },
+    );
+    if let Some(cpu) = cpu_load {
+        system.insert("cpuLoadPct".to_string(), json!(cpu));
+    }
+    system.insert("dbBytes".to_string(), Value::Object(db_bytes));
+    Value::Object(system)
 }
 
 /// TranscodingService stats shape (`GET /api/admin/stats/transcoding` and the
@@ -1109,6 +1246,21 @@ pub async fn snapshot(state: &AppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epoch_ms_timestamp_parses_rfc3339_and_naive_utc() {
+        assert_eq!(epoch_ms_timestamp(Some("1970-01-01T00:00:01Z")), Some(1000));
+        assert_eq!(
+            epoch_ms_timestamp(Some("2026-11-15T00:19:21.288")),
+            Some(1_794_701_961_288)
+        );
+        assert_eq!(
+            epoch_ms_timestamp(Some("2026-11-15 00:19:21.288")),
+            Some(1_794_701_961_288)
+        );
+        assert_eq!(epoch_ms_timestamp(Some("  ")), None);
+        assert_eq!(epoch_ms_timestamp(None), None);
+    }
 
     #[test]
     fn parse_height_reads_suffix_after_x() {
