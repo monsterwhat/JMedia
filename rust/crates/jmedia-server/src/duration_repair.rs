@@ -28,10 +28,22 @@ use tracing::{error, info, warn};
 
 use crate::AppState;
 use crate::middleware::AuthContext;
+use crate::transcoding_service::TranscodingService;
 
 const MEDIA_END_WINDOW_SECONDS: f64 = 60.0;
 const PROBE_TIMEOUT_SECS: u64 = 30;
-const REPAIR_YIELD_MS: u64 = 50;
+const REPAIR_YIELD_ACTIVE_MS: u64 = 2000;
+const REPAIR_YIELD_IDLE_MS: u64 = 50;
+
+/// Java `VideoDurationRepairService.runPass`: sleep 2s while an FFmpeg
+/// transcode is active, otherwise 50ms.
+fn repair_yield_ms(active_transcodes: usize) -> u64 {
+    if active_transcodes > 0 {
+        REPAIR_YIELD_ACTIVE_MS
+    } else {
+        REPAIR_YIELD_IDLE_MS
+    }
+}
 
 type Q = std::collections::HashMap<String, String>;
 
@@ -72,7 +84,12 @@ impl DurationRepairService {
     }
 
     /// Starts a pass in the background. Returns `false` when one is running.
-    pub fn start(self: &Arc<Self>, pool: SqlitePool, series_title: Option<String>) -> bool {
+    pub fn start(
+        self: &Arc<Self>,
+        pool: SqlitePool,
+        series_title: Option<String>,
+        transcoding: Arc<TranscodingService>,
+    ) -> bool {
         if self
             .running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -91,7 +108,7 @@ impl DurationRepairService {
         self.set_state("running");
         let svc = self.clone();
         tokio::spawn(async move {
-            svc.run_pass(pool, series).await;
+            svc.run_pass(pool, series, transcoding).await;
         });
         true
     }
@@ -109,7 +126,12 @@ impl DurationRepairService {
         })
     }
 
-    async fn run_pass(self: Arc<Self>, pool: SqlitePool, series: Option<String>) {
+    async fn run_pass(
+        self: Arc<Self>,
+        pool: SqlitePool,
+        series: Option<String>,
+        transcoding: Arc<TranscodingService>,
+    ) {
         let result: Result<(), String> = async {
             let ids = video_repo::list_duration_repair_video_ids(&pool, series.as_deref())
                 .await
@@ -125,7 +147,8 @@ impl DurationRepairService {
             );
             for id in ids {
                 // Yield to playback (Java sleeps 2s when transcoding, else 50ms).
-                tokio::time::sleep(StdDuration::from_millis(REPAIR_YIELD_MS)).await;
+                let yield_ms = repair_yield_ms(transcoding.get_active_transcode_count());
+                tokio::time::sleep(StdDuration::from_millis(yield_ms)).await;
                 match repair_duration_if_stretched(&pool, id).await {
                     Ok(true) => {
                         self.repaired.fetch_add(1, Ordering::SeqCst);
@@ -393,7 +416,10 @@ pub async fn start_duration_repair(
         return resp;
     }
     let series = q.get("series").cloned();
-    let started = state.duration_repair.start(state.video_db.clone(), series);
+    let started =
+        state
+            .duration_repair
+            .start(state.video_db.clone(), series, state.transcoding.clone());
     Json(json!({ "started": started })).into_response()
 }
 
@@ -431,6 +457,13 @@ mod tests {
 
         let none = json!({});
         assert_eq!(first_video_stream_seconds(&none), 0.0);
+    }
+
+    #[test]
+    fn repair_yield_matches_java_active_and_idle_sleeps() {
+        assert_eq!(repair_yield_ms(0), 50);
+        assert_eq!(repair_yield_ms(1), 2000);
+        assert_eq!(repair_yield_ms(4), 2000);
     }
 
     #[test]

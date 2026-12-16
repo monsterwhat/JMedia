@@ -519,7 +519,7 @@ impl AudioAnalysisService {
         }
 
         let mut transcode_guard = None;
-        if active_transcode_count(state).await > 0 {
+        if state.transcoding.get_active_transcode_count() > 0 {
             let slot = Arc::clone(&self.transcode_slot);
             match tokio::time::timeout(
                 Duration::from_secs(TRANSCODE_SLOT_WAIT_MINUTES * 60),
@@ -998,7 +998,7 @@ impl AudioAnalysisService {
         }
         let batch_size = Self::resolve_batch_size(state).await;
 
-        let active_transcodes = active_transcode_count(state).await;
+        let active_transcodes = state.transcoding.get_active_transcode_count();
         if active_transcodes > 0 {
             let previous = self.defer_started_at.load(Ordering::SeqCst);
             if previous == 0 {
@@ -1358,26 +1358,6 @@ async fn resolve_ffmpeg(state: &AppState) -> String {
         .find_ffmpeg_executable()
         .await
         .unwrap_or_else(|| "ffmpeg".to_string())
-}
-
-/// Active video transcode estimate. Java queries TranscodingService FFmpeg
-/// processes; the Rust port counts active HLS sessions with live encoders.
-async fn active_transcode_count(state: &AppState) -> usize {
-    state
-        .hls
-        .snapshot_sessions()
-        .await
-        .iter()
-        .filter(|session| {
-            let active = session
-                .get("state")
-                .and_then(Value::as_str)
-                .map(|s| s == "ACTIVE")
-                .unwrap_or(false);
-            let encoders = session.get("encoders").and_then(Value::as_u64).unwrap_or(0);
-            active && encoders > 0
-        })
-        .count()
 }
 
 // ---------------------------------------------------------------- DSP analysis
