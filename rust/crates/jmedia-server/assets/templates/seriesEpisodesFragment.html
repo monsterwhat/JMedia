@@ -1,0 +1,1029 @@
+<div class="series-episodes-container" style="padding: 0.25rem 0;">
+
+    <div class="mb-3" style="margin-left: -0.25rem;">
+        <button class="button is-small is-rounded is-ghost" onclick="window.videoSPA.switchSection('manage', \{type: 'episode'\})" style="gap: 0.4rem; opacity: 0.8;">
+            <span class="icon is-small"><i class="pi pi-arrow-left"></i></span>
+            <span>Back to Shows</span>
+        </button>
+    </div>
+
+    <div class="is-flex is-justify-content-between is-align-items-start mb-3" style="flex-wrap: wrap; gap: 0.75rem;">
+        <div style="min-width: 200px;">
+            <h1 class="title is-3 mb-1" style="font-weight: 700; letter-spacing: -0.02em;">{seriesTitle}</h1>
+            <p class="has-text-grey" style="font-size: 0.9rem;">
+                <span class="icon is-small" style="vertical-align: middle;"><i class="pi pi-video" style="font-size: 0.75rem;"></i></span>
+                <span class="ml-1">{episodes.size()} Episode{#if episodes.size() != 1}s{/if}</span>
+                <span class="mx-2 has-text-grey-lighter">|</span>
+                <span class="icon is-small" style="vertical-align: middle;"><i class="pi pi-th-large" style="font-size: 0.75rem;"></i></span>
+                <span class="ml-1">Series</span>
+            </p>
+        </div>
+
+        <div class="buttons are-small" style="flex-wrap: wrap; gap: 0.3rem;">
+            <button class="button" onclick="openSeriesSettingsModal()" title="Series Settings">
+                <span class="icon"><i class="pi pi-cog"></i></span>
+                <span>Settings</span>
+            </button>
+            <button class="button is-info" onclick="openSeriesRenameModal()" title="Rename Series">
+                <span class="icon"><i class="pi pi-pencil"></i></span>
+                <span>Rename Series</span>
+            </button>
+        </div>
+    </div>
+
+    <hr class="my-3" style="opacity: 0.15;">
+
+    <div class="level is-mobile mb-3" style="background: rgba(255,255,255,0.03); border-radius: 8px; padding: 0.5rem 0.75rem;">
+        <div class="level-left">
+            <div class="buttons are-small">
+                <button class="button is-light" onclick="toggleAllManageEpisodes(true)">Select All</button>
+                <button class="button is-light" onclick="toggleAllManageEpisodes(false)">Clear</button>
+                <button class="button is-warning" onclick="openEpisodeMassRenameModal()">
+                    <span class="icon"><i class="pi pi-tags"></i></span>
+                    <span>Rename Episodes</span>
+                </button>
+                <button class="button is-danger" onclick="collectSelectedAndConvert()" title="Convert selected episodes">
+                    <span class="icon"><i class="pi pi-refresh"></i></span>
+                    <span>Convert</span>
+                </button>
+                <button class="button is-light" title="Re-fetch all artwork from TMDB"
+                        hx-post="/api/video/manage/series/refetch-images"
+                        hx-vals='\{"seriesTitle": "{seriesTitle}"\}'
+                        hx-confirm="Re-fetch all artwork from TMDB for this series? This will download fresh poster, backdrop, logo, and hero images."
+                        hx-swap="none"
+                        hx-on::after-request="if(event.detail.successful) { window.Toast.success('Images refetched successfully!'); htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent('{seriesTitle}'), { target: '#spa-content', swap: 'innerHTML' }); } else { window.Toast.error('Failed to refetch images: ' + event.detail.xhr.responseText); }">
+                    <span class="icon"><i class="pi pi-image"></i></span>
+                    <span>Refetch Images</span>
+                </button>
+            </div>
+        </div>
+        <div class="level-right">
+            <div class="buttons are-small">
+                <span id="manageEpisodeCount" class="tag is-info is-light mr-2">0 of {episodes.size()} selected</span>
+                <button class="button is-ghost" title="Rescan Series folder"
+                        hx-post="/api/video/manage/series/rescan" 
+                        hx-vals='\{"seriesTitle": "{seriesTitle}"\}'
+                        hx-confirm="Rescan the series folder for new episodes?"
+                        hx-on::after-request="if(event.detail.successful) window.Toast.success('Rescan of series folder started!');">
+                    <span class="icon"><i class="pi pi-refresh"></i></span>
+                </button>
+                <button class="button is-ghost" title="Force reload series (delete & re-import)" style="color: #f14668;"
+                        hx-post="/api/video/manage/series/force-refresh" 
+                        hx-vals='\{"seriesTitle": "{seriesTitle}"\}'
+                        hx-confirm="Are you sure you want to delete the series and re-import it? This will remove current metadata and start fresh."
+                        hx-on::after-request="if(event.detail.successful) window.Toast.success('Force reload completed!');">
+                    <span class="icon"><i class="pi pi-exclamation-triangle"></i></span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="table-container" style="max-height: 600px; overflow-y: auto; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06);">
+        <table class="table is-fullwidth is-hoverable" style="font-size:0.85rem;">
+            <thead>
+                <tr>
+                    <th style="width:40px;"><input type="checkbox" id="manageEpisodeSelectAll" onchange="toggleAllManageEpisodes(this.checked)"></th>
+                    <th style="width:70px;">#</th>
+                    <th>Title</th>
+                    <th class="is-hidden-mobile">Path</th>
+                    <th style="width:80px;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {#for video in episodes}
+                <tr class="manage-episode-row" data-id="{video.id}" data-index="{video_index}" style="cursor:pointer;">
+                    <td><input type="checkbox" class="manage-episode-check" data-id="{video.id}"></td>
+                    <td><span class="has-text-grey">{#if video.seasonNumber != null}S{video.seasonNumber}E{video.episodeNumber ?: 0}{#else}{video.contentType ?: 'EXT'}:{video.episodeNumber ?: 0}{/if}</span></td>
+                    <td>{video.episodeTitle ?: video.title ?: video.filename}</td>
+                    <td class="is-size-7 has-text-grey is-hidden-mobile" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{video.path}</td>
+                    <td><div style="display: flex; gap: 4px;">
+                        <button class="button is-small is-info is-rounded" onclick="event.stopPropagation();openEditModal({video.id})" title="Edit Metadata"><i class="pi pi-pencil"></i></button>
+                        {#if video.container != 'mp4'}
+                        <button class="button is-small is-warning is-rounded" onclick="event.stopPropagation();openConvertDialog({video.id})" title="Convert"><i class="pi pi-refresh"></i></button>
+                        {/if}
+                    </div></td>
+                </tr>
+                {/for}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div id="convertModal" class="modal">
+    <div class="modal-background" onclick="closeConvertModal()"></div>
+    <div class="modal-card glass-modal" style="max-width: 480px; width: 95%;">
+        <header class="modal-card-head">
+            <p class="modal-card-title">Convert Video</p>
+            <button class="delete" aria-label="close" onclick="closeConvertModal()"></button>
+        </header>
+        <section class="modal-card-body">
+            <div class="field">
+                <label class="label">Container</label>
+                <div class="control">
+                    <div class="select is-fullwidth">
+                        <select id="convertContainer" onchange="_updateAudioCodecOptions()">
+                            <option value="mp4">MP4</option>
+                            <option value="mkv">MKV (preserve all tracks)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="field">
+                <label class="label">Video Codec</label>
+                <div class="control">
+                    <div class="select is-fullwidth">
+                        <select id="convertVideoCodec">
+                            <!-- Populated dynamically from /api/system/codec-capabilities -->
+                        </select>
+                    </div>
+                </div>
+                <p class="help" id="convertVideoCodecHelp"></p>
+            </div>
+            <div class="field">
+                <label class="label">Audio Codec</label>
+                <div class="control">
+                    <div class="select is-fullwidth">
+                        <select id="convertAudioCodec">
+                            <!-- Populated dynamically based on container -->
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="field">
+                <label class="label">Quality (CRF): <span id="convertCrfValue">23</span></label>
+                <div class="control">
+                    <input id="convertCrf" type="range" min="18" max="28" value="23" class="slider is-fullwidth" oninput="document.getElementById('convertCrfValue').textContent = this.value">
+                </div>
+                <p class="help">Lower = better quality, larger file. 18=visually lossless, 23=default, 28=small file.</p>
+            </div>
+            <div class="field">
+                <label class="label">Speed Preset</label>
+                <div class="control">
+                    <div class="select is-fullwidth">
+                        <select id="convertPreset">
+                            <option value="">Auto (recommended)</option>
+                            <option value="ultrafast">Ultrafast</option>
+                            <option value="superfast">Superfast</option>
+                            <option value="veryfast">Very Fast</option>
+                            <option value="faster">Faster</option>
+                            <option value="fast">Fast</option>
+                            <option value="medium">Medium</option>
+                            <option value="slow">Slow (better quality)</option>
+                            <option value="slower">Slower (even better)</option>
+                            <option value="veryslow">Very Slow (best quality)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="field">
+                <label class="label">Max Resolution</label>
+                <div class="control">
+                    <div class="select is-fullwidth">
+                        <select id="convertMaxHeight">
+                            <option value="0" selected>No limit</option>
+                            <option value="2160">4K (2160p)</option>
+                            <option value="1440">2K (1440p)</option>
+                            <option value="1080">Full HD (1080p)</option>
+                            <option value="720">HD (720p)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="field">
+                <div class="control">
+                    <label class="checkbox">
+                        <input id="convertKeepOriginal" type="checkbox" checked>
+                        Keep the original file (renamed to <code>name.ext.original</code>)
+                    </label>
+                </div>
+            </div>
+        </section>
+        <footer class="modal-card-foot">
+            <button class="button is-primary" onclick="startConvertFromDialog()">Convert</button>
+            <button class="button" onclick="closeConvertModal()">Cancel</button>
+        </footer>
+    </div>
+</div>
+
+<div id="seriesSettingsModal" class="modal">
+    <div class="modal-background" onclick="closeSeriesSettingsModal()"></div>
+    <div class="modal-card glass-modal">
+        <header class="modal-card-head">
+            <p class="modal-card-title">Series Settings: {seriesTitle}</p>
+            <button class="delete" aria-label="close" onclick="closeSeriesSettingsModal()"></button>
+        </header>
+        <section class="modal-card-body">
+            <form id="seriesSettingsForm" hx-post="/api/video/manage/series/update-and-refetch" hx-swap="none">
+                <input type="hidden" name="seriesTitle" value="{seriesTitle}">
+
+                <div class="field">
+                    <label class="label">Series IMDb ID</label>
+                    <div class="control">
+                        <input class="input" type="text" name="showImdbId" value="{showImdbId ?: ''}" placeholder="e.g. tt0096697">
+                    </div>
+                    <p class="help has-text-grey">The IMDb ID for this TV series (e.g. tt0096697 for The Simpsons). Changing this will re-fetch all metadata.</p>
+                </div>
+
+                <div class="field">
+                    <label class="label">TVDB ID</label>
+                    <div class="control">
+                        <input class="input" type="text" name="tvdbId" value="{tvdbId ?: ''}" placeholder="e.g. 76773">
+                    </div>
+                    <p class="help has-text-grey">The TVDB ID for this TV series (e.g. 76773 for The Simpsons). Changing this will re-fetch all metadata.</p>
+                </div>
+
+                <div class="field">
+                    <label class="label">TMDB ID</label>
+                    <div class="control">
+                        <input class="input" type="text" name="tmdbId" value="{tmdbId ?: ''}" placeholder="e.g. 456">
+                    </div>
+                    <p class="help has-text-grey">The TMDB ID for this TV series (e.g. 456 for The Simpsons). Changing this will re-fetch all metadata.</p>
+                </div>
+
+                <div class="field">
+                    <label class="label">Series Poster Path/URL</label>
+                    <div class="control">
+                        <input class="input" type="text" name="posterPath" value="{posterPath ?: ''}" placeholder="/path/to/poster.jpg">
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label class="label">Series Backdrop Path/URL</label>
+                    <div class="control">
+                        <input class="input" type="text" name="backdropPath" value="{backdropPath ?: ''}" placeholder="/path/to/backdrop.jpg">
+                    </div>
+                </div>
+
+                <p class="help has-text-info mt-3">
+                    <i class="pi pi-info-circle mr-1"></i> These changes will be applied to <strong>all</strong> episodes and metadata will be re-fetched.
+                </p>
+
+                <div class="field is-grouped is-justify-content-flex-end mt-5">
+                    <div class="control">
+                        <button type="button" class="button" onclick="closeSeriesSettingsModal()">Cancel</button>
+                    </div>
+                    <div class="control">
+                        <button type="submit" class="button is-primary" id="seriesSettingsSubmitBtn">
+                            <span class="icon"><i class="pi pi-save"></i></span>
+                            <span>Apply to All Episodes</span>
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </section>
+    </div>
+</div>
+
+<div id="seriesRenameModal" class="modal">
+    <div class="modal-background" onclick="closeSeriesRenameModal()"></div>
+    <div class="modal-card glass-modal">
+        <header class="modal-card-head">
+            <p class="modal-card-title">Rename Series</p>
+            <button class="delete" aria-label="close" onclick="closeSeriesRenameModal()"></button>
+        </header>
+        <section class="modal-card-body">
+            <form id="seriesRenameForm" hx-post="/api/video/manage/rename-series" hx-swap="none">
+                <input type="hidden" name="oldTitle" value="{seriesTitle}">
+                <div class="field">
+                    <label class="label">New Series Title</label>
+                    <div class="control">
+                        <input class="input" type="text" name="newTitle" value="{seriesTitle}" required>
+                    </div>
+                </div>
+                <div class="field is-grouped is-justify-content-flex-end mt-5">
+                    <div class="control">
+                        <button type="button" class="button" onclick="closeSeriesRenameModal()">Cancel</button>
+                    </div>
+                    <div class="control">
+                        <button type="submit" class="button is-primary">Save Changes</button>
+                    </div>
+                </div>
+            </form>
+        </section>
+    </div>
+</div>
+
+<div id="episodeMassRenameModal" class="modal">
+    <div class="modal-background" onclick="closeEpisodeMassRenameModal()"></div>
+    <div class="modal-card glass-modal" style="width: 95%; max-width: 1100px;">
+        <header class="modal-card-head">
+            <p class="modal-card-title">Mass Rename Episodes: {seriesTitle}</p>
+            <button class="delete" aria-label="close" onclick="closeEpisodeMassRenameModal()"></button>
+        </header>
+        <section class="modal-card-body">
+            <div class="columns">
+                <div class="column is-4">
+                    <div class="field">
+                        <label class="label">Source for Renaming</label>
+                        <div class="control">
+                            <label class="radio">
+                                <input type="radio" name="renameSource" value="title" checked onchange="previewRenames()">
+                                Current Title
+                            </label>
+                            <label class="radio ml-3">
+                                <input type="radio" name="renameSource" value="filename" onchange="previewRenames()">
+                                Filename
+                            </label>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label class="label">Search / Regex Pattern</label>
+                        <div class="control">
+                            <input class="input" type="text" id="renameRegex" placeholder="e.g. S\d+E\d+\s*-\s*" oninput="previewRenames()">
+                        </div>
+                        <p class="help">Leave empty to use full source as base.</p>
+                    </div>
+                    <div class="field">
+                        <label class="label">Replacement Text</label>
+                        <div class="control">
+                            <input class="input" type="text" id="renameReplacement" placeholder="e.g. New Title" oninput="previewRenames()">
+                        </div>
+                        <p class="help">Can use $1, $2 for regex groups.</p>
+                    </div>
+                    <div class="field mt-5">
+                        <label class="label">Common Presets</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select id="renamePreset" onchange="applyRenamePreset(this.value)">
+                                    <option value="">Custom Pattern...</option>
+                                    <option value="quick_s0e0">quick.name.s0e0</option>
+                                    <option value="sxe">Remove SxxExx (e.g. S01E01 - Title)</option>
+                                    <option value="brackets">Remove Brackets [Info]</option>
+                                    <option value="year">Remove Year (2024)</option>
+                                    <option value="extension">Remove File Extension</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="column is-8">
+                    <div class="is-flex is-justify-content-between is-align-items-center mb-2">
+                        <label class="label mb-0">Episodes Preview</label>
+                        <div class="buttons are-small">
+                            <button class="button" onclick="toggleAllEpisodes(true)">Select All</button>
+                            <button class="button" onclick="toggleAllEpisodes(false)">Select None</button>
+                        </div>
+                    </div>
+                    <div class="table-container" style="max-height: 450px; overflow-y: auto; border-radius: 8px;">
+                        <table class="table is-fullwidth is-narrow is-hoverable">
+                            <thead>
+                                <tr>
+                                    <th style="width: 40px;"></th>
+                                    <th>Original</th>
+                                    <th>New Name (Preview)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="renamePreviewBody">
+                                <!-- Populated by JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="field is-grouped is-justify-content-flex-end mt-5">
+                <div class="control">
+                    <button type="button" class="button" onclick="closeEpisodeMassRenameModal()">Cancel</button>
+                </div>
+                <div class="control">
+                    <button type="button" class="button is-primary" id="applyMassRenameBtn" onclick="applyMassRenames()">Apply Selected Renames</button>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+
+<!-- Edit Modal -->
+
+<div id="editModal" class="modal">
+    <div class="modal-background" onclick="closeEditModal()"></div>
+    <div class="modal-card glass-modal" style="max-width: 650px; width: 95%;">
+        <header class="modal-card-head">
+            <p class="modal-card-title">Edit Metadata</p>
+            <button class="delete" aria-label="close" onclick="closeEditModal()"></button>
+        </header>
+        <section class="modal-card-body" id="editModalBody">
+            <div class="p-4">
+                <div class="skeleton-lines mb-4" style="width: 120px;"><div></div></div>
+                <div class="skeleton-block is-skeleton mb-4" style="height: 2.5em;"></div>
+                <div class="skeleton-lines mb-4" style="width: 80px;"><div></div></div>
+                <div class="skeleton-block is-skeleton mb-4" style="height: 2.5em;"></div>
+                <div class="skeleton-lines mb-4" style="width: 100px;"><div></div></div>
+                <div class="skeleton-block is-skeleton mb-4" style="height: 2.5em;"></div>
+                <div class="is-flex" style="gap: 0.75rem;">
+                    <div class="skeleton-block is-skeleton" style="height: 2.5em; width: 100px;"></div>
+                    <div class="skeleton-block is-skeleton" style="height: 2.5em; width: 100px;"></div>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+
+<style>
+    .manage-episode-row:hover {
+        background: rgba(255,255,255,0.05) !important;
+    }
+    .manage-episode-row.selected {
+        background: rgba(98, 177, 255, 0.1) !important;
+    }
+    .series-episodes-container .table th {
+        border-bottom-width: 2px;
+        border-bottom-color: rgba(255,255,255,0.08);
+        color: rgba(255,255,255,0.6);
+        font-weight: 600;
+        text-transform: uppercase;
+        font-size: 0.7rem;
+        letter-spacing: 0.05em;
+        padding: 0.65rem 0.75rem;
+    }
+    .series-episodes-container .table td {
+        padding: 0.5rem 0.75rem;
+        border-bottom-color: rgba(255,255,255,0.04);
+        color: rgba(255,255,255,0.85);
+    }
+    .series-episodes-container .table tr:last-child td {
+        border-bottom: none;
+    }
+    .series-episodes-container .table thead {
+        background: rgba(255,255,255,0.02);
+    }
+    .series-episodes-container .table {
+        background: transparent;
+    }
+    .series-episodes-container .button.is-ghost {
+        background: transparent;
+        border: none;
+        color: var(--standard-accent, #62b1ff);
+    }
+    .series-episodes-container .button.is-ghost:hover {
+        opacity: 1 !important;
+        background: rgba(255,255,255,0.05);
+    }
+
+</style>
+
+<script>
+    var manageLastClickedIndex = -1;
+
+    function updateManageEpisodeCount() {
+        const checks = document.querySelectorAll('.manage-episode-check:checked');
+        const total = document.querySelectorAll('.manage-episode-check').length;
+        const el = document.getElementById('manageEpisodeCount');
+        if (el) el.textContent = checks.length + ' of ' + total + ' selected';
+        const allCb = document.getElementById('manageEpisodeSelectAll');
+        if (allCb) allCb.checked = checks.length === total && total > 0;
+    }
+
+    function toggleAllManageEpisodes(select) {
+        const checkboxes = document.querySelectorAll('.manage-episode-check');
+        checkboxes.forEach(cb => {
+            cb.checked = select;
+            const row = cb.closest('tr');
+            if (row) row.classList.toggle('selected', select);
+        });
+        updateManageEpisodeCount();
+    }
+
+    function toggleManageEpisodeSelection(id, index) {
+        const rows = document.querySelectorAll('.manage-episode-row');
+
+        if (window.event && window.event.shiftKey && manageLastClickedIndex >= 0 && index >= 0) {
+            const start = Math.min(manageLastClickedIndex, index);
+            const end = Math.max(manageLastClickedIndex, index);
+            for (let i = start; i <= end; i++) {
+                const cb = rows[i]?.querySelector('.manage-episode-check');
+                if (cb) {
+                    cb.checked = true;
+                    rows[i].classList.add('selected');
+                }
+            }
+        } else {
+            const cb = rows[index]?.querySelector('.manage-episode-check');
+            if (cb && index >= 0) {
+                cb.checked = !cb.checked;
+                rows[index].classList.toggle('selected', cb.checked);
+            }
+        }
+
+        manageLastClickedIndex = index;
+        updateManageEpisodeCount();
+    }
+
+    // Delegate clicks on the table body for row selection
+    document.addEventListener('click', function(e) {
+        const row = e.target.closest('.manage-episode-row');
+        if (row) {
+            const cb = row.querySelector('.manage-episode-check');
+            const editBtn = e.target.closest('.button');
+            if (editBtn || e.target.tagName === 'INPUT') return; // let button/checkbox handle themselves
+            const id = parseInt(row.dataset.id);
+            toggleManageEpisodeSelection(id, parseInt(row.dataset.index));
+        }
+    });
+
+    // Also listen for checkbox changes directly
+    document.addEventListener('change', function(e) {
+        if (e.target.classList.contains('manage-episode-check')) {
+            const row = e.target.closest('.manage-episode-row');
+            if (row) row.classList.toggle('selected', e.target.checked);
+            updateManageEpisodeCount();
+        }
+    });
+
+    (function() {
+        try {
+            window.currentSeriesEpisodes = {jsonEpisodes.safe};
+            console.log('[SeriesEpisodes] Loaded ' + (window.currentSeriesEpisodes ? window.currentSeriesEpisodes.length : 0) + ' episodes for {seriesTitle}');
+        } catch(e) {
+            console.error("Failed to parse episodes JSON", e);
+            window.currentSeriesEpisodes = [];
+        }
+    })();
+
+    function openEpisodeMassRenameModal() {
+        // Clear previous preview state to ensure fresh build
+        const body = document.getElementById('renamePreviewBody');
+        if (body) body.innerHTML = '';
+        
+        document.getElementById('episodeMassRenameModal').classList.add('is-active');
+        previewRenames();
+    }
+
+    function closeEpisodeMassRenameModal() {
+        document.getElementById('episodeMassRenameModal').classList.remove('is-active');
+    }
+
+    function toggleAllEpisodes(selected) {
+        const checkboxes = document.querySelectorAll('.episode-rename-check');
+        checkboxes.forEach(cb => cb.checked = selected);
+    }
+
+    function applyRenamePreset(preset) {
+        const regexInput = document.getElementById('renameRegex');
+        const replacementInput = document.getElementById('renameReplacement');
+        
+        switch(preset) {
+            case 'quick_s0e0':
+                regexInput.value = '[.\\s_-]+[.\\d].*$';
+                replacementInput.value = '';
+                break;
+            case 'sxe':
+                regexInput.value = '^[Ss]\\d+[Ee]\\d+\\s*-\\s*';
+                replacementInput.value = '';
+                break;
+            case 'brackets':
+                regexInput.value = '\\[.*?\\]';
+                replacementInput.value = '';
+                break;
+            case 'year':
+                regexInput.value = '\\s*\\(\\d{4}\\)\\s*';
+                replacementInput.value = '';
+                break;
+            case 'extension':
+                regexInput.value = '\\.[^.]+$';
+                replacementInput.value = '';
+                break;
+        }
+        previewRenames();
+    }
+
+    function previewRenames() {
+        const sourceEl = document.querySelector('input[name="renameSource"]:checked');
+        const regexInput = document.getElementById('renameRegex');
+        const replacementInput = document.getElementById('renameReplacement');
+        const body = document.getElementById('renamePreviewBody');
+        
+        if (!sourceEl || !regexInput || !replacementInput || !body) {
+            console.error('[MassRename] Missing elements:', { sourceEl, regexInput, replacementInput, body });
+            return;
+        }
+        
+        const source = sourceEl.value;
+        const regexStr = regexInput.value;
+        const replacement = replacementInput.value;
+        
+        const episodes = window.currentSeriesEpisodes || [];
+        
+        // Ensure we have rows built
+        if (body.children.length === 0 && episodes.length > 0) {
+            episodes.forEach(ep => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = '<td><input type="checkbox" class="episode-rename-check" data-id="' + ep.id + '" checked></td>' +
+                               '<td class="original-cell is-size-7" style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></td>' +
+                               '<td class="preview-cell has-text-info is-size-7" style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></td>';
+                body.appendChild(tr);
+            });
+        }
+
+        let regex = null;
+        if (regexStr) {
+            try {
+                regex = new RegExp(regexStr, 'g');
+                regexInput.classList.remove('is-danger');
+            } catch(e) {
+                regexInput.classList.add('is-danger');
+            }
+        }
+
+        const rows = body.querySelectorAll('tr');
+        if (rows.length === 0) {
+            console.warn('[MassRename] No rows to update');
+            return;
+        }
+
+        episodes.forEach((ep, index) => {
+            if (index >= rows.length) return;
+            
+            const originalValue = source === 'filename' ? ep.filename : (ep.episodeTitle || ep.title || ep.filename || 'Unknown');
+            let newValue = originalValue;
+            
+            try {
+                if (regex) {
+                    newValue = originalValue.replace(regex, replacement);
+                } else if (replacement && !regexStr) {
+                    newValue = replacement;
+                }
+            } catch (e) {
+                console.error('[MassRename] Error during replacement:', e);
+            }
+            
+            const row = rows[index];
+            const originalCell = row.querySelector('.original-cell');
+            const previewCell = row.querySelector('.preview-cell');
+            
+            if (originalCell) {
+                originalCell.innerText = originalValue;
+                originalCell.title = originalValue;
+            }
+            if (previewCell) {
+                previewCell.innerText = newValue;
+                previewCell.title = newValue;
+                row.dataset.newName = newValue;
+            }
+        });
+    }
+
+    async function applyMassRenames() {
+        const btn = document.getElementById('applyMassRenameBtn');
+        const selected = [];
+        const rows = document.querySelectorAll('#renamePreviewBody tr');
+        
+        rows.forEach(row => {
+            const cb = row.querySelector('.episode-rename-check');
+            if (cb && cb.checked) {
+                selected.push({
+                    id: parseInt(cb.dataset.id),
+                    newTitle: row.dataset.newName
+                });
+            }
+        });
+
+        if (selected.length === 0) {
+            window.Toast.warning("No episodes selected for renaming");
+            return;
+        }
+
+        btn.classList.add('is-loading');
+        try {
+            const response = await fetch('/api/video/manage/mass-rename-episodes', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(selected)
+            });
+            
+            if (response.ok) {
+                window.Toast.success("Episodes renamed successfully!");
+                closeEpisodeMassRenameModal();
+                // Refresh series view
+                htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent('{seriesTitle}'), {
+                    target: '#spa-content',
+                    swap: 'innerHTML'
+                });
+            } else {
+                const text = await response.text();
+                window.Toast.error("Failed to rename episodes: " + text);
+            }
+        } catch(e) {
+            console.error(e);
+            window.Toast.error("Error applying renames");
+        } finally {
+            btn.classList.remove('is-loading');
+        }
+    }
+
+    function openEditModal(id) {
+        const modal = document.getElementById('editModal');
+        modal.classList.add('is-active');
+        
+        htmx.ajax('GET', '/api/video/manage/edit/' + id, {
+            target: '#editModalBody',
+            swap: 'innerHTML'
+        });
+    }
+
+    var _convertVideoIds = [];
+    var _convertIsBatch = false;
+
+    var _mp4AudioCodecs = [
+        { value: 'aac', label: 'AAC (recommended)' },
+        { value: 'ac3', label: 'AC3 (Dolby Digital)' },
+        { value: 'eac3', label: 'EAC3 (Dolby Digital Plus)' },
+        { value: 'mp3', label: 'MP3' },
+        { value: 'copy', label: 'Copy (no re-encode)' }
+    ];
+    var _mkvAudioCodecs = [
+        { value: 'aac', label: 'AAC (recommended)' },
+        { value: 'opus', label: 'Opus (best quality/bitrate)' },
+        { value: 'vorbis', label: 'Vorbis (open source)' },
+        { value: 'flac', label: 'FLAC (lossless)' },
+        { value: 'ac3', label: 'AC3 (Dolby Digital)' },
+        { value: 'eac3', label: 'EAC3 (Dolby Digital Plus)' },
+        { value: 'mp3', label: 'MP3' },
+        { value: 'copy', label: 'Copy (no re-encode)' }
+    ];
+
+    function _updateAudioCodecOptions() {
+        var container = document.getElementById('convertContainer').value;
+        var select = document.getElementById('convertAudioCodec');
+        var codecs = container === 'mkv' ? _mkvAudioCodecs : _mp4AudioCodecs;
+        var prev = select.value;
+        select.innerHTML = '';
+        for (var i = 0; i < codecs.length; i++) {
+            var opt = document.createElement('option');
+            opt.value = codecs[i].value;
+            opt.textContent = codecs[i].label;
+            select.appendChild(opt);
+        }
+        for (var j = 0; j < select.options.length; j++) {
+            if (select.options[j].value === prev) { select.value = prev; break; }
+        }
+    }
+
+    async function openConvertDialog(videoId) {
+        _convertVideoIds = [videoId];
+        _convertIsBatch = false;
+        await _initConvertDialog();
+    }
+
+    async function openBatchConvertDialog(videoIds) {
+        _convertVideoIds = videoIds;
+        _convertIsBatch = true;
+        await _initConvertDialog();
+    }
+
+    async function _initConvertDialog() {
+        try {
+            const resp = await fetch('/api/system/codec-capabilities');
+            const data = await resp.json();
+            const caps = data.data || data;
+
+            const select = document.getElementById('convertVideoCodec');
+            select.innerHTML = '';
+
+            for (const [codec, capabilities] of Object.entries(caps)) {
+                if (!capabilities || capabilities.length === 0) continue;
+                const group = document.createElement('optgroup');
+                group.label = codec.toUpperCase();
+                for (const cap of capabilities) {
+                    const opt = document.createElement('option');
+                    opt.value = cap.encoder;
+                    const hwLabel = cap.hardware ? ' (HW)' : ' (SW)';
+                    opt.textContent = cap.encoder + hwLabel;
+                    group.appendChild(opt);
+                }
+                select.appendChild(group);
+            }
+        } catch (e) {
+            console.error('Failed to load codec capabilities:', e);
+            document.getElementById('convertVideoCodec').innerHTML = `
+                <option value="libx264">libx264 (SW)</option>
+                <option value="libx265">libx265 (SW)</option>
+                <option value="libsvtav1">libsvtav1 (SW)</option>
+            `;
+        }
+
+        _updateAudioCodecOptions();
+        document.getElementById('convertModal').classList.add('is-active');
+    }
+
+    function closeConvertModal() {
+        document.getElementById('convertModal').classList.remove('is-active');
+    }
+
+    async function startConvertFromDialog() {
+        const options = {
+            targetCodec: _deriveCodecFromEncoder(document.getElementById('convertVideoCodec').value),
+            targetContainer: document.getElementById('convertContainer').value,
+            targetAudioCodec: document.getElementById('convertAudioCodec').value,
+            crf: parseInt(document.getElementById('convertCrf').value),
+            preset: document.getElementById('convertPreset').value || null,
+            maxHeight: parseInt(document.getElementById('convertMaxHeight').value),
+            keepOriginal: document.getElementById('convertKeepOriginal').checked
+        };
+
+        closeConvertModal();
+
+        if (_convertIsBatch) {
+            await _startBatchConvertWithOpts(_convertVideoIds, options);
+        } else {
+            await _startSingleConvertWithOpts(_convertVideoIds[0], options);
+        }
+    }
+
+    function _deriveCodecFromEncoder(encoder) {
+        if (encoder.startsWith('h264')) return 'h264';
+        if (encoder.startsWith('hevc') || encoder === 'libx265') return 'hevc';
+        if (encoder.startsWith('av1') || encoder === 'libsvtav1') return 'av1';
+        return 'h264';
+    }
+
+    async function _startSingleConvertWithOpts(videoId, options) {
+        try {
+            const resp = await fetch('/api/video/manage/convert/' + videoId, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(options)
+            });
+            if (!resp.ok) {
+                const err = await resp.text();
+                window.Toast.error('Convert failed: ' + (err.error || err));
+                return;
+            }
+            const data = await resp.json();
+            const jobId = data.jobId;
+            if (!jobId) { window.Toast.error('No job ID returned'); return; }
+
+            window.Toast.progress('Starting conversion...', 0);
+            const pollInterval = setInterval(async () => {
+                try {
+                    const statusResp = await fetch('/api/video/manage/convert/status/' + jobId);
+                    if (!statusResp.ok) { clearInterval(pollInterval); return; }
+                    const status = await statusResp.json();
+                    window.Toast.progress(status.message || 'Converting...', status.progressPercent || 0);
+                    if (status.status === 'COMPLETED') {
+                        clearInterval(pollInterval);
+                        window.Toast.progress('Conversion completed!', 100);
+                        _refreshCurrentView();
+                    } else if (status.status === 'FAILED') {
+                        clearInterval(pollInterval);
+                        window.Toast.hideToast('scan-progress-toast');
+                        window.Toast.error('Conversion failed: ' + (status.errorMessage || 'Unknown error'));
+                    }
+                } catch (e) { console.error('Poll error:', e); }
+            }, 2000);
+            setTimeout(() => clearInterval(pollInterval), 3600000);
+        } catch (e) {
+            window.Toast.error('Error starting conversion: ' + e.message);
+        }
+    }
+
+    async function _startBatchConvertWithOpts(videoIds, options) {
+        try {
+            const resp = await fetch('/api/video/manage/convert/batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ videoIds: videoIds, options: options })
+            });
+            if (!resp.ok) {
+                const err = await resp.text();
+                window.Toast.error('Batch convert failed: ' + (err.error || err));
+                return;
+            }
+            const data = await resp.json();
+            const batchId = data.batchId;
+            if (!batchId) { window.Toast.error('No batch ID returned'); return; }
+
+            const total = data.total || videoIds.length;
+            window.Toast.progress('Converting 0 of ' + total + ' episodes...', 0);
+
+            const pollInterval = setInterval(async () => {
+                try {
+                    const statusResp = await fetch('/api/video/manage/convert/batch/status/' + batchId);
+                    if (!statusResp.ok) { clearInterval(pollInterval); return; }
+                    const status = await statusResp.json();
+                    const processed = (status.completed || 0) + (status.failed || 0);
+                    const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+                    window.Toast.progress('Converted ' + processed + ' of ' + total + ' episodes...', pct);
+                    if (!status.active || status.remaining <= 0) {
+                        clearInterval(pollInterval);
+                        window.Toast.hideToast('scan-progress-toast');
+                        if (status.failed > 0 && status.completed > 0) {
+                            window.Toast.success('Conversion complete: ' + status.completed + ' done, ' + status.failed + ' failed.');
+                        } else if (status.failed > 0) {
+                            window.Toast.error('All ' + status.failed + ' conversions failed.');
+                        } else {
+                            window.Toast.progress('All ' + status.completed + ' episodes converted!', 100);
+                        }
+                        _refreshCurrentView();
+                    }
+                } catch (e) { console.error('Batch poll error:', e); }
+            }, 2000);
+            setTimeout(() => clearInterval(pollInterval), 7200000);
+        } catch (e) {
+            window.Toast.error('Error starting batch conversion: ' + e.message);
+        }
+    }
+
+    function _refreshCurrentView() {
+        if (typeof seriesTitle !== 'undefined') {
+            htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent('{seriesTitle}'), {
+                target: '#spa-content', swap: 'innerHTML'
+            });
+        } else {
+            htmx.ajax('GET', '/api/video/manage', {
+                target: '#spa-content', swap: 'innerHTML'
+            });
+        }
+    }
+
+    function collectSelectedAndConvert() {
+        const checks = document.querySelectorAll('.manage-episode-check:checked');
+        if (checks.length === 0) {
+            const rows = document.querySelectorAll('.manage-episode-row');
+            const convertibleIds = [];
+            rows.forEach(function(row) {
+                const btn = row.querySelector('button[title="Convert"]');
+                if (btn) convertibleIds.push(parseInt(row.dataset.id));
+            });
+            if (convertibleIds.length === 0) {
+                window.Toast.info('All episodes are already MP4.');
+                return;
+            }
+            openBatchConvertDialog(convertibleIds);
+        } else {
+            const ids = Array.from(checks).map(function(cb) { return parseInt(cb.dataset.id); });
+            openBatchConvertDialog(ids);
+        }
+    }
+    
+    function closeEditModal() {
+        document.getElementById('editModal').classList.remove('is-active');
+    }
+
+    function openSeriesSettingsModal() {
+        document.getElementById('seriesSettingsModal').classList.add('is-active');
+    }
+
+    function closeSeriesSettingsModal() {
+        document.getElementById('seriesSettingsModal').classList.remove('is-active');
+    }
+
+    function openSeriesRenameModal() {
+        document.getElementById('seriesRenameModal').classList.add('is-active');
+    }
+
+    function closeSeriesRenameModal() {
+        document.getElementById('seriesRenameModal').classList.remove('is-active');
+    }
+
+    document.addEventListener('htmx:afterRequest', function(evt) {
+        if (evt.detail.successful && evt.detail.pathInfo.requestPath.includes('/update/')) {
+            window.Toast.success("Metadata saved!");
+            closeEditModal();
+            // Refresh series view using the API path, not the browser URL
+            htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent('{seriesTitle}'), {
+                target: '#spa-content',
+                swap: 'innerHTML'
+            });
+        }
+    });
+
+    document.getElementById('seriesSettingsForm').addEventListener('htmx:beforeRequest', function(evt) {
+        const btn = document.getElementById('seriesSettingsSubmitBtn');
+        if (btn) {
+            btn.classList.add('is-loading');
+            btn.disabled = true;
+        }
+    });
+
+    document.getElementById('seriesSettingsForm').addEventListener('htmx:afterRequest', function(evt) {
+        const btn = document.getElementById('seriesSettingsSubmitBtn');
+        if (btn) {
+            btn.classList.remove('is-loading');
+            btn.disabled = false;
+        }
+        if (evt.detail.successful) {
+            window.Toast.success("Series settings updated! Metadata re-fetch queued in background.");
+            closeSeriesSettingsModal();
+            htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent('{seriesTitle}'), {
+                target: '#spa-content',
+                swap: 'innerHTML'
+            });
+        } else {
+            window.Toast.error("Failed to update series: " + (evt.detail.xhr.responseText || "Unknown error"));
+        }
+    });
+
+    document.getElementById('seriesRenameForm').addEventListener('htmx:afterRequest', function(evt) {
+        if (evt.detail.successful) {
+            window.Toast.success("Series renamed successfully!");
+            closeSeriesRenameModal();
+            // Refresh the current series view with the NEW title
+            const newTitle = document.querySelector('#seriesRenameForm [name="newTitle"]').value;
+            htmx.ajax('GET', '/api/video/manage/series/' + encodeURIComponent(newTitle), {
+                target: '#spa-content',
+                swap: 'innerHTML'
+            });
+        }
+    });
+</script>

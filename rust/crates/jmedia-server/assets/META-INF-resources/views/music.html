@@ -1,0 +1,209 @@
+<main class="standard-content">
+    <div class="music-main-wrapper" id="musicContentArea">
+        <nav id="breadcrumb-nav" class="breadcrumb is-small is-centered has-arrow-separator" aria-label="breadcrumbs" style="display: none; margin-bottom: 0; align-items: center;">
+            <ul id="breadcrumb-list"></ul>
+        </nav>
+        <!-- Music Library Search -->
+        <div id="mobileMusicSearchContainer" class="field has-addons m-2">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search songs..."
+                       id="musicSearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="musicSearchClearBtn">
+                    Clear
+                </button>
+            </div>
+            <div class="control">
+                <button class="button is-small is-success is-rounded" id="musicPlayAllBtn"
+                        style="display:none;" title="Play all songs in this playlist"
+                        onclick="window.playCurrentPlaylist()">
+                    <i class="pi pi-play"></i>
+                    <span>Play All</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Queue Search -->
+        <div id="mobileQueueSearchContainer" class="field has-addons mb-3 is-hidden">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search queue..."
+                       id="queueSearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="queueSearchClearBtn">
+                    Clear
+                </button>
+            </div>
+            <div class="control">
+                <button class="button is-small is-danger is-rounded" id="clearQueueBtn"
+                        title="Remove every song from the queue">
+                    Clear All
+                </button>
+            </div>
+        </div>
+
+        <!-- History Search -->
+        <div id="mobileHistorySearchContainer" class="field has-addons mb-3 is-hidden">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search history..."
+                       id="historySearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="historySearchClearBtn">
+                    Clear
+                </button>
+            </div>
+        </div>
+
+        <!-- Album Search -->
+        <div id="mobileAlbumSearchContainer" class="field has-addons mb-3 is-hidden">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search albums..."
+                       id="albumSearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="albumSearchClearBtn">
+                    Clear
+                </button>
+            </div>
+        </div>
+
+        <!-- Genre Search -->
+        <div id="mobileGenreSearchContainer" class="field has-addons mb-3 is-hidden">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search genres..."
+                       id="genreSearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="genreSearchClearBtn">
+                    Clear
+                </button>
+            </div>
+        </div>
+
+        <div id="mobileGenreViewToggle" class="genre-view-toggle is-hidden">
+            <button type="button" class="genre-view-btn is-active" data-genre-view="all">All genres</button>
+            <button type="button" class="genre-view-btn" data-genre-view="grouped">Grouped</button>
+        </div>
+
+        <!-- Playlist Search -->
+        <div id="mobilePlaylistSearchContainer" class="field has-addons mb-3 is-hidden">
+            <div class="control is-expanded">
+                <input class="input is-small is-rounded" type="text" placeholder="Search playlists..."
+                       id="playlistSearchInput">
+            </div>
+            <div class="control">
+                <button class="button is-small is-info is-rounded" id="playlistSearchClearBtn">
+                    Clear
+                </button>
+            </div>
+        </div>
+
+        <div id="mobileSongList" class="mobile-song-list">
+            <div class="skeleton-shell">
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:60px;"><div></div></div></div>
+            </div>
+        </div>
+        <div id="mobileAlbumContent" class="is-hidden">
+            <div class="skeleton-shell" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:1rem;padding:1rem;">
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+                <div><div class="skeleton-block" style="aspect-ratio:1;border-radius:8px;"></div><div class="skeleton-lines mt-2"><div></div><div></div></div></div>
+            </div>
+        </div>
+        <div id="mobileGenreContent" class="is-hidden">
+            <div class="skeleton-shell is-flex" style="flex-wrap:wrap;gap:0.75rem;padding:1rem;">
+                <div class="skeleton-block" style="width:130px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:100px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:150px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:110px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:140px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:120px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:90px;height:48px;border-radius:24px;"></div>
+                <div class="skeleton-block" style="width:160px;height:48px;border-radius:24px;"></div>
+            </div>
+        </div>
+        <div id="mobileGenreGroupedContent" class="is-hidden"></div>
+        <div id="mobileGenreFamilyContent" class="is-hidden"></div>
+        <div id="mobilePlaylistContent" class="is-hidden">
+            <div class="skeleton-shell">
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:4px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div></div>
+            </div>
+        </div>
+        <div id="mobileQueueContent" class="is-hidden">
+            <div class="skeleton-shell">
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+            </div>
+        </div>
+        <div id="mobileHistoryContent" class="is-hidden">
+            <div class="skeleton-shell">
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+                <div class="is-flex is-align-items-center px-3 py-2" style="gap:0.75rem;height:3.5rem;"><div class="card is-skeleton" style="width:48px;height:48px;border-radius:6px;flex-shrink:0;"></div><div class="skeleton-lines" style="flex:1;"><div></div><div></div></div><div class="skeleton-lines" style="width:80px;"><div></div></div></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Context Menus (Music specific) -->
+    <div id="customContextMenu" class="context-menu">
+        <div class="context-menu-item" data-action="queue">Queue Song</div>
+        <div class="context-menu-item" data-action="queue-similar">Queue Similar</div>
+        <div class="context-menu-item has-submenu" data-action="playlist">
+            Add to Playlist
+            <div class="submenu" id="playlistSubMenu"></div>
+        </div>
+        <div class="context-menu-item" data-action="rescan">Re-Scan</div>
+        <div class="context-menu-item" data-action="enrich">Update Metadata</div>
+        <div class="context-menu-item has-text-danger" data-action="delete">Delete Song</div>
+    </div>
+
+    <div id="mobileContextMenu" class="mobile-context-menu" style="display: none;">
+        <ul class="mobile-context-list">
+            <li data-action="queue" data-targets="song"><i class="pi pi-plus"></i> Queue Song</li>
+            <li data-action="queue-similar" data-targets="song"><i class="pi pi-shuffle"></i> Queue Similar</li>
+            <li data-action="enrich" data-targets="song"><i class="pi pi-refresh"></i> Update Metadata</li>
+            <li data-action="playlist" data-targets="song"><i class="pi pi-folder-plus"></i> Add to Playlist</li>
+            <li data-action="remove-from-playlist" data-targets="song"><i class="pi pi-folder-minus"></i> Remove from Playlist</li>
+            <li data-action="move" data-targets="song album playlist"><i class="pi pi-arrow-right"></i> Move / Add to&hellip;</li>
+            <li data-action="rescan" data-targets="song"><i class="pi pi-sync"></i> Re-Scan</li>
+            <li data-action="delete" data-targets="song"><i class="pi pi-trash"></i> Delete Song</li>
+            <li data-action="play-album" data-targets="album"><i class="pi pi-play"></i> Play Album</li>
+            <li data-action="queue-album" data-targets="album"><i class="pi pi-plus"></i> Queue Album</li>
+            <li data-action="playlist-album" data-targets="album"><i class="pi pi-folder-plus"></i> Add Album to Playlist</li>
+            <li data-action="play-genre" data-targets="genre"><i class="pi pi-play"></i> Play Genre</li>
+            <li data-action="queue-genre" data-targets="genre"><i class="pi pi-plus"></i> Queue Genre</li>
+            <li data-action="playlist-genre" data-targets="genre"><i class="pi pi-folder-plus"></i> Add Genre to Playlist</li>
+            <li data-action="play-playlist" data-targets="playlist"><i class="pi pi-play"></i> Play Playlist</li>
+            <li data-action="queue-playlist" data-targets="playlist"><i class="pi pi-plus"></i> Queue Playlist</li>
+        </ul>
+        <div class="mobile-context-backdrop"></div>
+    </div>
+</main>

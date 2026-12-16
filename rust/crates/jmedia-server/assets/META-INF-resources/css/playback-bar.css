@@ -1,0 +1,218 @@
+/* Thicker Playback Bar */
+#musicProgressBar {
+    -webkit-appearance: none; /* Override default appearance */
+    width: 100%; /* Ensure it takes full width */
+    height: 10px; /* Overall height of the range input */
+    background: transparent; /* Make background transparent */
+}
+
+/* Track styling for Webkit (Chrome, Safari) */
+#musicProgressBar::-webkit-slider-runnable-track {
+    width: 100%;
+    height: 10px; /* Thickness of the track */
+    cursor: pointer;
+    background: linear-gradient(to right, #3298dc var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Blue for light mode */
+    border-radius: 5px; /* Adjust border-radius for new thickness */
+}
+
+/* Dark mode track styling for Webkit */
+html[data-theme="dark"] #musicProgressBar::-webkit-slider-runnable-track {
+    background: linear-gradient(to right, #48c78e var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Green for dark mode */
+}
+
+/* Thumb styling for Webkit */
+#musicProgressBar::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    border: none;
+    height: 20px; /* Size of the thumb */
+    width: 20px; /* Size of the thumb */
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+    margin-top: -5px; /* Center the thumb vertically on the track */
+}
+
+/* Dark mode thumb styling for Webkit */
+html[data-theme="dark"] #musicProgressBar::-webkit-slider-thumb {
+    background: #48c78e; /* Green for dark mode */
+}
+
+/* Track styling for Firefox */
+#musicProgressBar::-moz-range-track {
+    width: 100%;
+    height: 10px;
+    cursor: pointer;
+    background: linear-gradient(to right, #3298dc var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Blue for light mode */
+    border-radius: 5px;
+}
+
+/* Dark mode track styling for Firefox */
+html[data-theme="dark"] #musicProgressBar::-moz-range-track {
+    background: linear-gradient(to right, #48c78e var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Green for dark mode */
+}
+
+/* Thumb styling for Firefox */
+#musicProgressBar::-moz-range-thumb {
+    border: none;
+    height: 20px;
+    width: 20px;
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+}
+
+/* Dark mode thumb styling for Firefox */
+html[data-theme="dark"] #musicProgressBar::-moz-range-thumb {
+    background: #48c78e; /* Green for dark mode */
+}
+
+/* Track styling for IE/Edge */
+#musicProgressBar::-ms-track {
+    width: 100%;
+    height: 10px;
+    cursor: pointer;
+    background: transparent; /* IE needs this to be transparent */
+    border-color: transparent;
+    color: transparent;
+}
+
+#musicProgressBar::-ms-fill-lower {
+    background: #3298dc; /* Filled part - Blue for light mode */
+    border-radius: 5px;
+}
+
+/* Dark mode IE/Edge fill styling */
+html[data-theme="dark"] #musicProgressBar::-ms-fill-lower {
+    background: #48c78e; /* Filled part - Green for dark mode */
+}
+
+#musicProgressBar::-ms-fill-upper {
+    background: #dbdbdb; /* Unfilled part */
+    border-radius: 5px;
+}
+
+/* Thumb styling for IE/Edge */
+#musicProgressBar::-ms-thumb {
+    height: 20px;
+    width: 20px;
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+    margin-top: 0; /* IE centers thumb automatically */
+}
+
+/* Dark mode thumb styling for IE/Edge */
+html[data-theme="dark"] #musicProgressBar::-ms-thumb {
+    background: #48c78e; /* Green for dark mode */
+}
+
+/* Thicker Volume Bar */
+#musicVolumeProgressBar {
+    -webkit-appearance: none; /* Override default appearance */
+    width: 100%; /* Ensure it takes full width */
+    height: 10px; /* Overall height of the range input */
+    background: transparent !important; /* Make background transparent */
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+}
+
+/* Track styling for Webkit (Chrome, Safari) */
+#musicVolumeProgressBar::-webkit-slider-runnable-track {
+    width: 100%;
+    height: 10px; /* Thickness of the track */
+    cursor: pointer;
+    background: linear-gradient(to right, #3298dc var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Blue for light mode */
+    border-radius: 5px; /* Adjust border-radius for new thickness */
+}
+
+/* Dark mode track styling for Webkit */
+html[data-theme="dark"] #musicVolumeProgressBar::-webkit-slider-runnable-track {
+    background: linear-gradient(to right, #48c78e var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Green for dark mode */
+}
+
+/* Thumb styling for Webkit */
+#musicVolumeProgressBar::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    border: none;
+    height: 20px; /* Size of the thumb */
+    width: 20px; /* Size of the thumb */
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+    margin-top: -5px; /* Center the thumb vertically on the track */
+}
+
+/* Dark mode thumb styling for Webkit */
+html[data-theme="dark"] #musicVolumeProgressBar::-webkit-slider-thumb {
+    background: #48c78e; /* Green for dark mode */
+}
+
+/* Track styling for Firefox */
+#musicVolumeProgressBar::-moz-range-track {
+    width: 100%;
+    height: 10px;
+    cursor: pointer;
+    background: linear-gradient(to right, #3298dc var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Blue for light mode */
+    border-radius: 5px;
+}
+
+/* Dark mode track styling for Firefox */
+html[data-theme="dark"] #musicVolumeProgressBar::-moz-range-track {
+    background: linear-gradient(to right, #48c78e var(--progress-value, 0%), #dbdbdb var(--progress-value, 0%)); /* Dynamic gradient - Green for dark mode */
+}
+
+/* Thumb styling for Firefox */
+#musicVolumeProgressBar::-moz-range-thumb {
+    border: none;
+    height: 20px;
+    width: 20px;
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+}
+
+/* Dark mode thumb styling for Firefox */
+html[data-theme="dark"] #musicVolumeProgressBar::-moz-range-thumb {
+    background: #48c78e; /* Green for dark mode */
+}
+
+/* Track styling for IE/Edge */
+#musicVolumeProgressBar::-ms-track {
+    width: 100%;
+    height: 10px;
+    cursor: pointer;
+    background: transparent; /* IE needs this to be transparent */
+    border-color: transparent;
+    color: transparent;
+}
+
+#musicVolumeProgressBar::-ms-fill-lower {
+    background: #3298dc; /* Filled part - Blue for light mode */
+    border-radius: 5px;
+}
+
+/* Dark mode IE/Edge fill styling */
+html[data-theme="dark"] #musicVolumeProgressBar::-ms-fill-lower {
+    background: #48c78e; /* Filled part - Green for dark mode */
+}
+
+#musicVolumeProgressBar::-ms-fill-upper {
+    background: #dbdbdb; /* Unfilled part */
+    border-radius: 5px;
+}
+
+/* Thumb styling for IE/Edge */
+#musicVolumeProgressBar::-ms-thumb {
+    height: 20px;
+    width: 20px;
+    border-radius: 50%;
+    background: #3298dc; /* Blue for light mode */
+    cursor: pointer;
+    margin-top: 0; /* IE centers thumb automatically */
+}
+
+/* Dark mode thumb styling for IE/Edge */
+html[data-theme="dark"] #musicVolumeProgressBar::-ms-thumb {
+    background: #48c78e; /* Green for dark mode */
+}

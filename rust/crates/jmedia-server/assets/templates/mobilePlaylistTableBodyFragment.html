@@ -1,0 +1,47 @@
+{#if songs.isEmpty}
+    <div class="empty-state-container" style="grid-column: 1 / -1; width: 100%;">
+        <i class="pi pi-search-minus empty-state-icon"></i>
+        {#if letter}
+            <p class="empty-state-text">No songs starting with &ldquo;{letter}&rdquo;.</p>
+        {#else if search}
+            <p class="empty-state-text">Nothing matches &ldquo;{search}&rdquo;.</p>
+        {#else if playlistId == 0}
+            <p class="empty-state-text">No songs found in your library.</p>
+            <a href="/settings" class="button is-success is-outlined">
+                <i class="pi pi-plus-circle mr-2"></i> Import Music
+            </a>
+        {#else}
+            <p class="empty-state-text">This playlist is empty.</p>
+            <button class="button is-success is-outlined" onclick="loadMobilePlaylistSongs(0)">
+                <i class="pi pi-play-circle mr-2"></i> Add Songs from Library
+            </button>
+        {/if}
+    </div>
+{#else}
+    {#for s in songs}
+    <div class="mobile-song-item{#if s.isFlac} is-flac{/if}" data-song-id="{s.id}" 
+         data-playlist-id="{playlistId}"
+         data-album-id="{s.albumId}"
+         style="cursor: pointer; --i: {s_index};">
+        <!-- Smaller artwork -->
+        <div class="mobile-song-artwork">
+            <img src="/api/music/stream/artwork/{s.id}" loading="lazy" alt="Artwork" class="is-skeleton" onload="this.classList.remove('is-skeleton')" onerror="this.onerror=null; this.src='/logo.png'; this.alt=''; this.classList.remove('is-skeleton')">
+        </div>
+        <div class="mobile-song-info">
+            <div class="mobile-song-title">{s.title ?: "Unknown Title"}</div>
+            <div class="mobile-song-artist">{s.artist ?: "Unknown Artist"}</div>
+        </div>
+    </div>
+    {/for}
+
+    {#if hasMore}
+    <div class="scroll-sentinel"
+         hx-get="/api/music/ui/mobile-tbody-more/{profileId}/{playlistId}?page={nextPage}&limit={limit}{#if search}&search={search}{/if}{#if sortBy}&sortBy={sortBy}{/if}{#if sortDirection}&sortDirection={sortDirection}{/if}{#if letter}&letter={letter}{/if}"
+         hx-trigger="intersect once"
+         hx-swap="outerHTML">
+        <span class="htmx-indicator scroll-loader"><span class="skeleton-scroll-loader"></span></span>
+    </div>
+    {#else}
+    <div class="scroll-end">— end —</div>
+    {/if}
+{/if}

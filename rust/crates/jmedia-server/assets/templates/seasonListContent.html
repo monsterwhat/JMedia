@@ -1,0 +1,279 @@
+<script>
+    (function() {
+        videoSPA.backDestination = { section: 'shows', params: {} };
+    })();
+</script>
+
+<div class="series-hero" style="background-image: linear-gradient(to bottom, rgba(0,0,0,0.2), rgba(10,10,10,1)), url('{#if sampleVideo}/api/video/hero/{sampleVideo.id}{/if}'); margin: 0 2rem 2rem 2rem; border-radius: 16px; height: 45vh; box-shadow: 0 10px 30px rgba(0,0,0,0.5); background-color: #1a1a1a;">
+    <div class="series-hero-content">
+        <div class="mb-2" onclick="videoSPA.goBack()" style="cursor: pointer; display: inline-block; color: rgba(255,255,255,0.6); font-weight: 700; text-transform: uppercase; letter-spacing: 2px; font-size: 0.8rem; transition: color 0.2s;" onmouseover="this.style.color='white'" onmouseout="this.style.color='rgba(255,255,255,0.6)'">
+            <i class="pi pi-chevron-left mr-1" style="font-size: 0.7rem;"></i> TV Shows
+        </div>
+
+        {#if sampleVideo}
+        <img class="series-hero-logo mb-4" 
+             src="/api/video/logo/{sampleVideo.id}" 
+             alt="{seriesTitle}"
+             {#if lastPlayedVideo}onclick="window.selectItem({lastPlayedVideo.id}, 'play')"{/if}
+             style="cursor: pointer; max-width: 288px; max-height: 80px; object-fit: contain; display: block;"
+             title="{lastPlayedVideo ? 'Play / Resume ' + (lastPlayedVideo.episodeTitle ?: lastPlayedVideo.title) : ''}"
+             onerror="this.style.display='none'; this.nextElementSibling.style.display='block'"
+             onload="this.classList.remove('is-skeleton')">
+        {/if}
+        <h1 class="series-hero-title mb-4" 
+            {#if lastPlayedVideo}onclick="window.selectItem({lastPlayedVideo.id}, 'play')"{/if}
+            style="cursor: pointer; {#if sampleVideo}display: none;{/if}" 
+            title="{lastPlayedVideo ? 'Play / Resume ' + (lastPlayedVideo.episodeTitle ?: lastPlayedVideo.title) : ''}">
+            {seriesTitle}
+            <i class="pi pi-play-circle ml-4 play-hint-icon" style="font-size: 0.6em; vertical-align: middle; opacity: 0; transition: all 0.3s;"></i>
+        </h1>
+
+        <div class="series-info-overlay">
+            <div class="series-meta-overlay">
+                <span class="tag is-info" style="background: var(--standard-accent); color: white; font-weight: bold; padding: 0.5rem 1rem; height: auto; border-radius: 8px;">{seriesInfo.totalSeasons} SEASONS</span>
+                {#if sampleVideo && sampleVideo.releaseYear}
+                    <span class="ml-4" style="font-weight: 600; font-size: 1.1rem; text-shadow: 0 2px 4px rgba(0,0,0,0.8); color: rgba(255,255,255,0.7);">{sampleVideo.releaseYear}</span>
+                {/if}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="seasons-container p-4">
+{#if seasons.empty}
+    <div class="carousel-empty-state">
+        <i class="pi pi-calendar-times"></i>
+        <h3>No seasons found</h3>
+        <p>We couldn't find any seasons for this show.</p>
+    </div>
+{#else}
+    <div class="standard-grid" style="padding: 0 1rem;">
+        {#for season in seasons}
+            <div class="standard-card" 
+                 data-series-title="{seriesTitle}"
+                 data-season-number="{season.seasonNumber}"
+                 data-sample-video-id="{season.sampleVideoId}"
+                 onclick="window.switchSection('episodes', \{seriesTitle: '{encodedSeriesTitle}', seasonNumber: {season.seasonNumber}\})">
+                <div class="standard-card-poster">
+                    {#if season.sampleVideoId}
+                        <img class="poster-img is-skeleton" src="/api/video/thumbnail/{season.sampleVideoId}" srcset="/api/video/thumbnail/{season.sampleVideoId}?w=144 144w, /api/video/thumbnail/{season.sampleVideoId}?w=288 288w, /api/video/thumbnail/{season.sampleVideoId}?w=400 400w" sizes="(min-width: 1024px) 220px, (min-width: 640px) 180px, 160px" alt="Season {season.seasonNumber}" loading="lazy" onload="this.classList.remove('is-skeleton')" onerror="this.classList.remove('is-skeleton')">
+                    {#else}
+                        <div class="carousel-empty-state" style="height: 100%; padding: 1rem;">
+                            <i class="pi pi-image"></i>
+                        </div>
+                    {/if}
+                </div>
+                <div class="standard-card-info">
+                    <div class="standard-card-title">{season.seasonName}</div>
+                    {#if season.expected > season.total}
+                    <div class="standard-card-meta">{season.total} of {season.expected} available</div>
+                    <div class="season-progress-track">
+                        <div class="season-progress-bar" style="width: {season.availabilityPercent}%;"></div>
+                    </div>
+                    {#else if season.total > 0}
+                    <div class="standard-card-meta">{season.watched}/{season.total} watched</div>
+                    <div class="season-progress-track">
+                        <div class="season-progress-bar" style="width: {season.percent}%;"></div>
+                    </div>
+                    {/if}
+                </div>
+            </div>
+        {/for}
+    </div>
+{/if}
+{#if extrasContentTypes}
+    <div class="extras-section">
+        <div class="standard-grid" style="padding: 0 1rem;">
+            <div class="section-label" style="grid-column: 1 / -1; font-size: 1.1rem; font-weight: 700; color: rgba(255,255,255,0.5); text-transform: uppercase; letter-spacing: 2px; margin-bottom: 0.5rem;">Extras</div>
+            {#for entry in extrasContentTypes}
+                <div class="standard-card extras-card"
+                     onclick="window.videoSPA.switchSection('extras', \{seriesTitle: '{encodedSeriesTitle}', contentType: '{entry.key}'\})"
+                     style="cursor: pointer;">
+                    <div class="standard-card-poster">
+                        <div class="extras-card-icon">
+                            <i class="pi pi-folder-open"></i>
+                        </div>
+                    </div>
+                    <div class="standard-card-info">
+                        <div class="standard-card-title" style="text-transform: capitalize;">{entry.key}</div>
+                        <div class="standard-card-meta">{entry.value.size()} episode{#if entry.value.size() != 1}s{/if}</div>
+                        <div class="extras-subtitle">Click to browse</div>
+                    </div>
+                </div>
+            {/for}
+        </div>
+    </div>
+{/if}
+</div>
+
+<div class="series-metadata-section" id="seriesMetadata">
+  <div class="series-metadata-inner">
+    <div class="series-metadata-text">
+      {#if seriesInfo.overview}
+      <p class="series-overview">{seriesInfo.overview}</p>
+      {/if}
+      <div class="info-meta-row">
+        {#if seriesInfo.releaseYear}<span>{seriesInfo.releaseYear}</span>{/if}
+        {#if seriesInfo.runtimeMins}<span>{seriesInfo.runtimeMins}m</span>{/if}
+        {#if seriesInfo.mpaaRating}<span class="mpaa-badge">{seriesInfo.mpaaRating}</span>{/if}
+      </div>
+      {#if seriesInfo.imdbRating || seriesInfo.tmdbRating || seriesInfo.metacriticRating}
+      <div class="info-separator"></div>
+      <div class="info-ratings">
+        {#if seriesInfo.imdbRating}<span class="rating-badge">IMDb: <strong>{seriesInfo.imdbRating}</strong></span>{/if}
+        {#if seriesInfo.tmdbRating}<span class="rating-badge tmdb">TMDB: <strong>{seriesInfo.tmdbRating}</strong></span>{/if}
+        {#if seriesInfo.metacriticRating}<span class="rating-badge">Metascore: <strong>{seriesInfo.metacriticRating}</strong></span>{/if}
+      </div>
+      {/if}
+      {#if seriesInfo.awards}<div class="info-credits"><strong>Awards:</strong> {seriesInfo.awards}</div>{/if}
+    </div>
+  </div>
+</div>
+
+<style>
+.series-hero {
+    background-size: cover;
+    background-position: center 20%;
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+}
+
+.series-hero-content {
+    width: 100%;
+    padding: 4rem 3rem 3rem;
+    position: relative;
+    background: linear-gradient(to top, rgba(10,10,10,1) 0%, rgba(10,10,10,0.4) 50%, transparent 100%);
+}
+
+.series-hero-title {
+    font-size: 4rem;
+    font-weight: 900;
+    color: white;
+    line-height: 1.1;
+    letter-spacing: -2px;
+    text-shadow: 0 4px 20px rgba(0,0,0,0.6);
+    transition: all 0.3s cubic-bezier(0.165, 0.84, 0.44, 1);
+    transform-origin: left;
+}
+
+.series-hero-title:hover {
+    transform: scale(1.03);
+    text-shadow: 0 4px 30px rgba(0,0,0,0.8);
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.series-hero-title:hover .play-hint-icon {
+    opacity: 0.8 !important;
+    transform: translateX(10px);
+}
+
+.series-meta-overlay {
+    display: flex;
+    align-items: center;
+    color: white;
+}
+
+/* Season card progress bar */
+.season-progress-track {
+    width: 100%;
+    height: 4px;
+    background: rgba(255,255,255,0.1);
+    border-radius: 2px;
+    margin-top: 8px;
+    overflow: hidden;
+}
+.season-progress-bar {
+    height: 100%;
+    background: var(--standard-accent, #48c774);
+    border-radius: 2px;
+    transition: width 0.4s ease;
+}
+.standard-card-meta {
+    font-size: 0.8rem;
+    color: rgba(255,255,255,0.5);
+}
+
+/* Extras cards — subtly distinct from regular season cards */
+.extras-card {
+    border: 1px dashed rgba(255,255,255,0.15) !important;
+    background: rgba(255,255,255,0.02) !important;
+    opacity: 0.85;
+    transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+.extras-card:hover {
+    opacity: 1;
+    border-color: rgba(255,255,255,0.3) !important;
+}
+.extras-card-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    font-size: 2.5rem;
+    color: rgba(255,255,255,0.2);
+}
+.extras-subtitle {
+    font-size: 0.75rem;
+    color: rgba(255,255,255,0.3);
+    margin-top: 4px;
+    font-style: italic;
+}
+.extras-section {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid rgba(255,255,255,0.06);
+}
+
+/* Series metadata section */
+.series-metadata-section {
+    margin: 1rem 2rem 2rem 2rem;
+    padding: 1.5rem 2rem;
+    background: rgba(255,255,255,0.03);
+    border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.06);
+}
+
+.series-metadata-text {
+    max-width: 900px;
+}
+
+.series-metadata-text .series-overview {
+    font-size: 0.95rem;
+    line-height: 1.7;
+    color: rgba(255,255,255,0.7);
+    margin-bottom: 1rem;
+}
+
+.series-metadata-text .info-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    font-size: 0.85rem;
+    color: rgba(255,255,255,0.5);
+    margin-bottom: 0.8rem;
+    align-items: center;
+}
+
+.series-metadata-text .info-ratings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-bottom: 0.8rem;
+}
+
+.series-metadata-text .info-credits {
+    font-size: 0.85rem;
+    color: rgba(255,255,255,0.6);
+    margin-top: 0.4rem;
+    line-height: 1.5;
+}
+
+@media (max-width: 768px) {
+    .series-hero { height: 40vh; margin: 0 1rem 1rem 1rem !important; }
+    .series-hero-content { padding: 2rem 1.5rem 1.5rem; }
+    .series-hero-title { font-size: 2.2rem; letter-spacing: -1px; }
+    .series-metadata-section { margin: 1rem 1rem 2rem 1rem; padding: 1rem 1.25rem; }
+}
+</style>

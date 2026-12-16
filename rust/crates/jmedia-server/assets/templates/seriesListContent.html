@@ -1,0 +1,104 @@
+<div class="library-header is-flex is-justify-content-between is-align-items-center">
+    <div>
+        <h1 class="library-title">TV Shows</h1>
+        <p class="nav-label">{totalItems} Shows</p>
+    </div>
+
+    <div class="library-actions is-flex is-align-items-center">
+        <div class="field has-addons mr-5 mb-0" style="width: 300px;">
+            <div class="control is-expanded has-icons-left">
+                <input class="input is-small is-rounded is-dark" type="text" placeholder="Search shows..." 
+                       id="videoSearchInput" value="{search ?: ''}" 
+                       oninput="window.handleVideoSearch('shows', this.value)">
+                <span class="icon is-small is-left">
+                    <i class="pi pi-search"></i>
+                </span>
+            </div>
+            {#if search}
+            <div class="control">
+                <button class="button is-small is-info is-rounded" onclick="window.clearVideoSearch('shows')">
+                    Clear
+                </button>
+            </div>
+            {/if}
+        </div>
+
+        <div class="sort-selector mr-4">
+            <span class="mr-2 has-text-grey-light is-size-7 is-uppercase has-text-weight-bold">Sort By:</span>
+            <div class="select is-small is-rounded">
+                <select name="sort" 
+                        onchange="const dir = this.options[this.selectedIndex].dataset.dir; window.switchSection('shows', \{page: 1, limit: {limit}, sortBy: this.value, sortDirection: dir, search: '{search ?: ''}'\});">
+                    <option value="seriesTitle" data-dir="asc" {#if sortBy == 'seriesTitle' && sortDirection == 'asc'}selected{/if}>Alphabetical (A-Z)</option>
+                    <option value="seriesTitle" data-dir="desc" {#if sortBy == 'seriesTitle' && sortDirection == 'desc'}selected{/if}>Alphabetical (Z-A)</option>
+                    <option value="dateAdded" data-dir="desc" {#if sortBy == 'dateAdded' && sortDirection == 'desc'}selected{/if}>Recently Added</option>
+                    <option value="dateAdded" data-dir="asc" {#if sortBy == 'dateAdded' && sortDirection == 'asc'}selected{/if}>Oldest Added</option>
+                    <option value="lastWatched" data-dir="desc" {#if sortBy == 'lastWatched'}selected{/if}>Recently Played</option>
+                </select>
+            </div>
+        </div>
+    </div>
+</div>
+<style>
+.standard-card-info {
+    text-align: center;
+}
+</style>
+
+<div id="seriesList">
+    {#if series.empty}
+        <div class="carousel-empty-state">
+            {#if search}
+                <i class="pi pi-search"></i>
+                <h3>No shows found for "{search}"</h3>
+                <p>Try a different search term</p>
+            {#else}
+                <i class="pi pi-desktop"></i>
+                <h3>No shows found</h3>
+                <p>Try scanning your library or check if your episodes have series titles.</p>
+            {/if}
+        </div>
+    {#else}
+        <div class="standard-grid">
+            {#for entry in series}
+                {#let sp = showProgress.get(entry.rawTitle)}
+                <div class="standard-card" 
+                     data-series-title="{entry.rawTitle}"
+                     data-sample-video-id="{entry.sampleVideoId}"
+                     data-watched-count="{sp.watched}"
+                     data-total-episodes="{sp.total}"
+                     onclick="window.switchSection('seasons', \{encodedTitle: '{entry.encodedTitle}'\})">
+                    <div class="standard-card-poster">
+                        {#if entry.sampleVideoId}
+                            <img class="poster-img is-skeleton" src="/api/video/thumbnail/{entry.sampleVideoId}" srcset="/api/video/thumbnail/{entry.sampleVideoId}?w=144 144w, /api/video/thumbnail/{entry.sampleVideoId}?w=288 288w, /api/video/thumbnail/{entry.sampleVideoId}?w=400 400w" sizes="(min-width: 1024px) 220px, (min-width: 640px) 180px, 160px" alt="{entry.rawTitle}" loading="lazy" onload="this.classList.remove('is-skeleton')" onerror="this.classList.remove('is-skeleton')">
+                        {#else}
+                            <div class="carousel-empty-state" style="height: 100%; padding: 1rem;">
+                                <i class="pi pi-image"></i>
+                            </div>
+                        {/if}
+                        {#if sp.total > 0}
+                        <div class="card-progress-container">
+                            <div class="card-progress-bar" style="width: {sp.percent}%;"></div>
+                        </div>
+                        {/if}
+                    </div>
+                    <div class="standard-card-info">
+                        <div class="standard-card-title">{entry.rawTitle}</div>
+                        <div class="standard-card-meta">{#if sp.total > 0}{sp.watched}/{sp.total} episodes{#else}Series{/if}</div>
+                    </div>
+                </div>
+                {/let}
+            {/for}
+
+            {#if hasMore}
+            <div class="scroll-sentinel"
+                 hx-get="/api/video/ui/shows-fragment-more?page={nextPage}&limit={limit}{#if sortBy}&sortBy={sortBy}{/if}{#if sortDirection}&sortDirection={sortDirection}{/if}{#if search}&search={search}{/if}"
+                 hx-trigger="intersect once"
+                 hx-swap="outerHTML">
+                <span class="htmx-indicator scroll-loader"><span class="skeleton-scroll-loader"></span></span>
+            </div>
+            {#else}
+            <div class="scroll-end">— end —</div>
+            {/if}
+        </div>
+    {/if}
+</div>

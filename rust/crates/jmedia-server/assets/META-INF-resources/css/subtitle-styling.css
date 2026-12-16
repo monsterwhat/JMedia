@@ -1,0 +1,46 @@
+/* Advanced Subtitle Styling System - CSS Variables Based */
+
+:root {
+    /* These variables are dynamically updated by SubtitleManager.js */
+    --subtitle-font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    --subtitle-font-size: 20px;
+    --subtitle-text-color: #ffffff;
+    --subtitle-bg-color: rgba(0, 0, 0, 0.7);
+    --subtitle-line-height: 1.4;
+    --subtitle-bottom-offset: 60px;
+    --subtitle-text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
+}
+
+/* Base styling for native cues */
+video::cue {
+    font-family: var(--subtitle-font-family) !important;
+    font-size: var(--subtitle-font-size) !important;
+    color: var(--subtitle-text-color) !important;
+    background-color: var(--subtitle-bg-color) !important;
+    line-height: var(--subtitle-line-height) !important;
+    text-shadow: var(--subtitle-text-shadow) !important;
+}
+
+/* WebKit positioning container */
+video::-webkit-media-text-track-container {
+    z-index: 2147483647;
+}
+
+/* Preset Definitions (can be used by adding these classes to the player container) */
+.subtitle-style-modern {
+    --subtitle-font-family: 'Segoe UI', system-ui, sans-serif;
+    --subtitle-font-size: 22px;
+    --subtitle-bg-color: rgba(0, 0, 0, 0.85);
+}
+
+.subtitle-style-classic {
+    --subtitle-font-family: 'Georgia', serif;
+    --subtitle-font-size: 18px;
+    --subtitle-bg-color: rgba(0, 0, 0, 0.75);
+}
+
+.subtitle-style-high-contrast {
+    --subtitle-text-color: #ffff00;
+    --subtitle-bg-color: #000000;
+    --subtitle-font-size: 24px;
+}

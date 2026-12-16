@@ -1,0 +1,22 @@
+# Async guardrails (see plan §3 "Fully asynchronous design").
+# Blocking calls must go through tokio::fs / tokio::process / spawn_blocking / dedicated workers.
+disallowed-methods = [
+    { path = "std::fs::read", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::read_to_string", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::write", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::copy", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::create_dir", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::create_dir_all", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::read_dir", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::remove_file", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::remove_dir_all", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::fs::metadata", reason = "use tokio::fs or spawn_blocking" },
+    { path = "std::thread::sleep", reason = "use tokio::time::sleep" },
+    { path = "std::process::Command::new", reason = "use tokio::process::Command" },
+    { path = "std::process::Command::output", reason = "use tokio::process::Command" },
+    { path = "std::process::Command::status", reason = "use tokio::process::Command" },
+    { path = "reqwest::blocking::Client::new", reason = "use async reqwest::Client", allow-invalid = true },
+    { path = "reqwest::blocking::get", reason = "use async reqwest::Client", allow-invalid = true },
+    { path = "futures::executor::block_on", reason = "never block the async runtime" },
+    { path = "std::net::TcpStream::connect", reason = "use tokio::net::TcpStream" },
+]
