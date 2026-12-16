@@ -3643,6 +3643,7 @@ impl Actor {
                                 skipped_early,
                                 manual_advance,
                                 profile_id,
+                                depth,
                             )
                             .await;
                     }
@@ -3660,7 +3661,14 @@ impl Actor {
                 .await;
         }
         let result = self
-            .advance_in_queue(st, forward, skipped_early, manual_advance, profile_id)
+            .advance_in_queue(
+                st,
+                forward,
+                skipped_early,
+                manual_advance,
+                profile_id,
+                depth,
+            )
             .await;
         self.enforce_queue_window(st);
         result
@@ -3724,6 +3732,7 @@ impl Actor {
         skipped_early: bool,
         manual_advance: bool,
         profile_id: i64,
+        depth: i32,
     ) -> Option<i64> {
         if forward {
             self.ensure_queue_window(st).await;
@@ -3764,7 +3773,7 @@ impl Actor {
                         skipped_early,
                         manual_advance,
                         profile_id,
-                        0,
+                        depth + 1,
                     ))
                     .await;
                     self.enforce_queue_window(st);
@@ -3809,17 +3818,26 @@ impl Actor {
 
         if st.repeat_mode == RepeatMode::Off {
             if st.cue_index >= st.cue.len() as i32 - 1 {
+                // End of a non-repeating queue. A manual next (or continuous
+                // shuffle) starts a fresh pool; do not re-locate the consumed
+                // current song in the refilled pool, or ending up on the pool
+                // tail would re-enter this branch forever (stack overflow).
+                let previous_current = st.current_song_id;
                 st.cue.clear();
                 st.cue_index = -1;
+                if manual_advance || st.shuffle_mode != ShuffleMode::Off {
+                    st.current_song_id = None;
+                }
                 let result = Box::pin(self.queue_advance(
                     st,
                     true,
                     skipped_early,
                     manual_advance,
                     profile_id,
-                    0,
+                    depth + 1,
                 ))
                 .await;
+                st.current_song_id = previous_current;
                 self.enforce_queue_window(st);
                 return result;
             }
