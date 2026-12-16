@@ -1,0 +1,11 @@
+[Unit]
+Description=Run JMedia Rust auto-updater every 30 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+Persistent=true
+Unit=jmedia-updater.service
+
+[Install]
+WantedBy=timers.target

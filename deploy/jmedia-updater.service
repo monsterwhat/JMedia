@@ -1,0 +1,9 @@
+[Unit]
+Description=JMedia Rust auto-updater (checks GitHub for latest Rust release)
+After=network-online.target jmedia.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/alvaro/JMedia-Rust/update-jmedia.sh
+Nice=10
