@@ -132,7 +132,7 @@ pub fn parse(m3u_content: Option<&str>) -> Vec<M3uEntry> {
         if trimmed.eq_ignore_ascii_case("#EXTM3U") {
             continue;
         }
-        if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("#EXTM3U") {
+        if trimmed.len() > 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"#EXTM3U") {
             parse_attributes(&mut header_defaults, &trimmed[7..]);
             continue;
         }
@@ -550,5 +550,12 @@ http://s/3
         assert_eq!(entries[0].catchup_correction_hours, None);
         assert!(entries[0].is_radio);
         assert_eq!(entries[0].country.as_deref(), Some("us"));
+    }
+
+    #[test]
+    fn non_ascii_non_header_line_does_not_panic() {
+        let entries = parse(Some("éééééééé\n#EXTM3U\n"));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name.as_deref(), Some("éééééééé"));
     }
 }

@@ -1725,6 +1725,14 @@ fn decode_form_value(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
     while i < bytes.len() {
         match bytes[i] {
             b'+' => {
@@ -1732,8 +1740,8 @@ fn decode_form_value(raw: &str) -> String {
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
-                if let Ok(v) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
-                    out.push(v);
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
                     i += 3;
                 } else {
                     out.push(b'%');
@@ -2536,5 +2544,11 @@ mod tests {
         assert_eq!(v["watchProgress"], Value::Null);
         assert_eq!(v["progressPercent"], 0);
         assert_eq!(v["seasonNumber"], Value::Null);
+    }
+
+    #[test]
+    fn decode_form_value_handles_multibyte_percent_input() {
+        assert_eq!(decode_form_value("%E2%82%AC"), "€");
+        assert_eq!(decode_form_value("%€ %é"), "%€ %é");
     }
 }

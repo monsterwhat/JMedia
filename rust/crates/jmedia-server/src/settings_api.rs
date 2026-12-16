@@ -357,9 +357,10 @@ pub async fn set_video_library_path(
         if is_valid_tmdb_key(key) {
             s.tmdb_api_key = Some(key.to_string());
         } else {
+            let preview: String = key.chars().take(10).collect();
             tracing::warn!(
                 "Invalid TMDB API key format in video library form, ignoring: {}",
-                &key[..key.len().min(10)]
+                preview
             );
         }
     } else {

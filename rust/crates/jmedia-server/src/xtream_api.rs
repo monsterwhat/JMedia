@@ -51,7 +51,8 @@ fn redact_query(raw_query: Option<&str>) -> Option<String> {
     raw_query.map(|raw| {
         raw.split('&')
             .map(|part| {
-                if part.len() >= 9 && part[..9].eq_ignore_ascii_case("password=") {
+                let part_bytes = part.as_bytes();
+                if part_bytes.len() >= 9 && part_bytes[..9].eq_ignore_ascii_case(b"password=") {
                     format!("{}***", &part[..9])
                 } else {
                     part.to_string()
@@ -1324,5 +1325,14 @@ mod tests {
         assert!(ip_forbidden("::1".parse().unwrap()));
         assert!(ip_forbidden("::ffff:192.168.0.1".parse().unwrap()));
         assert!(!ip_forbidden("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn redact_query_handles_multibyte_values() {
+        let redacted = redact_query(Some("username=éééééé&password=secret&note=ñññññ"));
+        let text = redacted.unwrap_or_default();
+        assert!(text.contains("password=***"));
+        assert!(!text.contains("secret"));
+        assert!(text.contains("note=ñññññ"));
     }
 }

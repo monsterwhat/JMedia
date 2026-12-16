@@ -627,8 +627,8 @@ impl AlbumCard {
     pub fn year(&self) -> String {
         self.release_date
             .as_deref()
-            .filter(|d| d.len() >= 4)
-            .map(|d| d[..4].to_string())
+            .filter(|d| d.chars().count() >= 4)
+            .map(|d| d.chars().take(4).collect())
             .unwrap_or_default()
     }
 

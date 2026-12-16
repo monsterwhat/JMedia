@@ -587,10 +587,11 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             }
             continue;
         }
-        // operators (longest first)
+        // operators (longest first); build the 2-char lookahead from chars so
+        // non-ASCII identifiers cannot put a byte slice inside a UTF-8 char.
         let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
-        let two = if rest.len() >= 2 { &rest[..2] } else { "" };
-        let op2 = match two {
+        let two: String = rest.chars().take(2).collect();
+        let op2 = match two.as_str() {
             "?:" => Some("?:"),
             "?." => Some("?."),
             "==" => Some("=="),
@@ -1365,6 +1366,7 @@ fn call_method(base: &Value, name: &str, args: &[Value], ctx: &RenderCtx) -> Val
                         if s.len() >= 10
                             && s.as_bytes().get(4) == Some(&b'-')
                             && s.as_bytes().get(7) == Some(&b'-')
+                            && s.is_char_boundary(10)
                         {
                             Value::String(s[..10].to_string())
                         } else {
@@ -1738,5 +1740,11 @@ mod tests {
         ] {
             assert!(engine.has(name), "template failed to parse: {name}");
         }
+    }
+
+    #[test]
+    fn tokenizer_rejects_multibyte_operator_without_panic() {
+        assert!(tokenize("1 €").is_err());
+        assert!(parse_expr("1 €").is_err());
     }
 }

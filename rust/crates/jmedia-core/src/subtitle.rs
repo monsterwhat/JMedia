@@ -309,10 +309,9 @@ fn clean_ass_text(text: &str) -> String {
 }
 
 fn convert_ass_dialogue_to_vtt(line: &str) -> String {
-    if line.len() < 10 {
+    let Some(rest) = line.get(10..) else {
         return String::new();
-    }
-    let rest = &line[10..];
+    };
     let parts: Vec<&str> = rest.splitn(10, ',').collect();
     if parts.len() < 10 {
         return String::new();
@@ -831,5 +830,12 @@ mod tests {
         assert_eq!(map_to_three_letter_language("eng"), "eng");
         assert_eq!(map_to_three_letter_language(""), "all");
         assert_eq!(language_info("fr").unwrap().0, "fre");
+    }
+
+    #[test]
+    fn ass_dialogue_with_multibyte_after_colon_is_safe() {
+        let ass = "[Events]\nDialogue:é,0:00:01.00,0:00:02.00,x,x,0,0,0,,Text\n";
+        let vtt = convert_ass_to_vtt(ass);
+        assert!(vtt.starts_with("WEBVTT"));
     }
 }
