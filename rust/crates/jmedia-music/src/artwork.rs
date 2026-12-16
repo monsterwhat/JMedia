@@ -2,6 +2,7 @@
 //! (port of `Services/ArtworkService.java`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -60,12 +61,23 @@ pub async fn save_artwork_async(artwork_dir: &Path, bytes: &[u8]) -> Option<Stri
         );
         return None;
     }
-    let tmp = artwork_dir.join(format!(".{hash}.tmp"));
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tmp = artwork_dir.join(format!(
+        ".{hash}.{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     if let Err(e) = tokio::fs::write(&tmp, bytes).await {
         error!("Failed to write artwork file {}: {}", tmp.display(), e);
         return None;
     }
     if let Err(e) = tokio::fs::rename(&tmp, &target).await {
+        // Another scan worker may have stored the same content-addressed image
+        // concurrently; that is success as long as the target exists.
+        if tokio::fs::metadata(&target).await.is_ok() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Some(filename);
+        }
         error!(
             "Failed to move artwork file into place {}: {}",
             target.display(),

@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+// Migration 0017 adds the duration index used by music-scan duplicate lookup.
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 

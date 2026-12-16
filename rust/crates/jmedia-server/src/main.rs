@@ -267,7 +267,10 @@ async fn main() -> anyhow::Result<()> {
 
 async fn open_db(cfg: &Config, kind: DbKind) -> anyhow::Result<sqlx::SqlitePool> {
     let path = cfg.home_dir.join(kind.file_name());
-    let pool = jmedia_db::connect(&path, 4)
+    // Parallel music scans issue concurrent reads/writes; give that pool more
+    // connections than the small settings/video pools.
+    let max_connections = if matches!(&kind, DbKind::Music) { 8 } else { 4 };
+    let pool = jmedia_db::connect(&path, max_connections)
         .await
         .with_context(|| format!("opening {}", path.display()))?;
     jmedia_db::migrate(&pool)

@@ -296,8 +296,10 @@ fn index_of_and(value: &str) -> Option<usize> {
         if bytes[i] == b'&' && i > 0 && i < bytes.len() - 1 {
             return Some(i);
         }
-        if value[i..].len() >= 5 && value[i..i + 5].eq_ignore_ascii_case(" and ") {
-            // i must be on a character boundary for slicing (ASCII space always is).
+        // Compare raw bytes so non-ASCII UTF-8 characters earlier in the string
+        // cannot put `i` inside a multi-byte character boundary. A match on the
+        // ASCII needle guarantees `i` is itself a valid char boundary.
+        if bytes[i..].len() >= 5 && bytes[i..i + 5].eq_ignore_ascii_case(b" and ") {
             return Some(i);
         }
     }
@@ -812,5 +814,12 @@ mod tests {
         assert_eq!(key("Hip-Hop"), "hip hop");
         assert_eq!(key("AC/DC"), "ac dc");
         assert_eq!(key("Café"), "cafe");
+    }
+
+    #[test]
+    fn non_ascii_genre_does_not_panic() {
+        assert_eq!(resolve_all("Rock en Español").len(), 1);
+        assert_eq!(resolve_all("Rock en Español and Pop").len(), 2);
+        assert!(!resolve_all("Música Española & Latina").is_empty());
     }
 }

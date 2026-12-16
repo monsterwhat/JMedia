@@ -44,16 +44,27 @@ pub(crate) fn spawn_full_scan(state: &AppState) {
     let handle = state.music.clone();
     let dj_state = state.clone();
     tokio::spawn(async move {
-        let root =
-            match settings_repo::get_or_create_settings(&settings, &default_music, &default_video)
-                .await
-            {
-                Ok(s) => s.library_path.filter(|p| !p.trim().is_empty()),
-                Err(e) => {
-                    tracing::error!("Library scan: settings load failed: {}", e);
-                    None
+        let root = match settings_repo::get_or_create_settings(
+            &settings,
+            &default_music,
+            &default_video,
+        )
+        .await
+        {
+            Ok(s) => {
+                if s.music_scan_threads.is_some_and(|threads| threads < 0) {
+                    tracing::info!(
+                        "Music scanning is disabled in system settings (musicScanThreads). Scan aborted."
+                    );
+                    return;
                 }
-            };
+                s.library_path.filter(|p| !p.trim().is_empty())
+            }
+            Err(e) => {
+                tracing::error!("Library scan: settings load failed: {}", e);
+                None
+            }
+        };
         let Some(root) = root else {
             tracing::warn!("Library scan skipped: no music library path configured");
             return;

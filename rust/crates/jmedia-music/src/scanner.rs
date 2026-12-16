@@ -2,11 +2,15 @@
 //! `processFile`, `SongService.rescanSong` / `clearSongsByDirectory`,
 //! `MetadataService.extractMetadata`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 use jmedia_db::music_repo::{self, SongRow};
 use sqlx::SqlitePool;
+use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 use crate::artwork;
@@ -198,10 +202,28 @@ async fn apply_cached_enrichment(music: &SqlitePool, song: &mut SongRow) -> bool
     changed
 }
 
+impl ScanSummary {
+    fn merge(&mut self, other: ScanSummary) {
+        self.added += other.added;
+        self.updated += other.updated;
+        self.skipped += other.skipped;
+        self.failed += other.failed;
+        self.orphans_removed += other.orphans_removed;
+    }
+}
+
+fn record_scan_progress(processed: &AtomicUsize, total: usize) {
+    let done = processed.fetch_add(1, Ordering::Relaxed) + 1;
+    if done.is_multiple_of(50) || done == total {
+        info!("Processed {} / {} files...", done, total);
+    }
+}
+
 /// Scan the library (or one directory override) into the music database.
 ///
 /// `library_root` is the configured music library path; song paths are stored
-/// relative to it.
+/// relative to it. Metadata reads and DB writes run on a small worker pool,
+/// matching Java `SettingsController.performScan`'s parallel execution.
 pub async fn scan_library(
     music: &SqlitePool,
     library_root: &Path,
@@ -221,118 +243,170 @@ pub async fn scan_library(
     let files = collect_audio_files(folder).await;
     summary.found = files.len();
     info!(
-        "Found {} audio files in {}. Starting metadata read...",
+        "Found {} audio files in {}. Starting parallel metadata read...",
         files.len(),
         folder.display()
     );
 
-    for (i, abs) in files.iter().enumerate() {
-        let rel = relative_path(library_root, abs);
-        let Some((size, last_modified)) = file_size_and_mtime(abs).await else {
-            summary.failed += 1;
-            continue;
-        };
-        let existing = match music_repo::find_song_by_path(music, &rel).await {
-            Ok(s) => s,
-            Err(e) => {
-                error!("Scan: DB lookup failed for {}: {}", rel, e);
-                summary.failed += 1;
-                continue;
-            }
-        };
-        if let Some(song) = &existing
-            && song.size == Some(size)
-            && song.last_modified == Some(last_modified)
-        {
-            summary.skipped += 1;
-            continue;
-        }
+    // One indexed query for the existing library instead of one lookup per file.
+    let existing_map: HashMap<String, SongRow> = music_repo::find_all_songs(music)
+        .await
+        .unwrap_or_else(|e| {
+            error!("Scan: failed to preload existing songs: {}", e);
+            Vec::new()
+        })
+        .into_iter()
+        .filter_map(|song| song.path.clone().map(|path| (path, song)))
+        .collect();
 
-        let file_name = abs
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let parent_dir = abs
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+    let total_files = files.len();
+    let files = Arc::new(files);
+    let existing_map = Arc::new(existing_map);
+    let root = Arc::new(library_root.to_path_buf());
+    let artwork_dir = Arc::new(artwork_dir.to_path_buf());
+    let next_index = Arc::new(AtomicUsize::new(0));
+    let processed = Arc::new(AtomicUsize::new(0));
+    let worker_count = std::env::var("JMEDIA_MUSIC_SCAN_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(4, 16)
+        })
+        .min(total_files.max(1));
 
-        let Some(extracted) = read_metadata_blocking(abs.clone(), file_name, parent_dir).await
-        else {
-            warn!(
-                "Rejected song for metadata extraction: {} (unreadable or corrupt)",
-                rel
-            );
-            summary.failed += 1;
-            continue;
-        };
-        let artwork_path = match &extracted.artwork {
-            Some(bytes) => artwork::save_artwork_async(artwork_dir, bytes).await,
-            None => None,
-        };
-
-        let mut is_new = existing.is_none();
-        let mut song = match existing {
-            Some(song) => song,
-            None => {
-                // Try to reuse an existing row with the same artist/title/duration.
-                let reused = if extracted.duration_seconds > 0 {
-                    music_repo::find_by_title_artist_and_duration(
-                        music,
-                        &extracted.title,
-                        &extracted.artist,
-                        extracted.duration_seconds,
-                    )
-                    .await
-                    .unwrap_or(None)
-                } else {
-                    None
-                };
-                match reused {
-                    Some(mut found) => {
-                        info!(
-                            "Found existing song by title/artist/duration: {} by {}. Updating path from {} to {}",
-                            extracted.title,
-                            extracted.artist,
-                            found.path.as_deref().unwrap_or(""),
-                            rel
-                        );
-                        found.path = Some(rel.clone());
-                        is_new = false;
-                        found
-                    }
-                    None => SongRow {
-                        path: Some(rel.clone()),
-                        date_added: Some(music_repo::now_local_iso()),
-                        ..Default::default()
-                    },
+    let mut workers = JoinSet::new();
+    for _ in 0..worker_count {
+        let files = Arc::clone(&files);
+        let existing_map = Arc::clone(&existing_map);
+        let root = Arc::clone(&root);
+        let artwork_dir = Arc::clone(&artwork_dir);
+        let next_index = Arc::clone(&next_index);
+        let processed = Arc::clone(&processed);
+        let music = music.clone();
+        workers.spawn(async move {
+            let mut local = ScanSummary::default();
+            loop {
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                if index >= files.len() {
+                    break;
                 }
+                let abs = &files[index];
+                let rel = relative_path(&root, abs);
+                let Some((size, last_modified)) = file_size_and_mtime(abs).await else {
+                    local.failed += 1;
+                    record_scan_progress(&processed, total_files);
+                    continue;
+                };
+                let existing = existing_map.get(&rel).cloned();
+                if let Some(song) = &existing
+                    && song.size == Some(size)
+                    && song.last_modified == Some(last_modified)
+                {
+                    local.skipped += 1;
+                    record_scan_progress(&processed, total_files);
+                    continue;
+                }
+
+                let file_name = abs
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let parent_dir = abs
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+
+                let Some(extracted) =
+                    read_metadata_blocking(abs.clone(), file_name, parent_dir).await
+                else {
+                    warn!(
+                        "Rejected song for metadata extraction: {} (unreadable or corrupt)",
+                        rel
+                    );
+                    local.failed += 1;
+                    record_scan_progress(&processed, total_files);
+                    continue;
+                };
+                let artwork_path = match &extracted.artwork {
+                    Some(bytes) => artwork::save_artwork_async(&artwork_dir, bytes).await,
+                    None => None,
+                };
+
+                let mut is_new = existing.is_none();
+                let mut song = match existing {
+                    Some(song) => song,
+                    None => {
+                        // Try to reuse an existing row with the same artist/title/duration.
+                        let reused = if extracted.duration_seconds > 0 {
+                            music_repo::find_by_title_artist_and_duration(
+                                &music,
+                                &extracted.title,
+                                &extracted.artist,
+                                extracted.duration_seconds,
+                            )
+                            .await
+                            .unwrap_or(None)
+                        } else {
+                            None
+                        };
+                        match reused {
+                            Some(mut found) => {
+                                info!(
+                                    "Found existing song by title/artist/duration: {} by {}. Updating path from {} to {}",
+                                    extracted.title,
+                                    extracted.artist,
+                                    found.path.as_deref().unwrap_or(""),
+                                    rel
+                                );
+                                found.path = Some(rel.clone());
+                                is_new = false;
+                                found
+                            }
+                            None => SongRow {
+                                path: Some(rel.clone()),
+                                date_added: Some(music_repo::now_local_iso()),
+                                ..Default::default()
+                            },
+                        }
+                    }
+                };
+
+                apply_extracted(&mut song, &extracted, artwork_path);
+                song.path = Some(rel.clone());
+                song.size = Some(size);
+                song.last_modified = Some(last_modified);
+
+                if let Err(e) = music_repo::save_song(&music, &mut song).await {
+                    error!("Scan: failed to save song {}: {}", rel, e);
+                    local.failed += 1;
+                    record_scan_progress(&processed, total_files);
+                    continue;
+                }
+                if apply_cached_enrichment(&music, &mut song).await
+                    && let Err(e) = music_repo::save_song(&music, &mut song).await
+                {
+                    error!("Scan: failed to re-save enriched song {}: {}", rel, e);
+                }
+                if is_new {
+                    local.added += 1;
+                } else {
+                    local.updated += 1;
+                }
+                record_scan_progress(&processed, total_files);
             }
-        };
+            local
+        });
+    }
 
-        apply_extracted(&mut song, &extracted, artwork_path);
-        song.path = Some(rel.clone());
-        song.size = Some(size);
-        song.last_modified = Some(last_modified);
-
-        if let Err(e) = music_repo::save_song(music, &mut song).await {
-            error!("Scan: failed to save song {}: {}", rel, e);
-            summary.failed += 1;
-            continue;
-        }
-        if apply_cached_enrichment(music, &mut song).await
-            && let Err(e) = music_repo::save_song(music, &mut song).await
-        {
-            error!("Scan: failed to re-save enriched song {}: {}", rel, e);
-        }
-        if is_new {
-            summary.added += 1;
-        } else {
-            summary.updated += 1;
-        }
-        if (i + 1) % 50 == 0 {
-            info!("Processed {} / {} files...", i + 1, files.len());
+    while let Some(result) = workers.join_next().await {
+        match result {
+            Ok(local) => summary.merge(local),
+            Err(e) => error!("Scan: worker task failed: {}", e),
         }
     }
 
