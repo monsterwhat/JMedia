@@ -1,0 +1,203 @@
+# JMedia Architecture
+
+JMedia is a Rust implementation of the JMedia self-hosted media server. It is
+designed as a functional port of the legacy Java/Quarkus backend: the browser UI,
+HTTP API, WebSocket protocols, Xtream endpoints, and database-backed behavior
+remain compatible with existing clients.
+
+The legacy Java application is preserved on the `java-legacy` branch (v1.53.6).
+The `main` branch is the Rust workspace at the repository root.
+
+## Workspace
+
+| Crate | Responsibility |
+|---|---|
+| `crates/jmedia-core` | Domain types and pure logic: API envelopes, authentication helpers, playback/queue rules, genre normalization, video naming/season layout, stream/MIME policies, split planning, HLS helpers, subtitle conversion and preference scoring, media path naming, SmartNaming, and audio preference selection |
+| `crates/jmedia-db` | SQLite connection setup, embedded SQLx migrations, and repositories for settings, users/profiles/sessions, music, video, IPTV, sync, collections, and session state |
+| `crates/jmedia-music` | Music library scanning, tag reading/writing via Lofty, and content-addressed artwork storage |
+| `crates/jmedia-video` | FFprobe media analysis and asynchronous video library scanning/naming/track discovery |
+| `crates/jmedia-server` | axum HTTP/WebSocket server, static assets and Qute-compatible templates, application state, controllers/actors, workers, transcoding/HLS, enrichment clients, IPTV/Xtream, sync, and admin APIs |
+
+Deployment artifacts live in `deploy/`; architecture and maintenance
+documentation live in `docs/`.
+
+## Runtime lifecycle
+
+On startup the server:
+
+1. Reads configuration from environment variables (bind address, port,
+   `JMEDIA_HOME`, assets directory, log retention, local-network CIDRs).
+2. Creates the home/log directories and initializes rolling daily `tracing`
+   logs.
+3. Acquires the single-instance lock (`app.lock`) in `JMEDIA_HOME` and starts
+   the orphan external-tool reaper.
+4. Opens the three SQLite databases in WAL mode and runs pending migrations.
+5. Bootstraps an `admin` user and profile on an empty settings database; the
+   generated one-time password is written to the startup log.
+6. Initializes `AppState`, including the music/video controllers, transcoding
+   and segment-cache services, HLS manager, thumbnail/storyboard services,
+   metadata-enrichment workers, sync service, desktop controller, and
+   background task loops.
+7. Starts the axum listener with `ConnectInfo<SocketAddr>` support and graceful
+   shutdown on `SIGINT`/`SIGTERM`, stopping workers, HLS sessions, and active
+   transcodes cleanly.
+
+`AppState` (`crates/jmedia-server/src/lib.rs`) owns shared service handles and
+is passed to route handlers. Configuration is defined in `config.rs`.
+
+## Data and storage
+
+Runtime data is stored under `JMEDIA_HOME` (default `~/.jmedia`):
+
+| Path | Contents |
+|---|---|
+| `jmedia-settings.db` | Users, profiles, sessions, settings, pairing claims, media directories, sync servers/logs, Xtream sessions |
+| `jmedia-music.db` | Artists, albums, songs, genres, song analysis/enrichment caches, playlists, playback state/history |
+| `jmedia-video.db` | Series, videos, media files, audio/subtitle tracks, genres, collections, progress/history, scan state, season cache, IPTV/M3U/EPG, external videos |
+| `logs/` | Rotating `jmedia.YYYY-MM-DD.log` application logs |
+| `artwork/` | Downloaded/extracted music artwork files |
+| `thumbnails/`, `storyboards/` | Generated video images and contact sheets |
+| `music-transcode/` | Cached iOS AAC transcodes |
+| `scripts/`, `parakeet_venv/`, `cookies.txt`, `player-failures.jsonl` | Optional tooling, user cookies, and diagnostics |
+
+SQLite databases use WAL mode with normal synchronous settings and foreign-key
+enforcement. Migrations are embedded in the `jmedia-db` crate and applied
+automatically; existing deployments keep their data across upgrades.
+
+The static UI, templates, and `run_parakeet.py` live in
+`crates/jmedia-server/assets` (or the directory configured with
+`JMEDIA_ASSETS_DIR` for installed binaries).
+
+## HTTP, UI, and compatibility
+
+- **HTTP server:** axum 0.8 with tower-http middleware for compression
+  (gzip/deflate), CORS, tracing, and normalized trailing-slash paths.
+- **Authentication:** `JMEDIA_SESSION` cookie sessions backed by SQLite, bcrypt
+  password hashes, origin/CSRF checks, login/pairing rate limiting, and
+  local-network CIDR controls for cookie `Secure` behavior. API handlers use
+  the shared auth middleware and `AuthContext`/admin checks.
+- **UI:** The unchanged JMedia frontend (HTML pages, CSS, JS, WASM/HEVC/HLS.js
+  assets) is served from the assets directory. Server-rendered fragments use a
+  Rust Qute-compatible template engine (`jmedia-server::qute`) supporting the
+  directives and expressions used by the existing templates.
+- **API envelopes:** Responses preserve the Java shapes: standard
+  `success`/`data`/`error` envelopes where expected, raw JSON objects/arrays for
+  legacy endpoints, camel-case field names, and omission/null semantics matched
+  to existing clients.
+- **WebSockets:** music playback, video playback, and import-status sockets keep
+  the client message formats and synchronization behavior.
+- **Xtream Codes:** `player_api.php`, stream URLs, EPG, catch-up, live/VOD/
+  series playback, artwork, and proxy/HLS rewriting are implemented without
+  requiring Xtream clients to change.
+
+## Music subsystem
+
+- **Scanning:** recursive scans use `lofty` for tags and `jmedia-music` for
+  content-addressed artwork; SQLite repositories track artists, albums, songs,
+  genres, and enrichment caches.
+- **Playback:** a music controller actor manages queue state, shuffle/repeat
+  modes, Smart Shuffle scoring, crossfade/volume/seek state, persistence,
+  history, and WebSocket broadcasts. Playback state survives restarts.
+- **DJ mode:** transition planning uses BPM/key/energy/beat analysis,
+  configurable transition rules, and queue lookahead. Audio analysis decodes
+  PCM through FFmpeg and computes onset/beat/BPM features in Rust (DSP output
+  is an approximation of the legacy Java analyzers).
+- **Enrichment providers:** MusicBrainz, AcousticBrainz (low-level
+  `recording_ids` query), Deezer, and TheAudioDB (current free API key `123`,
+  track lookup with artist-art fallback), controlled by settings toggles and a
+  persistent cache. Requests are async, rate-limited, and sanitized in logs.
+- **Streaming:** Range-capable audio streaming; FLAC is transcoded/cached to AAC
+  for iOS clients.
+
+## Video subsystem
+
+- **Library scanning:** FFprobe gathers container/codec/audio/subtitle/technical
+  metadata; `SmartNaming` and season-layout logic classify movies, episodes,
+  extras, and specially named content. Scans support incremental/full modes,
+  persisted resume state, cancellation, and orphan/relocation handling.
+- **Metadata and images:** TMDb, OMDb, TVMaze, IntroDB, and related provider
+  clients enrich titles, ratings, descriptions, genres, cast, artwork,
+  thumbnails, and storyboards. Providers are toggleable and cached; artwork
+  downloads use content validation and atomic file updates.
+- **Playback and streaming:** Browser direct play uses fast-start Range
+  responses when possible. Otherwise FFmpeg remuxes or transcodes to fragmented
+  MP4 or HLS. HLS sessions manage fMP4 segments, audio renditions, WebVTT
+  subtitle renditions, cleanup, and encoder recovery. `TranscodingService`
+  enforces concurrency permits and hardware/software fallback; GPU detection,
+  encoder probing, GPU scheduling, HDR tone mapping, keyframe indexing, and a
+  persistent segment cache support progressive seeking.
+- **Subtitles:** Sidecar discovery and embedded-track extraction cover SRT,
+  ASS/SSA, WebVTT, forced/SDH tracks, language/dialect preference matching, and
+  PGS OCR via Tesseract. Optional AI generation/translation shells out to the
+  Python Parakeet/NLLB sidecar (`assets/scripts/run_parakeet.py`).
+- **Management:** Collections, playback queues, history, watchlists, progress
+  rules, resume/watch state, video conversion jobs, episode splitting, and
+  metadata verification/management views are exposed through the same REST and
+  UI fragment endpoints as the Java application.
+
+## IPTV, Xtream, sync, and platform features
+
+- **IPTV:** M3U playlists, live channels/groups, XMLTV EPG import/export, and
+  background stream status checks.
+- **Xtream:** category/stream/material generation, series/VOD/live/timeshift
+  and catch-up URL handling, session lifecycle tracking, artwork endpoints, and
+  private-source SSRF protections consistent with settings.
+- **Sync and pairing:** Sync servers/exchange with gzip payloads and API-key
+  authentication; QR pairing creates short-lived codes and redeemable sessions
+  for TV clients.
+- **Operations/UI support:** activity/audit/statistics APIs, system/GPU/FFmpeg
+  discovery endpoints, settings and installation/import services, HTTPS
+  certificate configuration, update-check endpoints, desktop browser/tray
+  behavior on Windows, and headless-safe behavior on servers.
+
+## External tools and providers
+
+Core functionality depends on **FFmpeg/FFprobe** for media processing. The
+following remain optional external integrations wrapped as subprocesses:
+
+| Tool / provider | Purpose |
+|---|---|
+| FFmpeg / FFprobe | Probing, remux/transcode, HLS, thumbnails, storyboards, subtitle extraction/muxing, audio decode |
+| Python Parakeet/NLLB sidecar | Optional AI subtitle generation and translation |
+| Tesseract | PGS/DVD/DVB subtitle OCR |
+| `yt-dlp`, `spotDL`, Node/Deno | Optional URL media downloads/imports |
+| Java `keytool` | Optional self-signed HTTPS keystore generation |
+
+Metadata providers (TMDb, OMDb, TVMaze, IntroDB, MusicBrainz, AcousticBrainz,
+Deezer, TheAudioDB) are small async `reqwest` clients using rustls. Base URLs
+and the update API URL can be overridden with environment variables for
+offline/local verification; see the corresponding modules in
+`crates/jmedia-server/src`.
+
+## Configuration summary
+
+| Variable | Default | Description |
+|---|---|---|
+| `JMEDIA_HOST` | `0.0.0.0` | Listen address |
+| `JMEDIA_PORT` | `8080` | Listen port |
+| `JMEDIA_HOME` | `~/.jmedia` | Data root for SQLite DBs, logs, artwork, caches, and user files |
+| `JMEDIA_ASSETS_DIR` | compile-time crate `assets/` path | Directory containing templates, pages, static assets, scripts |
+| `JMEDIA_LOG_MAX_FILES` | `30` | Rolling log retention count |
+| `JMEDIA_LOCAL_NETWORK_CIDRS` | default LAN/loopback list | CIDRs eligible for non-`Secure` session cookies |
+| `JMEDIA_HEADLESS`, `JMEDIA_DESKTOP_DISABLE` | unset | Explicitly disable desktop/tray/browser behavior on servers |
+
+## Reliability, security, and testing
+
+- External process wrappers use timeouts, cancellable Tokio task groups, and
+  graceful cleanup; the single-instance lock prevents duplicate servers sharing
+  one home.
+- Logging uses `tracing` daily rolling files; error paths emit structured
+  context and sensitive values (API keys, passwords, tokens, URL credentials)
+  are masked.
+- Input validation, SSRF protection for proxy/Xtream streams, path handling,
+  admin authorization, and rate limiting are enforced in handlers and shared
+  helpers.
+- Unit tests cover pure core logic, database/repository helpers, parsers,
+  streaming naming/policy rules, provider payload parsing, and server
+  components. Run:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
+```

@@ -923,6 +923,9 @@ pub async fn run_scheduled_stream_check_once(state: &AppState) {
         .connect_timeout(CHECK_TIMEOUT)
         .timeout(CHECK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
+        // Probes hit tens of thousands of mostly unique channel URLs; retaining
+        // idle keep-alive sockets can exhaust the process FD limit.
+        .pool_max_idle_per_host(0)
         .build()
     {
         Ok(c) => c,

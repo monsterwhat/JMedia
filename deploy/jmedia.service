@@ -5,6 +5,7 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+LimitNOFILE=65536:524288
 Type=simple
 User=alvaro
 Group=alvaro
