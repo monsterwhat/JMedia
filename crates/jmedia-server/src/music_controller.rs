@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jmedia_core::genre;
 use jmedia_core::playback::{DjSettings, MAX_QUEUE_AHEAD, PlaybackState, RepeatMode, ShuffleMode};
+use jmedia_core::shuffle::{ShuffleOptions, ShuffleTrack, perceived_shuffle_order};
 use jmedia_db::music_repo::{self, SongRow};
 use jmedia_db::{playback_repo, repo, settings_repo};
 use serde_json::Value;
@@ -71,6 +72,32 @@ fn shuffle_slice<T>(v: &mut [T]) {
     for i in (1..v.len()).rev() {
         let j = (next_random() % (i as u64 + 1)) as usize;
         v.swap(i, j);
+    }
+}
+
+/// Fresh per-shuffle seed so repeated shuffle/smart-shuffle runs differ.
+fn fresh_shuffle_seed() -> u64 {
+    let nanos = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as u64,
+        Err(e) => {
+            tracing::warn!(
+                "System clock is before UNIX_EPOCH while seeding shuffle: {}",
+                e
+            );
+            0
+        }
+    };
+    next_random() ^ nanos.rotate_left(23)
+}
+
+fn shuffle_track_for_song(song: &SongRow) -> ShuffleTrack {
+    let canonical_genre = genre_key(song.genre.as_deref());
+    ShuffleTrack {
+        id: song.id,
+        artist: song.artist.clone(),
+        album: song.album.clone(),
+        genre: (!canonical_genre.is_empty()).then_some(canonical_genre),
+        bpm: song.bpm,
     }
 }
 
@@ -239,7 +266,9 @@ fn apply_strictness_bpm_tolerance(
     }
 }
 
-/// Candidate score rules from `PlaybackQueueController.selectBestCandidate`.
+/// Candidate score for Smart Shuffle's manual/skip re-target.
+/// Rewards close BPM for a smooth transition while penalizing repeated artists
+/// and albums so the perceived-random spacing of the queue is preserved.
 fn smart_candidate_score(
     candidate: &SongRow,
     last_album: Option<&str>,
@@ -251,30 +280,22 @@ fn smart_candidate_score(
     let candidate_album = candidate.album.as_deref();
     let candidate_artist = candidate.artist.as_deref();
 
-    if let Some(album) = candidate_album
-        && !album.trim().is_empty()
-        && let Some(last) = last_album
-        && album.eq_ignore_ascii_case(last)
-    {
-        if consecutive_albums < 4 {
-            score += 3;
-        } else {
-            score -= 2;
-        }
-    }
-
     if let Some(artist) = candidate_artist
         && !artist.trim().is_empty()
         && let Some(last) = last_artist
         && artist.eq_ignore_ascii_case(last)
     {
-        score += 2;
-        let same_album = match (candidate_album, last_album) {
-            (Some(ca), Some(la)) => ca.eq_ignore_ascii_case(la),
-            _ => false,
-        };
-        if !same_album {
-            score += 1;
+        score -= 4;
+    }
+
+    if let Some(album) = candidate_album
+        && !album.trim().is_empty()
+        && let Some(last) = last_album
+        && album.eq_ignore_ascii_case(last)
+    {
+        score -= 2;
+        if consecutive_albums >= 4 {
+            score -= 1;
         }
     }
 
@@ -284,6 +305,8 @@ fn smart_candidate_score(
             score += 2;
         } else if diff <= 8 {
             score += 1;
+        } else if diff > 30 {
+            score -= 1;
         }
     }
     score
@@ -1821,7 +1844,7 @@ impl Actor {
         st.clear_dj_transition_plan();
         st.smart_shuffle_retarget_pending = false;
         match mode {
-            ShuffleMode::Shuffle => self.init_shuffle(&mut st),
+            ShuffleMode::Shuffle => self.init_shuffle(&mut st).await,
             ShuffleMode::SmartShuffle => self.init_smart_shuffle(&mut st, profile_id).await,
             ShuffleMode::Off => self.clear_shuffle(&mut st),
         }
@@ -1845,7 +1868,7 @@ impl Actor {
         st.clear_dj_transition_plan();
         st.smart_shuffle_retarget_pending = false;
         match new_mode {
-            ShuffleMode::Shuffle => self.init_shuffle(&mut st),
+            ShuffleMode::Shuffle => self.init_shuffle(&mut st).await,
             ShuffleMode::SmartShuffle => self.init_smart_shuffle(&mut st, profile_id).await,
             ShuffleMode::Off => self.clear_shuffle(&mut st),
         }
@@ -2164,7 +2187,7 @@ impl Actor {
                 if let Some(req) = requested {
                     st.current_song_id = Some(req);
                 }
-                self.init_shuffle(&mut st);
+                self.init_shuffle(&mut st).await;
             }
             ShuffleMode::SmartShuffle => {
                 if let Some(req) = requested {
@@ -2372,27 +2395,63 @@ impl Actor {
         st.dj_genre_skip_count = 0;
     }
 
-    fn init_shuffle(&self, st: &mut PlaybackState) {
+    async fn load_shuffle_tracks(&self, ids: &[i64]) -> Option<Vec<ShuffleTrack>> {
+        let songs = match music_repo::find_songs_by_ids(&self.music, ids).await {
+            Ok(songs) => songs,
+            Err(e) => {
+                tracing::error!("Shuffle metadata lookup failed: {}", e);
+                return None;
+            }
+        };
+        let by_id: HashMap<i64, SongRow> = songs.into_iter().map(|s| (s.id, s)).collect();
+        Some(
+            ids.iter()
+                .map(|id| {
+                    by_id
+                        .get(id)
+                        .map(shuffle_track_for_song)
+                        .unwrap_or_else(|| ShuffleTrack {
+                            id: *id,
+                            ..ShuffleTrack::default()
+                        })
+                })
+                .collect(),
+        )
+    }
+
+    async fn init_shuffle(&mut self, st: &mut PlaybackState) {
         if st.original_cue.is_empty() {
             st.original_cue = st.cue.clone();
         }
         if st.cue.is_empty() {
             return;
         }
-        if let Some(current) = st.current_song_id {
-            if let Some(pos) = st.cue.iter().position(|x| *x == current) {
-                st.cue.remove(pos);
-                shuffle_slice(&mut st.cue);
-                st.cue.insert(0, current);
-                st.cue_index = 0;
-            } else {
-                shuffle_slice(&mut st.cue);
-                st.cue_index = 0;
+        let ids = st.cue.clone();
+        let pinned = st.current_song_id.filter(|id| ids.contains(id));
+        let seed = fresh_shuffle_seed();
+        let order = match self.load_shuffle_tracks(&ids).await {
+            Some(tracks) => {
+                perceived_shuffle_order(&tracks, pinned, seed, &ShuffleOptions::standard())
             }
-        } else {
-            shuffle_slice(&mut st.cue);
-            st.cue_index = 0;
-        }
+            None => {
+                tracing::error!(
+                    "Shuffle metadata load failed; falling back to plain Fisher-Yates order"
+                );
+                let mut cue = ids;
+                if let Some(current) = pinned
+                    && let Some(pos) = cue.iter().position(|x| *x == current)
+                {
+                    cue.remove(pos);
+                    shuffle_slice(&mut cue);
+                    cue.insert(0, current);
+                } else {
+                    shuffle_slice(&mut cue);
+                }
+                cue
+            }
+        };
+        st.cue = order;
+        st.cue_index = 0;
         self.enforce_queue_window(st);
     }
 
@@ -2602,7 +2661,7 @@ impl Actor {
         st.original_cue.clear();
         st.cue_index = -1;
         match st.shuffle_mode {
-            ShuffleMode::Shuffle => self.init_shuffle(st),
+            ShuffleMode::Shuffle => self.init_shuffle(st).await,
             ShuffleMode::SmartShuffle => self.init_smart_shuffle(st, profile_id).await,
             ShuffleMode::Off => {}
         }
@@ -2641,7 +2700,7 @@ impl Actor {
         };
         let min_bpm = st.dj_bpm_min.max(0) as i64;
         let max_bpm = st.dj_bpm_max.max(0) as i64;
-        let mut filtered: Vec<SongRow> = songs
+        let filtered: Vec<SongRow> = songs
             .into_iter()
             .filter(|s| {
                 (is_genre_pool_unrestricted(st) || is_genre_allowed(st, s.genre.as_deref()))
@@ -2657,69 +2716,19 @@ impl Actor {
             );
             return;
         }
-        let mut current_bpm = 0i64;
-        if let Some(cur_id) = st.current_song_id
-            && let Some(cur) = filtered.iter().find(|s| s.id == cur_id)
-            && cur.bpm > 0
-        {
-            current_bpm = cur.bpm;
+        let bpm_tolerance = self.effective_bpm_tolerance(st, "").await;
+        let tracks: Vec<ShuffleTrack> = filtered.iter().map(shuffle_track_for_song).collect();
+        let pinned = st
+            .current_song_id
+            .filter(|id| filtered.iter().any(|song| song.id == *id));
+        let seed = fresh_shuffle_seed();
+        let mut new_cue =
+            perceived_shuffle_order(&tracks, pinned, seed, &ShuffleOptions::smart(bpm_tolerance));
+        if st.dj_max_consecutive_by_artist > 0 {
+            let songs_by_id: HashMap<i64, SongRow> =
+                filtered.into_iter().map(|song| (song.id, song)).collect();
+            self.enforce_max_consecutive_by_artist(st, &mut new_cue, &songs_by_id);
         }
-        // Group by primary canonical genre.
-        let mut groups: HashMap<String, Vec<SongRow>> = HashMap::new();
-        for song in filtered.drain(..) {
-            groups
-                .entry(genre_key(song.genre.as_deref()))
-                .or_default()
-                .push(song);
-        }
-        let mut genres: Vec<String> = groups.keys().cloned().collect();
-        shuffle_slice(&mut genres);
-
-        let block_size = if st.dj_songs_per_genre > 0 {
-            st.dj_songs_per_genre as usize
-        } else {
-            1
-        };
-        let mut sorted_by_genre: HashMap<String, VecDeque<SongRow>> = HashMap::new();
-        let mut songs_by_id: HashMap<i64, SongRow> = HashMap::new();
-        for (g, mut songs_in_genre) in groups {
-            if current_bpm > 0 {
-                shuffle_slice(&mut songs_in_genre);
-                songs_in_genre.sort_by_key(|s| {
-                    if s.bpm > 0 {
-                        (s.bpm - current_bpm).abs()
-                    } else {
-                        i64::MAX
-                    }
-                });
-            } else {
-                shuffle_slice(&mut songs_in_genre);
-            }
-            for s in &songs_in_genre {
-                songs_by_id.insert(s.id, s.clone());
-            }
-            sorted_by_genre.insert(g, songs_in_genre.into());
-        }
-
-        let mut new_cue: Vec<i64> = Vec::with_capacity(songs_by_id.len());
-        let mut remaining_genres: Vec<String> = genres.clone();
-        while !remaining_genres.is_empty() {
-            let mut still_remaining = Vec::new();
-            for g in remaining_genres {
-                if let Some(queue) = sorted_by_genre.get_mut(&g) {
-                    for _ in 0..block_size {
-                        if let Some(song) = queue.pop_front() {
-                            new_cue.push(song.id);
-                        }
-                    }
-                    if !queue.is_empty() {
-                        still_remaining.push(g);
-                    }
-                }
-            }
-            remaining_genres = still_remaining;
-        }
-        self.enforce_max_consecutive_by_artist(st, &mut new_cue, &songs_by_id);
 
         let current_id = st.current_song_id;
         st.cue = new_cue;
@@ -3062,6 +3071,13 @@ impl Actor {
                 "[DJ] Respecting already planned transition to song ID: {:?}",
                 st.dj_next_song_id
             );
+            return;
+        }
+        // The queue was already built with perceived-random spacing. Keep that
+        // order for normal playback / DJ lookahead; only re-target when the user
+        // manually selected a track or explicitly skipped early.
+        if !retarget_manual && !skipped_early {
+            tracing::debug!("[smart] keeping spaced queue order for next song");
             return;
         }
         // songsPerGenre = 0 is mixed mode: keep the interleaved order unless a
@@ -3621,7 +3637,7 @@ impl Actor {
                     st.original_cue = Vec::new();
                     st.cue_index = -1;
                     match st.shuffle_mode {
-                        ShuffleMode::Shuffle => self.init_shuffle(st),
+                        ShuffleMode::Shuffle => self.init_shuffle(st).await,
                         ShuffleMode::SmartShuffle => self.init_smart_shuffle(st, profile_id).await,
                         ShuffleMode::Off => {
                             shuffle_slice(&mut st.cue);
@@ -3902,21 +3918,27 @@ mod tests {
 
     #[test]
     fn shuffle_preserves_current_head() {
-        let mut st = PlaybackState::default_for(1, "b");
-        st.cue = (1..=20).collect();
-        st.current_song_id = Some(7);
-        // Local replica of init_shuffle's contract.
-        if let Some(cur) = st.current_song_id
-            && let Some(pos) = st.cue.iter().position(|x| *x == cur)
-        {
-            st.cue.remove(pos);
-            shuffle_slice(&mut st.cue);
-            st.cue.insert(0, cur);
-            st.cue_index = 0;
-        }
-        assert_eq!(st.cue[0], 7);
-        assert_eq!(st.cue_index, 0);
-        assert_eq!(st.cue.len(), 20);
+        let songs: Vec<SongRow> = (1..=20)
+            .map(|id| {
+                song_row(
+                    id,
+                    Some(&format!("Artist {}", id % 5)),
+                    Some(&format!("Album {}", id % 7)),
+                    120,
+                )
+            })
+            .collect();
+        let tracks: Vec<ShuffleTrack> = songs.iter().map(shuffle_track_for_song).collect();
+        let order = perceived_shuffle_order(
+            &tracks,
+            Some(7),
+            fresh_shuffle_seed(),
+            &ShuffleOptions::standard(),
+        );
+        assert_eq!(order[0], 7);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (1..=20).collect::<Vec<i64>>());
     }
 
     fn song_row(id: i64, artist: Option<&str>, album: Option<&str>, bpm: i64) -> SongRow {
@@ -4037,38 +4059,72 @@ mod tests {
     }
 
     #[test]
-    fn smart_candidate_scoring_matches_java() {
+    fn smart_candidate_scoring_penalizes_repeats_and_rewards_bpm() {
         let current = song_row(1, Some("Artist A"), Some("Album A"), 120);
-        let candidate = song_row(2, Some("artist a"), Some("album a"), 122);
-        assert_eq!(
-            smart_candidate_score(&candidate, Some("album a"), Some("artist a"), 3, &current),
-            7
-        );
-        assert_eq!(
-            smart_candidate_score(&candidate, Some("album a"), Some("artist a"), 4, &current),
-            2
-        );
-        let different_album = song_row(3, Some("artist a"), Some("Album B"), 128);
+        let same_artist_album = song_row(2, Some("artist a"), Some("album a"), 122);
+        // Same artist (-4) + same album (-2) + close BPM (+2) = -4.
         assert_eq!(
             smart_candidate_score(
-                &different_album,
+                &same_artist_album,
+                Some("album a"),
+                Some("artist a"),
+                3,
+                &current
+            ),
+            -4
+        );
+        // Long consecutive album run adds another -1.
+        assert_eq!(
+            smart_candidate_score(
+                &same_artist_album,
+                Some("album a"),
+                Some("artist a"),
+                4,
+                &current
+            ),
+            -5
+        );
+        let same_artist_different_album = song_row(3, Some("artist a"), Some("Album B"), 128);
+        // Same artist (-4) + close BPM (+1) = -3.
+        assert_eq!(
+            smart_candidate_score(
+                &same_artist_different_album,
                 Some("album a"),
                 Some("artist a"),
                 0,
                 &current
             ),
-            4
+            -3
         );
         let no_tags = song_row(4, None, None, 120);
+        // No metadata conflicts + exact BPM (+2) = 2.
         assert_eq!(
             smart_candidate_score(&no_tags, Some("album"), Some("artist"), 0, &current),
             2
         );
-        // Same artist with lastAlbum null gets the variety bonus.
-        let variety = song_row(5, Some("artist a"), Some("Album B"), 140);
+        let different_artist_same_album = song_row(5, Some("Artist B"), Some("album a"), 140);
+        // Same album (-2) + 20 BPM jump (0) = -2.
         assert_eq!(
-            smart_candidate_score(&variety, None, Some("artist a"), 0, &current),
-            3
+            smart_candidate_score(
+                &different_artist_same_album,
+                Some("album a"),
+                Some("artist a"),
+                0,
+                &current
+            ),
+            -2
+        );
+        let different_everything = song_row(6, Some("Artist C"), Some("Album C"), 80);
+        // Big BPM jump (>30) is penalized by -1.
+        assert_eq!(
+            smart_candidate_score(
+                &different_everything,
+                Some("album a"),
+                Some("artist a"),
+                0,
+                &current
+            ),
+            -1
         );
     }
 

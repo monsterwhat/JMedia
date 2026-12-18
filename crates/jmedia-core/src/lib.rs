@@ -21,6 +21,9 @@ pub mod genre;
 /// Music playback state types and queue window helpers (`Models/Music/PlaybackState`).
 pub mod playback;
 
+/// Perceived-random shuffle ordering (artist/album/genre spacing with jitter).
+pub mod shuffle;
+
 /// Video naming + season-layout pure logic (`SmartNamingService`, `SeasonLayoutService`).
 pub mod video;
 

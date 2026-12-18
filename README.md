@@ -14,7 +14,9 @@ data model as the legacy Java/Quarkus JMedia application.
 - **Music library**: recursive library scanning, tag/artwork handling, playlists,
   search, Range audio streaming, playback queues, shuffle/repeat/Smart Shuffle,
   DJ mode and transition planning, audio analysis, and FLAC→AAC conversion for
-  iOS clients.
+  iOS clients. Shuffle and Smart Shuffle use a perceived-random order that
+  spaces artists, albums, and genres (with BPM-smoothed Smart Shuffle) and
+  produces a fresh ordering each time it is applied.
 - **Music enrichment**: MusicBrainz, AcousticBrainz, Deezer, and TheAudioDB
   lookups with per-provider toggles and cached results.
 - **Video library**: movie, show, season, and episode organization with

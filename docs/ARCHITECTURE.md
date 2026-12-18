@@ -98,6 +98,12 @@ The static UI, templates, and `run_parakeet.py` live in
 - **Playback:** a music controller actor manages queue state, shuffle/repeat
   modes, Smart Shuffle scoring, crossfade/volume/seek state, persistence,
   history, and WebSocket broadcasts. Playback state survives restarts.
+- **Perceived-random shuffle:** `jmedia-core::shuffle` builds a fresh-seeded
+  artist-zoned order with randomized phase/jitter, then runs a local
+  improvement pass to reduce nearby same-artist, same-album, and genre repeats.
+  Smart Shuffle keeps its configured pool filters (genre/year/BPM and
+  strictness/BPM tolerance), adds smooth BPM transitions, and preserves the
+  pinned current song first.
 - **DJ mode:** transition planning uses BPM/key/energy/beat analysis,
   configurable transition rules, and queue lookahead. Audio analysis decodes
   PCM through FFmpeg and computes onset/beat/BPM features in Rust (DSP output
