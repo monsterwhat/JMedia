@@ -380,11 +380,11 @@ class VideoSPA {
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js?v=2"><\/script>
             <script src="/js/player/StoryboardManager.js?v=4"><\/script>
-            <script src="/js/player/EventBinder.js?v=19"><\/script>
+            <script src="/js/player/EventBinder.js?v=20"><\/script>
             <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
             <script src="/js/player/SkipController.js?v=9"><\/script>
             <script src="/js/player/ProgressReporter.js?v=6"><\/script>
-            <script src="/js/player/NavigationManager.js?v=7"><\/script>
+            <script src="/js/player/NavigationManager.js?v=8"><\/script>
             <script src="/js/hls-loader.js?v=2"><\/script>
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
             <script src="/js/player/RecoveryController.js?v=6"><\/script>

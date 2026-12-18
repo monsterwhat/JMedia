@@ -224,7 +224,11 @@
                 if (p._applyingServerState || !p._hasPlayedData) return;
                 const d = p.video.duration;
                 if (!(d > 0) || p.video.currentTime < d - 1) return;
-                if (p.video.readyState < 3 || p.video.error) return;
+                // readyState can legitimately be HAVE_CURRENT_DATA (2) when playback
+                // reaches the end; requiring HAVE_FUTURE_DATA/ENOUGH_DATA (>= 3)
+                // suppressed auto-next on some streams. An actual media error is the
+                // only element-level failure that should block advancing.
+                if (p.video.error) return;
                 // A truncated stream ends far before the episode does. Advancing here is
                 // what tore down the stream the viewer asked for and jumped episodes.
                 const dbDuration = p.totalDuration || 0;

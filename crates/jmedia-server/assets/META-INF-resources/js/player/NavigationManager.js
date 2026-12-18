@@ -12,20 +12,50 @@
             this.player = player;
         }
 
+        // window.videoSPA is created globally on every page (it is loaded by
+        // index.html/music-dock.html), even when the cinema /video view is active.
+        // Only the classic /video-classic view renders into #spa-content, so use
+        // that DOM contract rather than the mere existence of the global.
+        _isClassicVideoSpa() {
+            return !!(window.videoSPA && document.getElementById('spa-content'));
+        }
+
         goBack() {
-            if (window.videoSPA) window.videoSPA.goBack();
-            else window.history.back();
+            if (this._isClassicVideoSpa()) {
+                window.videoSPA.goBack();
+            } else if (typeof window.closePlayerModal === 'function') {
+                window.closePlayerModal('view');
+            } else {
+                window.history.back();
+            }
         }
 
         goToDetails() {
             const p = this.player;
-            if (window.videoSPA) window.videoSPA.switchSection('details', { videoId: p.videoId });
+            if (this._isClassicVideoSpa()) {
+                window.videoSPA.switchSection('details', { videoId: p.videoId });
+                return;
+            }
+            if (typeof window.closePlayerModal === 'function' && typeof window.openDetails === 'function') {
+                window.closePlayerModal();
+                window.openDetails(p.videoId);
+            }
         }
 
         _navigateToVideo(videoId) {
             dbg('[NavigationManager] Navigating to video:', videoId);
-            if (window.videoSPA) {
+            if (this._isClassicVideoSpa()) {
                 window.videoSPA.playVideo(videoId);
+                return;
+            }
+            // Cinema /video UI: switch through its modal helpers so the new
+            // playback fragment replaces the current player and the UI follows.
+            if (typeof window.switchPlayerVideo === 'function') {
+                window.switchPlayerVideo(videoId);
+                return;
+            }
+            if (typeof window.openPlayerModal === 'function') {
+                window.openPlayerModal(videoId);
                 return;
             }
 

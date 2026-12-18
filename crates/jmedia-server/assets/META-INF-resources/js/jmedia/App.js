@@ -141,7 +141,10 @@
                 return;
             }
             if (this.currentView === viewName) {
-                if (viewName === 'video') {
+                // Only the classic video view is driven by VideoSPA; the default
+                // cinema /video view has no #spa-content and must not be routed
+                // through videoSPA.switchSection (it would tear down its player).
+                if (viewName === 'video-classic') {
                     const urlParams = new URLSearchParams(window.location.search);
                     const section = urlParams.get('section') || 'home';
                     const params = {};
