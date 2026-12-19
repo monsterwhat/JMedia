@@ -818,7 +818,10 @@ fn extract_zip_subtitle(bytes: &[u8]) -> Result<Vec<u8>, String> {
         if file.is_dir() {
             continue;
         }
-        let name = file.name().to_lowercase();
+        let name = file
+            .name()
+            .map_err(|e| format!("zip entry name invalid: {e}"))?
+            .to_lowercase();
         if name.ends_with(".srt")
             || name.ends_with(".ass")
             || name.ends_with(".ssa")

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.13"
+version = "2.0.14"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.95"
@@ -39,7 +39,7 @@ regex = "1"
 unicode-normalization = "0.1"
 flate2 = "1"
 base64 = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 md-5 = "0.10"
 libc = "0.2"
