@@ -307,10 +307,13 @@ body[data-video-active="true"] .music-player {
 
 .ass-canvas {
     position: absolute !important;
-    top: 0 !important;
-    left: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
+    /* JASSUB sets inline top/left/width/height to the actual video content box
+       (letterbox-aware). Do not mark these !important or the canvas stretches
+       across the full player container and distorts subtitle aspect ratio. */
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
     z-index: 2 !important;
     pointer-events: none !important;
 }

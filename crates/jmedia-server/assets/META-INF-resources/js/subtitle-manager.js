@@ -39,6 +39,9 @@ class SubtitleManager {
         this.currentStyle = null; // Will store current subtitle style
         this.boundVideo = null;
         this.boundContainer = null;
+        this.subtitleScale = 1; // Video content height / 720 reference height
+        this._scaleTracking = null;
+        this._scaleObserver = null;
         this.aiPollInterval = null;
         this.aiCancelRequested = false;
         this.aiPollVideoId = null;
@@ -83,6 +86,96 @@ class SubtitleManager {
             const stale = (container || document).querySelector('#firefox-subtitle-overlay');
             if (stale) stale.remove();
             this.overlayElement = null;
+        }
+        this._attachVideoScaleTracking(video);
+    }
+
+    /**
+     * Stop tracking a video that is being torn down. Without this, a stale
+     * ResizeObserver/window listener from the closed player stays alive and can
+     * recompute the subtitle scale for a detached video.
+     */
+    unbindVideo(video) {
+        if (video && this.boundVideo && video !== this.boundVideo) return;
+        this._detachVideoScaleTracking();
+        this.boundVideo = null;
+        this.boundContainer = null;
+        this.subtitleScale = 1;
+        this._applySubtitleSize();
+    }
+
+    _detachVideoScaleTracking() {
+        if (this._scaleObserver) {
+            try { this._scaleObserver.disconnect(); } catch (e) {
+                console.warn('[SubtitleManager] Could not disconnect subtitle scale observer:', e);
+            }
+            this._scaleObserver = null;
+        }
+        const tracking = this._scaleTracking;
+        if (tracking) {
+            tracking.video.removeEventListener('loadedmetadata', tracking.onChange);
+            tracking.video.removeEventListener('loadeddata', tracking.onChange);
+            tracking.video.removeEventListener('resize', tracking.onChange);
+            window.removeEventListener('resize', tracking.onChange);
+            this._scaleTracking = null;
+        }
+    }
+
+    /**
+     * Height of the actual displayed video content (excluding letterbox bars).
+     * Uses object-fit: contain math against the video's native aspect ratio.
+     */
+    _videoContentHeight() {
+        const video = this.boundVideo;
+        if (!video) return 0;
+        const cw = video.clientWidth || 0;
+        const ch = video.clientHeight || 0;
+        if (cw <= 0 || ch <= 0) return 0;
+        const vw = video.videoWidth || 0;
+        const vh = video.videoHeight || 0;
+        if (vw > 0 && vh > 0) {
+            const videoRatio = vw / vh;
+            const elementRatio = cw / ch;
+            return elementRatio > videoRatio ? ch : cw / videoRatio;
+        }
+        return ch;
+    }
+
+    _attachVideoScaleTracking(video) {
+        this._detachVideoScaleTracking();
+        const onChange = () => this._updateSubtitleScale();
+        this._scaleTracking = { video, onChange };
+        video.addEventListener('loadedmetadata', onChange);
+        video.addEventListener('loadeddata', onChange);
+        video.addEventListener('resize', onChange);
+        window.addEventListener('resize', onChange);
+        if (typeof ResizeObserver !== 'undefined') {
+            this._scaleObserver = new ResizeObserver(onChange);
+            this._scaleObserver.observe(video);
+            if (this.boundContainer) this._scaleObserver.observe(this.boundContainer);
+        }
+        onChange();
+    }
+
+    _updateSubtitleScale() {
+        const height = this._videoContentHeight();
+        const next = height > 0 ? Math.max(0.1, Math.min(8, height / 720)) : 1;
+        if (Math.abs(next - (this.subtitleScale || 1)) < 0.005) return;
+        this.subtitleScale = next;
+        this._applySubtitleSize();
+    }
+
+    _effectiveFontSizePx() {
+        const raw = Number(this.currentStyle && this.currentStyle.size);
+        const size = Number.isFinite(raw) && raw > 0 ? raw : 20;
+        return Math.max(1, size * (this.subtitleScale || 1));
+    }
+
+    _applySubtitleSize() {
+        const effectiveSize = Number(this._effectiveFontSizePx().toFixed(2));
+        document.documentElement.style.setProperty('--subtitle-font-size', effectiveSize + 'px');
+        if (this.currentStyle && this.overlayElement) {
+            this.overlayElement.style.fontSize = `${effectiveSize}px`;
         }
     }
 
@@ -443,7 +536,7 @@ class SubtitleManager {
 
         const root = document.documentElement;
         root.style.setProperty('--subtitle-font-family', style.font);
-        root.style.setProperty('--subtitle-font-size', style.size + 'px');
+        this._applySubtitleSize();
         root.style.setProperty('--subtitle-text-color', style.color);
         root.style.setProperty('--subtitle-bg-color', `rgba(0, 0, 0, ${style.bgOpacity})`);
         root.style.setProperty('--subtitle-line-height', style.lineHeight);
@@ -671,7 +764,7 @@ class SubtitleManager {
         const s = this.currentStyle;
         this.overlayElement.style.color = s.color;
         this.overlayElement.style.fontFamily = s.font;
-        this.overlayElement.style.fontSize = `${s.size}px`;
+        this.overlayElement.style.fontSize = `${Number(this._effectiveFontSizePx().toFixed(2))}px`;
         this.overlayElement.style.lineHeight = s.lineHeight;
         this.overlayElement.style.backgroundColor = `rgba(0, 0, 0, ${s.bgOpacity})`;
     }

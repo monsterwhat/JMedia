@@ -1220,6 +1220,9 @@ if (typeof window.SimplePlayer === 'undefined') {
                 this._hlsInstance.destroy();
                 this._hlsInstance = null;
             }
+            if (window.subtitleManager && typeof window.subtitleManager.unbindVideo === 'function') {
+                window.subtitleManager.unbindVideo(this.video);
+            }
             // Central teardown: clears the watchdog, seek-retry, swap-safety, stall and
             // native-HLS timers plus any HLS session, so nothing can fire later and
             // start audio on a detached element.

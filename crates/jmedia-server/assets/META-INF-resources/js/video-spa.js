@@ -356,7 +356,7 @@ class VideoSPA {
         const alts = v.alternativeUrls && Array.isArray(v.alternativeUrls) && v.alternativeUrls.length > 0
             ? JSON.stringify(v.alternativeUrls).replace(/"/g, '&quot;') : '';
         return `
-            <link rel="stylesheet" href="/css/player.css?v=3"/>
+            <link rel="stylesheet" href="/css/player.css?v=4"/>
             <div class="player-container paused" id="customPlayer"
                  data-external-url="${this.escapeAttr(proxyUrl)}"
                  data-external-original-url="${this.escapeAttr(v.url)}"
@@ -376,7 +376,7 @@ class VideoSPA {
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
             <script src="/js/player/ControlsManager.js?v=4"><\/script>
             <script src="/js/player/FullscreenManager.js?v=3"><\/script>
-            <script src="/js/player/SubtitleController.js?v=13"><\/script>
+            <script src="/js/player/SubtitleController.js?v=14"><\/script>
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
             <script src="/js/player/SubtitleSettingsUI.js?v=2"><\/script>
             <script src="/js/player/StoryboardManager.js?v=4"><\/script>
@@ -389,7 +389,7 @@ class VideoSPA {
             <script src="/js/player/MediaSessionController.js?v=2"><\/script>
             <script src="/js/player/RecoveryController.js?v=6"><\/script>
             <script src="/js/player/PlayerFailureReporter.js?v=1"><\/script>
-            <script src="/js/simple-player.js?v=33"><\/script>
+            <script src="/js/simple-player.js?v=34"><\/script>
             <script>
                 (function() {
                     var requiredModules = [

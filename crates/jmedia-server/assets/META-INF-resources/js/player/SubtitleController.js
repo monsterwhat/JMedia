@@ -18,6 +18,12 @@
     /** JASSUB 2.5.36 as ES modules, see lib/jassub/README.md. */
     const JASSUB_BASE = '/lib/jassub/';
 
+    // Subtitle font size is configured in CSS pixels for a 720p-tall picture
+    // (the same reference height mpv/Kodi/libass use for user styles). ASS
+    // Fontsize values are in PlayResY script units, so they must be converted
+    // accordingly instead of copying the pixel value verbatim.
+    const ASS_REFERENCE_HEIGHT = 720;
+
     function warnSubtitleApiOnce() {
         if (!window.__subtitleApiMissingWarned) {
             window.__subtitleApiMissingWarned = true;
@@ -353,11 +359,46 @@
             return raw.replace(/['"]/g, '').split(',')[0].trim().toLowerCase();
         }
 
+        /**
+         * Resolve the script's PlayResY using libass's fallback rules.
+         * ASS Fontsize (and inline \fs tags) are expressed in PlayResY units;
+         * libass scales them to the render height. Assuming 720 when PlayResY is
+         * missing is wrong for 384x288 scripts (e.g. common SRT conversions).
+         */
+        assPlayResY(content) {
+            const text = String(content || '');
+            const resXMatch = /^\s*PlayResX\s*:\s*([0-9]+(?:\.[0-9]+)?)/im.exec(text);
+            const resYMatch = /^\s*PlayResY\s*:\s*([0-9]+(?:\.[0-9]+)?)/im.exec(text);
+            const resX = resXMatch ? parseFloat(resXMatch[1]) : 0;
+            const resY = resYMatch ? parseFloat(resYMatch[1]) : 0;
+            if (Number.isFinite(resY) && resY > 0) return resY;
+            if (Number.isFinite(resX) && resX > 0) {
+                // Match libass: legacy PlayResX=1280 without PlayResY means 1024;
+                // otherwise 4:3 height derived from the width.
+                if (Math.floor(resX) === 1280) return 1024;
+                return Math.max(1, Math.floor(resX * 3 / 4));
+            }
+            return 288;
+        }
+
+        /** Convert a user setting (px at 720p height) to ASS PlayResY units. */
+        assFontSizeForStyle(userSize, playResY) {
+            const safeUserSize = Number.isFinite(userSize)
+                ? Math.max(8, Math.min(200, userSize))
+                : 20;
+            const resY = Number.isFinite(playResY) && playResY > 0 ? playResY : 288;
+            const scaled = safeUserSize * (resY / ASS_REFERENCE_HEIGHT);
+            // ASS Fontsize spec limit is 511; keep one decimal for scripts whose
+            // PlayResY does not divide evenly (e.g. 1076 -> 29.9).
+            return Math.max(1, Math.min(511, Math.round(scaled * 10) / 10));
+        }
+
         applyStyleToAssContent(content, style) {
             // ASS style lines are comma-separated: a stray comma in size/font would
             // shift every following field. Clamp and sanitise both before writing.
             const rawSize = Number(style && style.size);
-            const fontSize = Number.isFinite(rawSize) ? Math.max(8, Math.min(200, Math.round(rawSize))) : 20;
+            const userSize = Number.isFinite(rawSize) ? rawSize : 20;
+            const fontSize = this.assFontSizeForStyle(userSize, this.assPlayResY(content));
             const colorHex = style && style.color ? style.color : '#ffffff';
             const assColor = this.hexToAssColor(colorHex);
             const fontName = this.assFontName(style).replace(/[,\r\n]/g, '').trim() || 'arial';
