@@ -1286,6 +1286,10 @@ pub fn app(state: AppState) -> Router {
             "/api/hls/session/{session_id}",
             post(hls_api::create_session).delete(hls_api::destroy_session),
         )
+        .route(
+            "/api/hls/session/{session_id}/keepalive",
+            post(hls_api::keepalive_session),
+        )
         .route("/api/hls/master/{file}", get(hls_api::get_master_playlist))
         .route(
             "/api/hls/playlist/{session_id}/{file}",

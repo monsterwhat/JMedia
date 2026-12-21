@@ -1,6 +1,7 @@
 //! HLS HTTP endpoints — port of `API/Rest/HlsResource.java`:
 //!  - `POST   /api/hls/session/{videoId}` — create a session (returns `SessionInfo`)
 //!  - `DELETE /api/hls/session/{sessionId}` — destroy a session
+//!  - `POST   /api/hls/session/{sessionId}/keepalive` — touch an active session
 //!  - `GET    /api/hls/master/{sessionId}.m3u8` — master playlist
 //!  - `GET    /api/hls/playlist/{sessionId}/{variant}.m3u8` — media playlist
 //!  - `GET    /api/hls/media/{sessionId}/{variant}/init.mp4` — fMP4 init segment
@@ -167,6 +168,28 @@ pub async fn destroy_session(
     StatusCode::OK.into_response()
 }
 
+/// `POST /api/hls/session/{sessionId}/keepalive`
+/// Lightweight touch used by a paused/hidden browser tab so an otherwise idle
+/// completed session stays alive until the viewer resumes or tears it down.
+pub async fn keepalive_session(
+    State(state): State<AppState>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    AxPath(session_id): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = state.hls.get_session(&session_id).await;
+    if !can_access(&state, session.as_ref(), &headers, &ip).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(session) = session else {
+        tracing::debug!("HLS keepalive for missing session {}", session_id);
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    session.mark_accessed();
+    tracing::debug!("HLS session {} keepalive", session_id);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// `GET /api/hls/master/{sessionId}.m3u8`
 pub async fn get_master_playlist(
     State(state): State<AppState>,
@@ -251,6 +274,15 @@ pub async fn get_segment(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if session.is_none() {
+        tracing::debug!(
+            "HLS segment request for missing session {} ({}/{})",
+            session_id,
+            variant,
+            filename
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let is_vtt = filename.ends_with(".vtt");
     let content_type = if is_vtt {
         "text/vtt"
@@ -262,8 +294,15 @@ pub async fn get_segment(
     let mut last_len_change = tokio::time::Instant::now();
 
     while tokio::time::Instant::now() < deadline {
-        if let Some(path) = state.hls.get_segment_path(&session_id, &filename).await
-            && let Ok(meta) = tokio::fs::metadata(&path).await
+        let Some(path) = state.hls.get_segment_path(&session_id, &filename).await else {
+            tracing::debug!(
+                "HLS session {} disappeared while serving segment {}",
+                session_id,
+                filename
+            );
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta.is_file()
         {
             if is_vtt {
@@ -307,12 +346,27 @@ pub async fn get_init_segment(
     if !can_access(&state, session.as_ref(), &headers, &ip).await {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if session.is_none() {
+        tracing::debug!(
+            "HLS init request for missing session {} ({})",
+            session_id,
+            variant
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut last_len: i64 = -1;
     let mut last_len_change = tokio::time::Instant::now();
     while tokio::time::Instant::now() < deadline {
-        if let Some(path) = state.hls.get_init_segment_path(&session_id, &variant).await
-            && let Ok(meta) = tokio::fs::metadata(&path).await
+        let Some(path) = state.hls.get_init_segment_path(&session_id, &variant).await else {
+            tracing::debug!(
+                "HLS session {} disappeared while serving init segment ({})",
+                session_id,
+                variant
+            );
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta.is_file()
         {
             let len = meta.len() as i64;
@@ -330,5 +384,10 @@ pub async fn get_init_segment(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    tracing::debug!(
+        "Init segment not ready after 5s: {}/{}",
+        session_id,
+        variant
+    );
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }

@@ -397,14 +397,15 @@
             const p = this.player;
             p._fallbackInProgress = false;
             // Chromium cannot start the server's growing fragmented MP4 through a
-            // plain <video src>; the normal transcode route is HLS for that reason.
-            // When this escalation is not itself recovering from a failed HLS
-            // session, rebuild the forced transcode as HLS so a direct HEVC copy
-            // that produced a black picture actually recovers. Firefox keeps the
-            // progressive route; it demuxes the same output correctly.
+            // plain <video src>, so every Chromium escalation must use a fresh
+            // forced-transcode HLS session - including after a failed/expired HLS
+            // session. initLocalHlsStream replaces the old server session and
+            // _startHlsEscalation tears down the old hls.js instance first.
+            // Firefox keeps the progressive route; it demuxes the same output
+            // correctly.
             const isFirefox = /Firefox\//i.test(navigator.userAgent || '');
             const canUseHls = !isFirefox
-                && !p._hlsInstance && !p._hlsSessionId && !p._hlsSessionPending
+                && !p.externalUrl && !p._isLive
                 && p.streamMgr && typeof p.streamMgr.initLocalHlsStream === 'function';
             if (canUseHls) {
                 this._startHlsEscalation(pos);
@@ -424,6 +425,15 @@
                 if (typeof Hls === 'undefined' || !Hls.isSupported()) {
                     p.streamMgr.fallbackToDirectStream(start, start);
                     return;
+                }
+                // Detach the old hls.js instance before creating the new session so
+                // its pending requests to the replaced session cannot race the
+                // escalation with a second rebuild.
+                if (p._hlsInstance) {
+                    try { p._hlsInstance.destroy(); } catch (e) {
+                        console.warn('[Recovery] old hls.destroy() during escalation failed:', e);
+                    }
+                    p._hlsInstance = null;
                 }
                 p.streamMgr.disableClientCodecs();
                 p.needsTranscode = true;

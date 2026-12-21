@@ -682,6 +682,12 @@ pub enum SessionState {
     Failed,
 }
 
+/// Completed HLS sessions stay available after the encoder finishes so a
+/// viewer can keep watching across pauses, seeks and tab throttling. The
+/// browser destroys the session explicitly on teardown; this TTL is only the
+/// fallback for abandoned sessions.
+pub const COMPLETED_SESSION_IDLE_TTL_MS: i64 = 60 * 60 * 1000;
+
 /// Session cleanup invariant (`HlsService.shouldReapSession`).
 pub fn should_reap_session(
     state: SessionState,
@@ -694,7 +700,6 @@ pub fn should_reap_session(
 ) -> bool {
     const STARTUP_DEADLINE_MS: i64 = 30 * 1000;
     const IDLE_TTL_MS: i64 = 60 * 1000;
-    let _ = last_accessed;
     match state {
         SessionState::Starting => (now - created_at) >= STARTUP_DEADLINE_MS,
         SessionState::Failed => true,
@@ -703,7 +708,8 @@ pub fn should_reap_session(
                 return false;
             }
             if !has_alive_process {
-                return !(completed_normally && (now - last_accessed) <= IDLE_TTL_MS);
+                return !(completed_normally
+                    && (now - last_accessed) <= COMPLETED_SESSION_IDLE_TTL_MS);
             }
             (now - last_accessed) > IDLE_TTL_MS
         }
@@ -986,10 +992,31 @@ mod tests {
             false,
             now
         ));
+        // A completed session survives a paused/viewer-idle stretch well beyond
+        // the encoder's 60s idle TTL (dropping it produced 503 segment errors).
+        assert!(!should_reap_session(
+            SessionState::Active,
+            now - 3_600_000,
+            now - 10 * 60_000,
+            true,
+            false,
+            false,
+            now
+        ));
+        // It is only reaped after the long completed-session grace period.
+        assert!(!should_reap_session(
+            SessionState::Active,
+            now - 3_600_000,
+            now - COMPLETED_SESSION_IDLE_TTL_MS,
+            true,
+            false,
+            false,
+            now
+        ));
         assert!(should_reap_session(
             SessionState::Active,
-            now - 120_000,
-            now - 61_000,
+            now - 3_600_000,
+            now - COMPLETED_SESSION_IDLE_TTL_MS - 1,
             true,
             false,
             false,

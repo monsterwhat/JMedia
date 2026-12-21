@@ -16,6 +16,27 @@
     const SEEK_COALESCE_MS = 250;
     /** A raw-file mode probe must settle within this window; a deferred seek waits for it. */
     const RAW_PROBE_TIMEOUT_MS = 5000;
+    /** Touch active local HLS sessions well before the server idle reaper runs. */
+    const HLS_KEEPALIVE_MS = 25 * 1000;
+    /** Consecutive expired-session rebuilds allowed before falling back to Recovery. */
+    const HLS_SESSION_EXPIRED_MAX_RETRIES = 2;
+
+    /** HTTP status carried by an hls.js ERROR payload, or 0 when unavailable. */
+    function hlsErrorStatus(data) {
+        if (!data) return 0;
+        const candidates = [
+            data.response && data.response.code,
+            data.response && data.response.status,
+            data.networkDetails && data.networkDetails.status,
+            data.context && data.context.response && data.context.response.code,
+            data.context && data.context.response && data.context.response.status
+        ];
+        for (let i = 0; i < candidates.length; i++) {
+            const n = Number(candidates[i]);
+            if (Number.isFinite(n) && n > 0) return n;
+        }
+        return 0;
+    }
 
     window.PlayerStreamManager = class {
         constructor(player) {
@@ -466,6 +487,7 @@
                     return;
                 }
                 p._hlsSessionId = data.sessionId;
+                this._startHlsKeepalive(data.sessionId);
                 // Real content origin: copy mode starts on the keyframe at or
                 // before the request. Use the server-reported value everywhere
                 // the clock/subtitles are derived, or both are off by the GOP
@@ -685,6 +707,9 @@
             });
             hls.loadSource(url);
             hls.attachMedia(p.video);
+            hls.on(Hls.Events.FRAG_LOADED, () => {
+                if (p._hlsInstance === hls) p._hlsExpiredRetries = 0;
+            });
 
             if (p.recovery) p.recovery.begin('hls');
 
@@ -709,6 +734,26 @@
 
             hls.on(Hls.Events.ERROR, (event, data) => {
                 if (!data || p._destroyed || p._hlsInstance !== hls) return;
+                // A removed server-side HLS session answers 404 (410 if a proxy
+                // maps it). Rebuild it at the current position instead of
+                // retrying the dead playlist URL and escalating to a fallback.
+                const status = hlsErrorStatus(data);
+                if (fallbackToDirect && p._hlsSessionId
+                        && data.type === Hls.ErrorTypes.NETWORK_ERROR
+                        && (status === 404 || status === 410)
+                        && (p._hlsExpiredRetries || 0) < HLS_SESSION_EXPIRED_MAX_RETRIES) {
+                    p._hlsExpiredRetries = (p._hlsExpiredRetries || 0) + 1;
+                    const pos = typeof p._currentAbsolutePosition === 'function'
+                        ? p._currentAbsolutePosition()
+                        : ((p.video && p.video.currentTime || 0) + (p.streamStartOffset || 0));
+                    console.warn('[SimplePlayer] HLS session expired (HTTP ' + status +
+                        '); recreating at ' + pos.toFixed(1) + 's (' +
+                        p._hlsExpiredRetries + '/' + HLS_SESSION_EXPIRED_MAX_RETRIES + ')');
+                    try { hls.destroy(); } catch (e) { dbg('[SimplePlayer] hls.destroy() after session expiry failed:', e); }
+                    if (p._hlsInstance === hls) p._hlsInstance = null;
+                    this.recreateLocalHlsSession(Math.max(0, pos));
+                    return;
+                }
                 if (!data.fatal) return;
                 console.error('[SimplePlayer] Fatal HLS error:', data.type, data.details);
                 if (data.details === 'manifestIncompatibleCodecsError') {
@@ -1108,6 +1153,7 @@
          */
         destroyLocalHlsSession() {
             const p = this.player;
+            this._stopHlsKeepalive();
             // Invalidate any in-flight session creation (generation bump) so a
             // stale response can never attach after teardown.
             p._hlsSessionGen = (p._hlsSessionGen || 0) + 1;
@@ -1123,6 +1169,41 @@
             }).catch(err => {
                 console.warn('[SimplePlayer] Failed to destroy HLS session:', err);
             });
+        }
+
+        /** Touch an active local HLS session so a paused/hidden tab keeps it alive. */
+        _startHlsKeepalive(sessionId) {
+            this._stopHlsKeepalive();
+            const p = this.player;
+            if (!p || !sessionId) return;
+            p._hlsKeepaliveSessionId = sessionId;
+            p._hlsKeepaliveTimer = setInterval(() => {
+                if (p._destroyed || p._hlsSessionId !== sessionId) {
+                    this._stopHlsKeepalive();
+                    return;
+                }
+                fetch(`/api/hls/session/${encodeURIComponent(sessionId)}/keepalive`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    cache: 'no-store',
+                    keepalive: true
+                }).then((res) => {
+                    if (!res.ok && res.status !== 404) {
+                        console.warn('[SimplePlayer] HLS keepalive returned ' + res.status);
+                    }
+                }).catch((err) => {
+                    console.warn('[SimplePlayer] HLS keepalive failed:', err);
+                });
+            }, HLS_KEEPALIVE_MS);
+        }
+
+        _stopHlsKeepalive() {
+            const p = this.player;
+            if (p && p._hlsKeepaliveTimer) {
+                clearInterval(p._hlsKeepaliveTimer);
+                p._hlsKeepaliveTimer = null;
+            }
+            if (p) p._hlsKeepaliveSessionId = null;
         }
 
         /**
@@ -1187,6 +1268,7 @@
         destroy() {
             const p = this.player;
             this.clearStreamErrorHandlers();
+            this._stopHlsKeepalive();
             if (p) {
                 ['_seekRetryTimer', '_swapSafetyTimer', '_midStallTimer',
                  '_nativeHlsWatchdog', '_autoSkipTimer', '_waitingTimer', '_toastTimer',

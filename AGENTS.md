@@ -90,3 +90,16 @@ SQLite databases, logs, downloaded media, or generated artwork.
   auto-updater, backup, migration, or rollback changes.
 - Keep documentation free of secrets, API keys, passwords, and private host
   credentials. Keep relative links and runnable commands valid.
+
+## Notes
+
+- 2026-12-19: `zip` must stay >=9.0.5 (fixes RUSTSEC-2026-0367/0368/0369/0429/
+  0545/0548). `cargo audit` baseline is 0 vulnerabilities and 2 allowed
+  unmaintained warnings (chrono, paste).
+- 2026-12-19: On this Windows host, Chocolatey `rustc.exe`/`cargo.exe` in
+  `C:\ProgramData\chocolatey\bin` shadow rustup's MSVC shims; prepend
+  `$HOME\.cargo\bin` to `PATH` before building.
+- 2026-12-21: Web-player regression test:
+  `node --test crates/jmedia-server/tests/player-recovery.test.mjs` (run from
+  the repo root). Completed HLS sessions use `COMPLETED_SESSION_IDLE_TTL_MS`
+  (1 h grace) and the client keepalives every 25 s.

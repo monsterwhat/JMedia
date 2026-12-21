@@ -128,7 +128,11 @@ The static UI, templates, and `run_parakeet.py` live in
 - **Playback and streaming:** Browser direct play uses fast-start Range
   responses when possible. Otherwise FFmpeg remuxes or transcodes to fragmented
   MP4 or HLS. HLS sessions manage fMP4 segments, audio renditions, WebVTT
-  subtitle renditions, cleanup, and encoder recovery. `TranscodingService`
+  subtitle renditions, cleanup, and encoder recovery. Completed local sessions
+  stay available across pauses (client keepalive, long grace TTL) and the web
+  player rebuilds an expired session when a segment request returns 404;
+  Chromium escalations use a fresh HLS session rather than the fragmented-MP4
+  progressive route. `TranscodingService`
   enforces concurrency permits and hardware/software fallback; GPU detection,
   encoder probing, GPU scheduling, HDR tone mapping, keyframe indexing, and a
   persistent segment cache support progressive seeking.
