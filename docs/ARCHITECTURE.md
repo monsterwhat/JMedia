@@ -132,7 +132,9 @@ The static UI, templates, and `run_parakeet.py` live in
   stay available across pauses (client keepalive, long grace TTL) and the web
   player rebuilds an expired session when a segment request returns 404;
   Chromium escalations use a fresh HLS session rather than the fragmented-MP4
-  progressive route. `TranscodingService`
+  progressive route. Series artwork is refreshed from TMDb on demand when a
+  poster/backdrop/logo/hero is requested, matching the Java SeriesAPI.
+  `TranscodingService`
   enforces concurrency permits and hardware/software fallback; GPU detection,
   encoder probing, GPU scheduling, HDR tone mapping, keyframe indexing, and a
   persistent segment cache support progressive seeking.

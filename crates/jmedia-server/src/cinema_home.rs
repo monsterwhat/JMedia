@@ -321,7 +321,8 @@ fn create_cinema_card_html(
             "<div class=\"cinema-card-poster\">",
             "<img src=\"{img_src}\" srcset=\"{srcset}\" \
              sizes=\"(min-width: 1024px) 220px, (min-width: 640px) 180px, 160px\" \
-             alt=\"{title_esc}\" loading=\"lazy\" onerror=\"this.src='/logo.png'\">",
+             alt=\"{title_esc}\" loading=\"lazy\" \
+             onerror=\"this.onerror=null;this.removeAttribute('srcset');this.src='/logo.png'\">",
             "<div class=\"cinema-card-play-overlay\">",
             "<div class=\"cinema-card-play-icon\"><i class=\"fa-solid fa-play\"></i></div>",
             "</div></div>",
@@ -951,6 +952,9 @@ mod tests {
         assert!(html.contains("data-title=\"Bad &lt;title&gt; &amp; &quot;q&quot;\""));
         assert!(html.contains("src=\"/api/video/thumbnail/7\""));
         assert!(html.contains("srcset=\"/api/video/thumbnail/7?w=144 144w, /api/video/thumbnail/7?w=288 288w, /api/video/thumbnail/7?w=400 400w\""));
+        assert!(
+            html.contains("this.onerror=null;this.removeAttribute('srcset');this.src='/logo.png'")
+        );
         assert!(html.contains("color: #46d369;\"></i> "));
         assert!(html.contains("<span style=\"color:#46d369\">7.5</span> 2020</span>"));
         assert!(!html.contains("data-series-title"));

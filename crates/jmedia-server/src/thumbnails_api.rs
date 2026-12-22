@@ -683,7 +683,7 @@ async fn serve_series_image(
     image_type: &'static str,
     w: i64,
 ) -> Response {
-    let series = match video_repo::find_series(&state.video_db, series_id).await {
+    let mut series = match video_repo::find_series(&state.video_db, series_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
@@ -694,6 +694,15 @@ async fn serve_series_image(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    // Java SeriesAPI.serveSeriesImage always refreshes TMDB images before reading
+    // the poster path, so newly created series get artwork on first request.
+    let _ = state
+        .thumbs
+        .ensure_series_media_images(state, series_id)
+        .await;
+    if let Ok(Some(refreshed)) = video_repo::find_series(&state.video_db, series_id).await {
+        series = refreshed;
+    }
     let Some(image_path) =
         crate::thumbnails::series_image_field(&series, image_type).filter(|p| !p.trim().is_empty())
     else {

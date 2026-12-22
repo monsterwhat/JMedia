@@ -160,6 +160,7 @@ pub struct ThumbnailService {
     home_dir: PathBuf,
     status: Mutex<ThumbnailProcessingStatus>,
     variant_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    series_image_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     storyboard_generating: Mutex<HashSet<i64>>,
     show_thumbnail_cache: Mutex<HashMap<String, String>>,
     episode_image_cache: Mutex<HashMap<String, String>>,
@@ -335,6 +336,7 @@ impl ThumbnailService {
             home_dir,
             status: Mutex::new(ThumbnailProcessingStatus::default()),
             variant_locks: Mutex::new(HashMap::new()),
+            series_image_locks: Mutex::new(HashMap::new()),
             storyboard_generating: Mutex::new(HashSet::new()),
             show_thumbnail_cache: Mutex::new(HashMap::new()),
             episode_image_cache: Mutex::new(HashMap::new()),
@@ -1350,6 +1352,19 @@ impl ThumbnailService {
     /// `series_<id>_*` files, syncing the Series image fields (never clobbering
     /// remote URLs) and recording the TMDb id the files belong to.
     pub async fn ensure_series_media_images(&self, state: &AppState, series_id: i64) -> bool {
+        // The browser requests several width variants of the same poster at once.
+        // Serialize per series so concurrent requests do not race duplicate TMDb
+        // downloads and file writes.
+        let lock = {
+            let mut map = self
+                .series_image_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.entry(series_id)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
         let outcome: Result<bool, String> = async {
             let Some(mut series) = video_repo::find_series(&state.video_db, series_id)
                 .await
