@@ -694,8 +694,11 @@ async fn serve_series_image(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    // Java SeriesAPI.serveSeriesImage always refreshes TMDB images before reading
-    // the poster path, so newly created series get artwork on first request.
+    // Java SeriesAPI.serveSeriesImage looks the series up through
+    // SeriesService.find (which ensures text metadata) and always refreshes
+    // TMDB images before reading the poster path, so newly created series get
+    // metadata and artwork on first request.
+    crate::video_metadata::ensure_series_text_metadata(state, series_id).await;
     let _ = state
         .thumbs
         .ensure_series_media_images(state, series_id)

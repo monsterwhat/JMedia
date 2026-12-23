@@ -445,6 +445,12 @@ pub async fn get_continue_watching(
                 continue;
             }
         }
+        if state.thumbs.ensure_media_images(&state, video_id).await {
+            tracing::debug!(
+                "getContinueWatching {}: ensureMediaImages downloaded new artwork",
+                video_id
+            );
+        }
         crate::video_metadata::ensure_media_text_metadata(&state, video_id).await;
         if let Some(sid) = video.series_id
             && enriched_series.insert(sid)

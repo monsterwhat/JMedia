@@ -810,6 +810,25 @@ pub async fn seasons_fragment(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        // Java getSeasonsFragment triggers fire-and-forget series text enrichment
+        // (case-insensitive title lookup) before building the season cards.
+        if !decoded_title.trim().is_empty() {
+            match video_repo::find_series_by_title_case_insensitive(&state.video_db, &decoded_title)
+                .await
+            {
+                Ok(Some(series)) => {
+                    crate::video_metadata::enrich_series_text_metadata_async(&state, series.id);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::debug!(
+                        "Could not trigger async enrichment for series '{}': {}",
+                        decoded_title,
+                        e
+                    );
+                }
+            }
+        }
         let normal: Vec<VideoRow> = episodes
             .iter()
             .filter(|v| {
