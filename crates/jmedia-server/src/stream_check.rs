@@ -174,7 +174,20 @@ pub async fn check_all_channels(state: AppState) {
     let client = match reqwest::Client::builder()
         .connect_timeout(CHECK_TIMEOUT)
         .timeout(CHECK_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(10))
+        // Java's HttpClient.Redirect.NORMAL follows redirects except an
+        // HTTPS -> HTTP downgrade; reqwest's limited() follows everything.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("too many redirects");
+            }
+            if let Some(prev) = attempt.previous().last()
+                && prev.scheme() == "https"
+                && attempt.url().scheme() == "http"
+            {
+                return attempt.stop();
+            }
+            attempt.follow()
+        }))
         // Probes hit tens of thousands of mostly unique channel URLs; retaining
         // idle keep-alive sockets can exhaust the process FD limit.
         .pool_max_idle_per_host(0)

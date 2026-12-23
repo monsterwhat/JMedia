@@ -2,6 +2,8 @@
 //! (port of the catalogue parts of `API/Rest/XtreamCodesAPI.java`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use jmedia_db::iptv_repo::{self, EpgEntryRow, LiveChannelRow};
 use jmedia_db::video_repo::{self, MediaCollectionRow, SeriesRow, VideoRow};
@@ -908,7 +910,27 @@ pub async fn get_series(
 
 // ---------------------------------------------------------------- live
 
+/// `XtreamCodesAPI.getLiveCategories` cache: 120 s TTL invalidated when
+/// `LiveGroupService.categoryGeneration()` changes (import/delete/visibility,
+/// not per-channel stream-checker status writes).
+const LIVE_CATEGORIES_TTL: Duration = Duration::from_secs(120);
+type LiveCategoriesCache = OnceLock<Mutex<Option<(u64, Instant, Vec<Value>)>>>;
+static LIVE_CATEGORIES_CACHE: LiveCategoriesCache = OnceLock::new();
+
 pub async fn get_live_categories(state: &AppState) -> Result<Value, sqlx::Error> {
+    let generation = live_groups::category_generation();
+    {
+        let guard = LIVE_CATEGORIES_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_generation, cached_at, cached)) = guard.as_ref()
+            && *cached_generation == generation
+            && cached_at.elapsed() < LIVE_CATEGORIES_TTL
+        {
+            return Ok(Value::Array(cached.clone()));
+        }
+    }
     let playlists = iptv_repo::list_active_playlists(&state.video_db).await?;
     let mut per_playlist: Vec<(String, String)> = Vec::new();
     for playlist in playlists {
@@ -930,6 +952,13 @@ pub async fn get_live_categories(state: &AppState) -> Result<Value, sqlx::Error>
         .collect();
     if !categories.is_empty() {
         categories.insert(0, category_json(ALL_CATEGORY_ID, ALL_CATEGORY_NAME));
+    }
+    {
+        let mut guard = LIVE_CATEGORIES_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some((generation, Instant::now(), categories.clone()));
     }
     Ok(Value::Array(categories))
 }

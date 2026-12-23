@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jmedia_db::music_repo::{self, PlaylistRow};
 use jmedia_db::repo::{self, ProfileRow};
@@ -131,17 +131,19 @@ pub async fn list_playlists(
 pub async fn create_playlist(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let request: CreatePlaylistRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("create playlist: invalid JSON body: {}", e);
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Error creating playlist: {e}"),
-            );
-        }
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    let request: Option<CreatePlaylistRequest> =
+        match crate::playback_api::parse_optional_json::<CreatePlaylistRequest>(&body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
+    let Some(request) = request else {
+        return err(StatusCode::BAD_REQUEST, "Name required");
     };
     let Some(name) = request
         .name
@@ -204,8 +206,12 @@ pub async fn update_playlist(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let active = match active_profile(&state, &ctx).await {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -221,11 +227,11 @@ pub async fn update_playlist(
             );
         }
     };
-    let request: Option<UpdatePlaylistRequest> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
-    };
+    let request: Option<UpdatePlaylistRequest> =
+        match crate::playback_api::parse_optional_json::<UpdatePlaylistRequest>(&body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
     let mut name = existing.name.clone();
     let mut description = existing.description.clone();
     if let Some(req) = request {
@@ -433,8 +439,12 @@ pub async fn add_songs_bulk(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(playlist_id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let active = match active_profile(&state, &ctx).await {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -451,11 +461,11 @@ pub async fn add_songs_bulk(
         }
     };
     let _ = playlist;
-    let request: Option<BulkAddRequest> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
-    };
+    let request: Option<BulkAddRequest> =
+        match crate::playback_api::parse_optional_json::<BulkAddRequest>(&body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
     let raw = request.and_then(|r| r.song_ids).unwrap_or_default();
     if raw.is_empty() {
         return err(StatusCode::BAD_REQUEST, "songIds is required");
@@ -578,16 +588,19 @@ pub async fn toggle_playlist_shared(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(playlist_id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let active = match active_profile(&state, &ctx).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let request: Option<Value> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
+    let request: Option<Value> = match crate::playback_api::parse_optional_json::<Value>(&body) {
+        Ok(value) => value,
+        Err(resp) => return resp,
     };
     let playlist = match find_visible_playlist(&state, active.as_ref(), playlist_id).await {
         Ok(Some(p)) => p,
@@ -639,14 +652,18 @@ pub async fn create_playlist_from_text(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(profile_id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let _ = ctx;
-    let request: Option<TextPlaylistRequest> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
-    };
+    let request: Option<TextPlaylistRequest> =
+        match crate::playback_api::parse_optional_json::<TextPlaylistRequest>(&body) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
     let Some(request) = request else {
         return err(StatusCode::BAD_REQUEST, "Playlist name is required");
     };
@@ -679,13 +696,20 @@ pub async fn create_playlist_from_text(
             );
         }
     }
+    // `PlaylistService.save` overrides the caller-supplied profile/isGlobal for
+    // new playlists: owner = active profile, isGlobal = true.
+    let active = match active_profile(&state, &ctx).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let active_id = active.map(|p| p.id);
     let playlist = match music_repo::create_playlist(
         &state.music_db,
         name,
         request.description.as_deref(),
         None,
-        Some(profile_id),
-        false,
+        active_id,
+        true,
     )
     .await
     {

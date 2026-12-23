@@ -1003,7 +1003,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jmedia-core"
-version = "2.0.17"
+version = "2.0.18"
 dependencies = [
  "bcrypt",
  "regex",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-db"
-version = "2.0.17"
+version = "2.0.18"
 dependencies = [
  "chrono",
  "jmedia-core",
@@ -1029,9 +1029,11 @@ dependencies = [
 
 [[package]]
 name = "jmedia-music"
-version = "2.0.17"
+version = "2.0.18"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "flate2",
  "jmedia-core",
  "jmedia-db",
  "lofty",
@@ -1045,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-server"
-version = "2.0.17"
+version = "2.0.18"
 dependencies = [
  "anyhow",
  "axum",
@@ -1081,14 +1083,14 @@ dependencies = [
 
 [[package]]
 name = "jmedia-video"
-version = "2.0.17"
+version = "2.0.18"
 dependencies = [
  "chrono",
  "jmedia-core",
  "jmedia-db",
+ "md-5 0.10.6",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "sqlx",
  "tokio",
  "tracing",

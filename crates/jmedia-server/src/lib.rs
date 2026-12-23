@@ -127,8 +127,10 @@ pub mod xtream_stream_api;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{delete, get, post, put};
 use sqlx::SqlitePool;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::ServeDir;
 
 use crate::config::Config;
@@ -1796,7 +1798,7 @@ pub fn app(state: AppState) -> Router {
             get(video_stream_api::stream_video),
         )
         .route(
-            "/api/video/download/{video_id}",
+            "/api/video/download/{target}",
             get(video_stream_api::download_video),
         )
         .route(
@@ -1810,8 +1812,14 @@ pub fn app(state: AppState) -> Router {
         .route("/api/video/{video_id}", get(video_api::get_video))
         // Video WebSocket
         .route("/api/video/ws/{profile_id}", get(video_ws::video_ws))
-        // Static assets (css, js, lib, icons, images) — unchanged Java resources.
+        // Static assets (css, js, lib, icons, images) - unchanged Java resources.
         .fallback_service(ServeDir::new(static_dir))
+        // JAX-RS answers 404 when a `@PathParam` cannot be converted to its
+        // declared numeric/boolean type; axum's `Path` rejection is a plain
+        // `400 Invalid URL: ...` text body.
+        .layer(axum::middleware::from_fn(
+            middleware::map_path_rejection_to_not_found,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::auth_middleware,
@@ -1825,5 +1833,48 @@ pub fn app(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(
             middleware::normalize_accept_encoding,
         ))
+        // Quarkus `quarkus.http.cors.*` configuration from Java
+        // application.properties. Runs before the application filters, like the
+        // Vert.x CORS handler.
+        .layer(cors_layer())
         .with_state(state)
+}
+
+/// CORS policy matching the Java `application.properties`:
+/// origins `http://localhost:8080,http://127.0.0.1:8080,http://192.168.100.99:8080,https://music.playdeca.com`,
+/// methods `GET,POST,PUT,DELETE,OPTIONS` and the listed request headers.
+fn cors_layer() -> CorsLayer {
+    let origins = [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://192.168.100.99:8080",
+        "https://music.playdeca.com",
+    ]
+    .into_iter()
+    .map(HeaderValue::from_static)
+    .collect::<Vec<_>>();
+    let headers = [
+        header::CONTENT_TYPE,
+        header::AUTHORIZATION,
+        HeaderName::from_static("x-jmedia-sync-key"),
+        HeaderName::from_static("x-user-id"),
+        HeaderName::from_static("hx-request"),
+        HeaderName::from_static("hx-boosted"),
+        HeaderName::from_static("hx-trigger"),
+        HeaderName::from_static("hx-trigger-name"),
+        HeaderName::from_static("hx-target"),
+        HeaderName::from_static("hx-current-url"),
+        HeaderName::from_static("hx-prompt"),
+    ];
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(headers)
+        .max_age(std::time::Duration::from_secs(24 * 60 * 60))
 }

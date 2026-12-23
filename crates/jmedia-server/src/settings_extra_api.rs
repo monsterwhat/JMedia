@@ -244,7 +244,11 @@ pub async fn https_status(
 pub async fn https_generate(
     State(_state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !is_admin(&ctx) {
         return forbidden_admin();
     }
@@ -519,6 +523,7 @@ pub async fn browse_folder(
 pub async fn update_import_sources(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
@@ -675,14 +680,20 @@ pub async fn update_import_sources(
 pub async fn scan_video(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Query(params): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    let directory_id = match crate::http::query_long(&params, "directoryId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
         return resp;
     }
-    let directory_id = params
-        .get("directoryId")
-        .and_then(|v| v.trim().parse::<i64>().ok());
     let mut dir_path: Option<String> = None;
     if let Some(id) = directory_id {
         match media_directory_repo::find_directory_by_id(&state.settings, id).await {
@@ -800,6 +811,7 @@ async fn validate_cookies_file(path: &StdPath) -> bool {
 pub async fn upload_cookies(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
@@ -852,6 +864,7 @@ pub async fn upload_cookies(
 pub async fn delete_cookies(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
         return resp;
@@ -894,6 +907,7 @@ pub async fn delete_cookies(
 pub async fn list_directories(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
         return resp;
@@ -914,6 +928,7 @@ pub async fn list_directories(
 pub async fn add_directory(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
@@ -998,6 +1013,7 @@ fn auto_max_concurrent_transcodes() -> i64 {
 pub async fn set_max_concurrent_transcodes(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {
@@ -1107,6 +1123,7 @@ fn perf_snapshot(settings: &jmedia_db::settings_repo::SettingsRow) -> Value {
 pub async fn set_system_performance(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Some(resp) = admin_or_empty_forbidden(&ctx) {

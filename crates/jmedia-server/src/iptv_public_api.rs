@@ -2,7 +2,7 @@
 //! playlist export and `xmltv.php` EPG export
 //! (ports of `EpgApi.java`, `GetPhpApi.java`, `XmlTvApi.java`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Json;
@@ -473,10 +473,56 @@ fn find_channel_logo(channels: &[LiveChannelRow], tvg_id: &str) -> Option<String
     None
 }
 
+/// Java `String.hashCode()` (UTF-16 code units, signed 32-bit overflow).
+fn java_string_hash(value: &str) -> i32 {
+    let mut hash: i32 = 0;
+    for unit in value.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+    }
+    hash
+}
+
+/// Iteration order of `java.util.HashSet<String>` (default capacity 16, load
+/// factor 0.75, JDK 8+ HashMap bucket layout). Used by `XmlTvApi` so the
+/// generated XML adds `<channel>` entries in the same order as Java.
+fn java_hash_set_order(values: Vec<String>) -> Vec<String> {
+    let spread = |value: &str| {
+        let h = java_string_hash(value) as u32;
+        h ^ (h >> 16)
+    };
+    let mut buckets: Vec<Vec<String>> = vec![Vec::new(); 16];
+    let mut capacity = 16usize;
+    let mut threshold = 12usize;
+    let mut size = 0usize;
+    let mut seen: Vec<String> = Vec::new();
+    for value in values {
+        if seen.iter().any(|existing| existing == &value) {
+            continue;
+        }
+        seen.push(value.clone());
+        let index = (spread(&value) as usize) & (capacity - 1);
+        buckets[index].push(value);
+        size += 1;
+        if size > threshold {
+            let old = std::mem::take(&mut buckets);
+            capacity *= 2;
+            threshold *= 2;
+            buckets = vec![Vec::new(); capacity];
+            for bucket in old {
+                for item in bucket {
+                    let index = (spread(&item) as usize) & (capacity - 1);
+                    buckets[index].push(item);
+                }
+            }
+        }
+    }
+    buckets.into_iter().flatten().collect()
+}
+
 fn build_xmltv(
     channels: &[LiveChannelRow],
     epg_entries: &[EpgEntryRow],
-    channel_ids: &BTreeSet<String>,
+    channel_ids: &[String],
 ) -> String {
     let mut xml = String::new();
     xml.push_str(
@@ -603,21 +649,22 @@ pub async fn xmltv_php(
             );
         }
     };
-    let mut channel_ids: BTreeSet<String> = BTreeSet::new();
+    let mut channel_ids: Vec<String> = Vec::new();
     for entry in &epg_entries {
         if let Some(id) = entry
             .epg_channel_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
         {
-            channel_ids.insert(id.to_string());
+            channel_ids.push(id.to_string());
         }
     }
     for ch in &channels {
         if let Some(id) = ch.tvg_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            channel_ids.insert(id.to_string());
+            channel_ids.push(id.to_string());
         }
     }
+    let channel_ids = java_hash_set_order(channel_ids);
     let xml = build_xmltv(&channels, &epg_entries, &channel_ids);
     (
         StatusCode::OK,
@@ -679,8 +726,7 @@ mod tests {
             catchup_id: Some("cu-1".to_string()),
             imported_at: None,
         }];
-        let mut ids = BTreeSet::new();
-        ids.insert("cnn".to_string());
+        let ids = vec!["cnn".to_string()];
         let xml = build_xmltv(&channels, &entries, &ids);
         assert!(xml.starts_with(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv generator-info-name=\"JMedia\">\n"

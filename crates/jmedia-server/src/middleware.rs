@@ -12,7 +12,7 @@ use jmedia_core::auth::is_in_any_cidr;
 use jmedia_db::repo::{self, SessionRow, UserRow};
 
 use crate::AppState;
-use crate::http::{err, session_cookie};
+use crate::http::session_cookie;
 
 /// Client IP resolved by the middleware and stored in request extensions.
 #[derive(Clone, Debug)]
@@ -52,7 +52,6 @@ const STATIC_RESOURCES: &[&str] = &[
     "/lib/",
     "/images/",
     "/icons/",
-    "/views/",
     "/logo.png",
     "/manifest.json",
     "/login.html",
@@ -79,6 +78,10 @@ const PASSWORD_CHANGE_ALLOWED: &[&str] = &[
     "/logo.png",
     "/manifest.json",
 ];
+
+fn is_retired_view_path(path: &str) -> bool {
+    path.starts_with("/views/")
+}
 
 fn starts_any(path: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|p| path.starts_with(p))
@@ -114,7 +117,8 @@ pub fn resolve_client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> Strin
     let remote = peer
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let trusted = remote == "127.0.0.1" || remote == "::1";
+    // `IpResolutionUtils.TRUSTED_PROXIES` contains only IPv4 loopback.
+    let trusted = remote == "127.0.0.1";
     if !trusted {
         return remote;
     }
@@ -265,6 +269,44 @@ pub async fn validate_session(
 }
 
 /// Global middleware: IP resolution, CSRF check, session auth + bootstrap-password gate.
+/// JAX-RS converts `@PathParam` values before invoking a resource method and
+/// answers 404 when conversion fails. Axum's `Path` extractor produces a
+/// `400 text/plain` response starting with `Invalid URL: ` instead.
+pub async fn map_path_rejection_to_not_found(req: Request, next: Next) -> Response {
+    let resp = next.run(req).await;
+    if resp.status() != StatusCode::BAD_REQUEST {
+        return resp;
+    }
+    let is_plain = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().starts_with("text/plain"))
+        .unwrap_or(false);
+    if !is_plain {
+        return resp;
+    }
+    let (parts, body) = resp.into_parts();
+    match axum::body::to_bytes(body, 64 * 1024).await {
+        Ok(bytes) => {
+            if bytes.starts_with(b"Invalid URL: ")
+                || bytes.starts_with(b"Failed to deserialize query string")
+            {
+                StatusCode::NOT_FOUND.into_response()
+            } else {
+                Response::from_parts(parts, axum::body::Body::from(bytes))
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Could not inspect 400 response body for path rejection mapping: {}",
+                e
+            );
+            Response::from_parts(parts, axum::body::Body::empty())
+        }
+    }
+}
+
 pub async fn auth_middleware(
     State(state): State<AppState>,
     mut req: Request,
@@ -288,7 +330,42 @@ pub async fn auth_middleware(
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && !csrf_allowed(&headers)
     {
-        return err(StatusCode::FORBIDDEN, "Cross-origin request not allowed");
+        tracing::warn!("Cross-origin request not allowed: {} {}", method, path);
+        // Java CsrfOriginFilter aborts with a raw JSON object (no envelope).
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "Cross-origin request not allowed" })),
+        )
+            .into_response();
+    }
+
+    // Retired standalone views still live under the static web root
+    // (`views/video.html` and its cinema bundle). They must stay unreachable so a
+    // stale bookmark cannot mount the old player integration
+    // (`JMediaAuthFilter` step 0).
+    if is_retired_view_path(&path) {
+        tracing::info!(
+            "Blocking retired standalone view '{}' requested by {}",
+            path,
+            ip
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    // JMediaAuthFilter blocks a rate-limited login IP before JAX-RS parses the
+    // request body, with a raw JSON error object.
+    if method == Method::POST
+        && path == "/api/auth/login"
+        && state.rate_limiter.is_blocked(&ip, None)
+    {
+        tracing::warn!("Blocked login request from rate-limited IP {}", ip);
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": "Too many failed login attempts. IP temporarily blocked."
+            })),
+        )
+            .into_response();
     }
 
     // Public / static / streaming endpoints pass straight through.
@@ -521,4 +598,17 @@ fn percent_encode(input: &str) -> String {
 /// True when the IP belongs to one of the configured local-network CIDRs.
 pub fn is_local_network(state: &AppState, ip: &str) -> bool {
     is_in_any_cidr(ip, &state.config.local_network_cidrs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_views_are_blocked_like_jmedia_auth_filter() {
+        assert!(is_retired_view_path("/views/video.html"));
+        assert!(is_retired_view_path("/views/cinema/player.js"));
+        assert!(!is_retired_view_path("/views"));
+        assert!(!is_retired_view_path("/api/video/ui/hero-fragment"));
+    }
 }

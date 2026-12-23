@@ -417,12 +417,15 @@ pub async fn set_music_library_path(
         "Music library path updated to {}; cleared songs and history, starting scan",
         path
     );
-    crate::settings_music_api::spawn_full_scan(&state);
+    crate::settings_music_api::spawn_full_scan(&state, None);
     ok("Music library path updated and scan started.")
 }
 
 /// `GET /api/settings/{profileId}/bpm-tolerance`
-pub async fn get_bpm_tolerance(State(state): State<AppState>) -> Response {
+pub async fn get_bpm_tolerance(
+    State(state): State<AppState>,
+    Path(_profile_id): Path<i64>,
+) -> Response {
     let s = match load_settings(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -437,6 +440,7 @@ pub async fn get_bpm_tolerance(State(state): State<AppState>) -> Response {
 pub async fn set_bpm_tolerance(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(data): Json<Map<String, Value>>,
 ) -> Response {
     if !is_admin(&ctx) {
@@ -459,7 +463,10 @@ pub async fn set_bpm_tolerance(
 }
 
 /// `GET /api/settings/{profileId}/default-player`
-pub async fn get_default_player(State(state): State<AppState>) -> Response {
+pub async fn get_default_player(
+    State(state): State<AppState>,
+    Path(_profile_id): Path<i64>,
+) -> Response {
     let s = match load_settings(&state).await {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -481,6 +488,7 @@ pub async fn get_default_player(State(state): State<AppState>) -> Response {
 pub async fn set_default_player(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(data): Json<Map<String, Value>>,
 ) -> Response {
     if !is_admin(&ctx) {
@@ -514,6 +522,7 @@ pub async fn set_default_player(
 pub async fn update_auto_skip(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(data): Json<Map<String, Value>>,
 ) -> Response {
     if !is_admin(&ctx) {
@@ -555,6 +564,7 @@ pub async fn update_auto_skip(
 pub async fn set_hardware_acceleration(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(data): Json<Map<String, Value>>,
 ) -> Response {
     if !is_admin(&ctx) {
@@ -585,6 +595,7 @@ pub async fn set_hardware_acceleration(
 pub async fn set_max_complete_cache_files(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Json(data): Json<Map<String, Value>>,
 ) -> Response {
     if !is_admin(&ctx) {
@@ -623,6 +634,7 @@ pub async fn set_max_complete_cache_files(
 pub async fn toggle_run_as_service(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     if !is_admin(&ctx) {
         return StatusCode::FORBIDDEN.into_response();

@@ -210,6 +210,41 @@ async fn main() -> anyhow::Result<()> {
     // VideoEnrichmentWorker @PostConstruct + delayed startup sweeps.
     state.video_enrichment.init_startup(&state).await;
 
+    // DatabaseMigration deferred data backfills (extras reclassification and
+    // absolute-numbering remap), tracked in migration_state. Java defaults to
+    // 60s so they never block the listener.
+    let startup_backfill_delay_secs = std::env::var("JMEDIA_STARTUP_BACKFILL_DELAY_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(60);
+    let backfill_video_db = state.video_db.clone();
+    let backfill_settings = state.settings.clone();
+    let backfill_default_music = state.config.default_music_path.clone();
+    let backfill_default_video = state.config.default_video_path.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(startup_backfill_delay_secs)).await;
+        let root = match jmedia_db::settings_repo::get_or_create_settings(
+            &backfill_settings,
+            &backfill_default_music,
+            &backfill_default_video,
+        )
+        .await
+        {
+            Ok(s) => s
+                .video_library_path
+                .filter(|p| !p.trim().is_empty())
+                .map(std::path::PathBuf::from),
+            Err(e) => {
+                tracing::warn!(
+                    "Startup backfills: could not load video library path, using filename fallback: {}",
+                    e
+                );
+                None
+            }
+        };
+        jmedia_video::scanner::run_startup_backfills(&backfill_video_db, root.as_deref()).await;
+    });
+
     // SongEnrichmentBackfill @Startup: one-time cache migration after 30 s.
     // Internal test seam: JMEDIA_SONG_BACKFILL_DELAY_SECS overrides the delay.
     let backfill_delay_secs = std::env::var("JMEDIA_SONG_BACKFILL_DELAY_SECS")
@@ -305,8 +340,10 @@ async fn open_db(cfg: &Config, kind: DbKind) -> anyhow::Result<sqlx::SqlitePool>
     Ok(pool)
 }
 
-/// First-run bootstrap administrator (`Services/AdminUserService.java`):
-/// when no account exists, create `admin` with a one-time generated password and a main profile.
+const BOOTSTRAP_ADMIN_USERNAME: &str = "admin";
+
+/// First-run bootstrap administrator: when no account exists, create `admin`
+/// with a one-time generated password and a main profile.
 async fn bootstrap_admin(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     if !jmedia_db::repo::list_users(pool).await?.is_empty() {
         return Ok(());
@@ -317,12 +354,12 @@ async fn bootstrap_admin(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .await
         .context("bootstrap hashing task")?
         .context("bootstrap password hashing")?;
-    let id = jmedia_db::repo::create_user(pool, "admin", &hash, "admin").await?;
+    let id = jmedia_db::repo::create_user(pool, BOOTSTRAP_ADMIN_USERNAME, &hash, "admin").await?;
     sqlx::query("UPDATE app_user SET must_change_password = 1 WHERE id = ?1")
         .bind(id)
         .execute(pool)
         .await?;
-    jmedia_db::repo::create_profile(pool, "admin", id, true).await?;
+    jmedia_db::repo::create_profile(pool, BOOTSTRAP_ADMIN_USERNAME, id, true).await?;
     tracing::info!("============================================================");
     tracing::info!("First start: created admin account with one-time password:");
     tracing::info!("    {password}");

@@ -3,6 +3,7 @@
 //! `MetadataService.extractMetadata`).
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -446,6 +447,107 @@ pub async fn scan_library(
     summary
 }
 
+/// `GzipJsonConverter.convertToDatabaseColumn` encoding for the analysis
+/// JSON columns (header byte 0 = raw, 1 = gzip when >= 64 bytes and smaller).
+fn encode_analysis_blob(text: &str) -> Vec<u8> {
+    const MIN_GZIP_SIZE: usize = 64;
+    let raw = text.as_bytes();
+    let mut out = Vec::with_capacity(raw.len() + 1);
+    if raw.len() >= MIN_GZIP_SIZE {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        match encoder.write_all(raw).and_then(|_| encoder.finish()) {
+            Ok(compressed) if compressed.len() + 1 < raw.len() => {
+                out.push(0x01);
+                out.extend_from_slice(&compressed);
+                return out;
+            }
+            Ok(_) => {}
+            Err(e) => warn!(
+                "GzipJsonConverter: gzip compression failed for {} bytes: {}",
+                raw.len(),
+                e
+            ),
+        }
+    }
+    out.push(0x00);
+    out.extend_from_slice(raw);
+    out
+}
+
+async fn persist_restored_analysis(
+    music: &SqlitePool,
+    song_id: i64,
+    analysis: &crate::analysis_tag::DecodedAnalysis,
+) -> Result<(), String> {
+    let beat_times = encode_analysis_blob(&analysis.beat_times_json);
+    let segment_features = encode_analysis_blob(&analysis.segment_features_json);
+    let similar_beats = encode_analysis_blob(&analysis.similar_beats_json);
+    let beat_metadata = encode_analysis_blob(&analysis.beat_metadata_json);
+    let existing_id: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM song_analysis WHERE song_id = ?1 LIMIT 1")
+            .bind(song_id)
+            .fetch_optional(music)
+            .await
+            .map_err(|e| {
+                error!("Failed to look up analysis row for song {}: {}", song_id, e);
+                e.to_string()
+            })?;
+    if let Some(id) = existing_id {
+        sqlx::query(
+            "UPDATE song_analysis SET beat_times_json = ?2, segment_features_json = ?3, \
+             similar_beats_json = ?4, beat_metadata_json = ?5, beat_count = ?6, \
+             average_bpm = ?7, analysis_timestamp = ?8, status = 'COMPLETED', \
+             error_message = NULL WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(beat_times.as_slice())
+        .bind(segment_features.as_slice())
+        .bind(similar_beats.as_slice())
+        .bind(beat_metadata.as_slice())
+        .bind(analysis.beat_count)
+        .bind(analysis.average_bpm)
+        .bind(analysis.analysis_timestamp)
+        .execute(music)
+        .await
+        .map_err(|e| {
+            error!(
+                "Failed to update restored analysis for song {}: {}",
+                song_id, e
+            );
+            e.to_string()
+        })?;
+    } else {
+        sqlx::query(
+            "INSERT INTO song_analysis (song_id, beat_times_json, segment_features_json, \
+             similar_beats_json, beat_metadata_json, beat_count, average_bpm, \
+             analysis_timestamp, status, error_message) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'COMPLETED', NULL)",
+        )
+        .bind(song_id)
+        .bind(beat_times.as_slice())
+        .bind(segment_features.as_slice())
+        .bind(similar_beats.as_slice())
+        .bind(beat_metadata.as_slice())
+        .bind(analysis.beat_count)
+        .bind(analysis.average_bpm)
+        .bind(analysis.analysis_timestamp)
+        .execute(music)
+        .await
+        .map_err(|e| {
+            error!(
+                "Failed to save restored analysis for song {}: {}",
+                song_id, e
+            );
+            e.to_string()
+        })?;
+    }
+    info!(
+        "Restored audio analysis from embedded tag for song {}",
+        song_id
+    );
+    Ok(())
+}
+
 /// Re-extract metadata for one existing song and update the row in place
 /// (`SongService.rescanSong`).
 pub async fn rescan_song(
@@ -460,10 +562,11 @@ pub async fn rescan_song(
     else {
         return Err(format!("Song with ID {song_id} not found."));
     };
-    let Some(rel) = song.path.clone().filter(|p| !p.trim().is_empty()) else {
-        return Err("Song file not found".to_string());
-    };
+    let rel = song.path.clone().unwrap_or_default();
     let abs = library_root.join(&rel);
+    if tokio::fs::metadata(&abs).await.is_err() {
+        return Err(format!("Song file not found at {}", abs.display()));
+    }
     let file_name = abs
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -473,12 +576,47 @@ pub async fn rescan_song(
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let extracted = read_metadata_blocking(abs.clone(), file_name, parent_dir)
-        .await
-        .ok_or_else(|| "Failed to extract metadata".to_string())?;
+    let Some(extracted) = read_metadata_blocking(abs.clone(), file_name, parent_dir).await else {
+        warn!("Failed to extract metadata during rescan for song: {}", rel);
+        return Ok(());
+    };
     let artwork_path = match &extracted.artwork {
         Some(bytes) => artwork::save_artwork_async(artwork_dir, bytes).await,
         None => None,
+    };
+    let existing_completed = match sqlx::query_scalar::<_, String>(
+        "SELECT status FROM song_analysis WHERE song_id = ?1 LIMIT 1",
+    )
+    .bind(song_id)
+    .fetch_optional(music)
+    .await
+    {
+        Ok(Some(status)) => status == "COMPLETED",
+        Ok(None) => false,
+        Err(e) => {
+            error!(
+                "Failed to read existing analysis status for song {}: {}",
+                song_id, e
+            );
+            return Err(e.to_string());
+        }
+    };
+    let restored_analysis = if existing_completed {
+        None
+    } else {
+        let abs_for_analysis = abs.clone();
+        match tokio::task::spawn_blocking(move || tags::read_embedded_analysis(&abs_for_analysis))
+            .await
+        {
+            Ok(analysis) => analysis,
+            Err(e) => {
+                warn!(
+                    "Failed to read embedded analysis for song {}: {}",
+                    song_id, e
+                );
+                None
+            }
+        }
     };
     let original_id = song.id;
     let original_date_added = song.date_added.clone();
@@ -493,6 +631,9 @@ pub async fn rescan_song(
     music_repo::save_song(music, &mut song)
         .await
         .map_err(|e| e.to_string())?;
+    if !existing_completed && let Some(analysis) = restored_analysis {
+        persist_restored_analysis(music, song_id, &analysis).await?;
+    }
     // Refresh the enrichment cache with the freshly rescanned metadata.
     let key = music_repo::enrichment_cache_key(song.artist.as_deref(), song.title.as_deref());
     if let Err(e) = music_repo::save_enrichment(
@@ -549,4 +690,306 @@ pub async fn clear_songs(
         .await?;
     artwork::cleanup_orphans(music, artwork_dir).await;
     Ok(())
+}
+
+/// Case/whitespace-insensitive key part for duplicate detection
+/// (`SettingsController.normalizeDuplicateKey`).
+fn normalize_duplicate_key(value: &str) -> String {
+    value
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+struct DuplicateFile {
+    path: PathBuf,
+    relative_path: String,
+    from_import: bool,
+    modified_ms: i64,
+}
+
+/// Summary of `SettingsController.deleteDuplicateSongs`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DuplicateCleanupSummary {
+    pub scanned_files: usize,
+    pub duplicate_files: usize,
+    pub files_deleted: usize,
+    pub orphans_removed: usize,
+}
+
+/// Delete orphan song rows (`SongService.deleteOrphanSongs`): rows whose file no
+/// longer exists under `library_root`. Uses playlist-preserving deletes and
+/// removes unreferenced artwork.
+async fn delete_orphan_song_rows(
+    music: &SqlitePool,
+    library_root: &Path,
+    artwork_dir: &Path,
+) -> usize {
+    let songs = match music_repo::find_all_songs(music).await {
+        Ok(songs) => songs,
+        Err(e) => {
+            warn!("[OrphanCleanup] Failed to list songs: {}", e);
+            return 0;
+        }
+    };
+    let mut removed = 0usize;
+    for song in songs {
+        let exists = match song.path.as_deref().filter(|p| !p.trim().is_empty()) {
+            Some(rel) => tokio::fs::metadata(library_root.join(rel)).await.is_ok(),
+            None => false,
+        };
+        if exists {
+            continue;
+        }
+        info!(
+            "[OrphanCleanup] Removing: {} - {} / {}",
+            song.id,
+            song.artist.as_deref().unwrap_or(""),
+            song.title.as_deref().unwrap_or("")
+        );
+        match music_repo::delete_song_with_preservation(music, &song).await {
+            Ok(()) => {
+                if let Some(art) = song.artwork_path.as_deref() {
+                    artwork::delete_if_unreferenced(music, artwork_dir, art).await;
+                }
+                removed += 1;
+            }
+            Err(e) => warn!("[OrphanCleanup] Failed to remove song {}: {}", song.id, e),
+        }
+    }
+    removed
+}
+
+/// Public wrapper used by `/api/settings/{profileId}/cleanOrphans`.
+pub async fn clean_orphan_songs(
+    music: &SqlitePool,
+    library_root: &Path,
+    artwork_dir: &Path,
+) -> usize {
+    delete_orphan_song_rows(music, library_root, artwork_dir).await
+}
+
+/// `SettingsController.deleteDuplicateSongs`: scan audio files under the library
+/// (or a specific directory), group by normalized title/artist/album/duration,
+/// keep main-library copies over import copies (older files first within a
+/// source), and delete the duplicate files together with their DB rows while
+/// preserving playlist/history references.
+pub async fn delete_duplicate_songs(
+    music: &SqlitePool,
+    library_root: &Path,
+    artwork_dir: &Path,
+    dir_path: Option<&str>,
+    dry_run: bool,
+) -> Result<DuplicateCleanupSummary, sqlx::Error> {
+    let mut summary = DuplicateCleanupSummary::default();
+    let scan_all = dir_path.map(|p| p.trim().is_empty()).unwrap_or(true);
+    let import_folder = library_root.join("import");
+    let roots: Vec<PathBuf> = if scan_all {
+        vec![library_root.to_path_buf(), import_folder.clone()]
+    } else {
+        vec![PathBuf::from(dir_path.unwrap().trim())]
+    };
+    let label = if scan_all {
+        "all music".to_string()
+    } else {
+        dir_path.unwrap().to_string()
+    };
+    info!(
+        "[DuplicateCheck] {} — scanning {}",
+        if dry_run {
+            "Dry run"
+        } else {
+            "Deleting duplicate songs"
+        },
+        label
+    );
+
+    let mut groups: HashMap<String, Vec<DuplicateFile>> = HashMap::new();
+    for root in roots {
+        match tokio::fs::metadata(&root).await {
+            Ok(m) if m.is_dir() => {}
+            _ => {
+                info!(
+                    "[DuplicateCheck] Folder does not exist, skipping: {}",
+                    root.display()
+                );
+                continue;
+            }
+        }
+        let files = collect_audio_files(&root).await;
+        info!(
+            "[DuplicateCheck] {} candidate file(s) under {}",
+            files.len(),
+            root.display()
+        );
+        let file_count = files.len();
+        let mut processed = 0usize;
+        for file in files {
+            let from_import = file.starts_with(&import_folder);
+            // A full scan visits the import folder on its own; do not count it twice.
+            if scan_all && root == library_root && from_import {
+                continue;
+            }
+            let file_name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent_dir = file
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let metadata = read_metadata_blocking(file.clone(), file_name, parent_dir).await;
+            processed += 1;
+            if processed.is_multiple_of(500) {
+                info!("[DuplicateCheck] scanned {}/{}", processed, file_count);
+            }
+            let Some(metadata) = metadata else {
+                error!(
+                    "[DuplicateCheck] Skipping unidentifiable file (metadata extraction failed): {}",
+                    file.display()
+                );
+                continue;
+            };
+            let modified_ms = tokio::fs::metadata(&file)
+                .await
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let key = format!(
+                "{}\u{0}{}\u{0}{}\u{0}{}",
+                normalize_duplicate_key(&metadata.title),
+                normalize_duplicate_key(&metadata.artist),
+                normalize_duplicate_key(&metadata.album),
+                metadata.duration_seconds
+            );
+            groups.entry(key).or_default().push(DuplicateFile {
+                relative_path: relative_path(library_root, &file),
+                path: file,
+                from_import,
+                modified_ms,
+            });
+        }
+    }
+    summary.scanned_files = groups.values().map(Vec::len).sum();
+    if summary.scanned_files == 0 {
+        info!(
+            "[DuplicateCheck] No songs found in {} to check for duplicates.",
+            label
+        );
+        return Ok(summary);
+    }
+
+    let mut to_delete: Vec<DuplicateFile> = Vec::new();
+    for (_, mut group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        // Keep main-library copies over import copies, then the older file.
+        group.sort_by(|a, b| {
+            a.from_import
+                .cmp(&b.from_import)
+                .then_with(|| a.modified_ms.cmp(&b.modified_ms))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        to_delete.extend(group.into_iter().skip(1));
+    }
+    summary.duplicate_files = to_delete.len();
+    info!(
+        "[DuplicateCheck] Scanned {} identifiable file(s); found {} duplicate file(s) to {}.",
+        summary.scanned_files,
+        summary.duplicate_files,
+        if dry_run { "report" } else { "delete" }
+    );
+    if dry_run {
+        for dup in &to_delete {
+            info!(
+                "[DuplicateCheck] Would delete duplicate ({}): {}",
+                if dup.from_import { "import" } else { "main" },
+                dup.path.display()
+            );
+        }
+        return Ok(summary);
+    }
+
+    for dup in to_delete {
+        let song = match music_repo::find_song_by_path(music, &dup.relative_path).await {
+            Ok(song) => song,
+            Err(e) => {
+                warn!(
+                    "[DuplicateCheck] Failed to look up DB row for {}: {}",
+                    dup.relative_path, e
+                );
+                continue;
+            }
+        };
+        let mut db_deleted = true;
+        if let Some(song) = &song {
+            match music_repo::delete_song_with_preservation(music, song).await {
+                Ok(()) => {
+                    if let Some(art) = song.artwork_path.as_deref() {
+                        artwork::delete_if_unreferenced(music, artwork_dir, art).await;
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        "[DuplicateCheck] Failed to delete DB row for {}: {}",
+                        dup.path.display(),
+                        e
+                    );
+                    db_deleted = false;
+                }
+            }
+        }
+        if !db_deleted {
+            continue;
+        }
+        match tokio::fs::remove_file(&dup.path).await {
+            Ok(()) => {
+                summary.files_deleted += 1;
+                info!(
+                    "[DuplicateCheck] Deleted duplicate file{}: {}",
+                    if song.is_some() {
+                        " and preserved playlists"
+                    } else {
+                        " (no DB entry found)"
+                    },
+                    dup.path.display()
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                warn!(
+                    "[DuplicateCheck] Duplicate file already missing: {}",
+                    dup.path.display()
+                );
+            }
+            Err(e) => error!(
+                "[DuplicateCheck] Failed to delete physical file {}: {}",
+                dup.path.display(),
+                e
+            ),
+        }
+    }
+
+    summary.orphans_removed = delete_orphan_song_rows(music, library_root, artwork_dir).await;
+    info!(
+        "[DuplicateCheck] Duplicate file deletion completed. {} duplicate files deleted; {} orphan row(s) removed.",
+        summary.files_deleted, summary.orphans_removed
+    );
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_keys_normalize_case_and_whitespace() {
+        assert_eq!(normalize_duplicate_key("  The   Song "), "the song");
+        assert_eq!(normalize_duplicate_key(""), "");
+    }
 }

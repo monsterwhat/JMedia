@@ -447,7 +447,11 @@ pub async fn settings_update_ytdlp(
     Extension(ctx): Extension<AuthContext>,
     Path(profile_id): Path<i64>,
     Query(query): Query<UpdateYtDlpQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !ctx.is_admin {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -638,7 +642,7 @@ async fn handle_import_socket(socket: WebSocket, state: AppState, profile_id: i6
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ImportRequest {
     #[serde(rename = "type")]
     request_type: Option<String>,

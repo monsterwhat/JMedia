@@ -38,13 +38,13 @@ pub async fn activity_history(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
+    let limit = match crate::http::query_int(&q, "limit") {
+        Ok(value) => value.unwrap_or(50),
+        Err(resp) => return resp,
+    };
     if !ctx.is_admin {
         return forbidden_envelope();
     }
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(50);
     ok(playback_history_feed(&state, limit).await)
 }
 
@@ -54,13 +54,13 @@ pub async fn player_failures(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
+    let limit = match crate::http::query_int(&q, "limit") {
+        Ok(value) => value.unwrap_or(50),
+        Err(resp) => return resp,
+    };
     if !ctx.is_admin {
         return forbidden_envelope();
     }
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(50);
     let safe_limit = limit.clamp(1, 200);
     ok(state.player_failures.recent(safe_limit))
 }

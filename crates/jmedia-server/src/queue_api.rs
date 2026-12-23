@@ -118,6 +118,7 @@ async fn queue_all_songs_impl(state: AppState, ctx: AuthContext, id: i64) -> Res
 pub async fn get_queue(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -355,8 +356,13 @@ pub async fn add_song_to_queue(
 pub async fn add_many_to_queue(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
@@ -387,8 +393,13 @@ pub async fn add_many_to_queue(
 pub async fn replace_queue(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
@@ -471,6 +482,7 @@ pub async fn remove_from_queue(
 pub async fn clear_queue(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -489,18 +501,18 @@ pub async fn get_history(
     Path(_profile_id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    let page = match crate::http::query_int(&query, "page") {
+        Ok(value) => value.unwrap_or(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(&query, "limit") {
+        Ok(value) => value.unwrap_or(50),
+        Err(resp) => return resp,
+    };
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
     };
-    let page = query
-        .get("page")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(1);
-    let limit = query
-        .get("limit")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(50);
     match state.music.history(pid, page, limit).await {
         Ok(v) => ok(v),
         Err(e) => controller_error(e),
@@ -523,17 +535,16 @@ pub async fn queue_similar(
     else {
         return err(StatusCode::NOT_FOUND, "Song not found");
     };
-    let source_genre = source.genre.as_deref().unwrap_or("").trim().to_string();
-    if source_genre.is_empty() {
+    let source_genre = source.genre.as_deref().unwrap_or("");
+    if source_genre.trim().is_empty() {
         return ok("Source song has no genre, cannot find similar songs");
     }
     let bpm_tolerance = 10i64;
     let bpm = source.bpm;
-    let genre_tokens: Vec<String> = source_genre
-        .to_lowercase()
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
+    // Java checks isBlank() above but then runs `sourceGenre.toLowerCase().split("\\s+")`
+    // on the untrimmed string: a leading space yields an empty token which matches
+    // every non-empty target genre.
+    let genre_tokens = crate::http::java_split_whitespace(&source_genre.to_lowercase());
     let all = music_repo::find_all_songs_excluding(&state.music_db, song_id)
         .await
         .unwrap_or_default();

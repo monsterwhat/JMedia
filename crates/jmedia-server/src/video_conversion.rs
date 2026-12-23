@@ -2061,8 +2061,7 @@ impl VideoConversionService {
         }
         let keep_original = job.options().keep_original;
         job.set_progress(98, "Updating database...");
-        let streaming = self.has_active_transcodes_for_video(video.id)
-            || crate::hls::has_active_video(&state.hls, video.id).await;
+        let streaming = state.transcoding.has_active_transcodes_for_video(video.id);
         if streaming {
             {
                 let mut pending = match self.pending_finalizes.lock() {
@@ -2187,9 +2186,7 @@ impl VideoConversionService {
         let Some(pending) = pending else {
             return false;
         };
-        if self.has_active_transcodes_for_video(video_id)
-            || crate::hls::has_active_video(&state.hls, video_id).await
-        {
+        if state.transcoding.has_active_transcodes_for_video(video_id) {
             debug!(
                 "Finalize still deferred for video {} (actively streaming)",
                 video_id

@@ -1,6 +1,6 @@
 //! Auth helpers ported from the Java backend.
 //!
-//! - `BootstrapCredentials.java` (bootstrap password generation, policy, legacy defaults)
+//! - `BootstrapCredentials.java` (bootstrap password generation and policy)
 //! - `Utils/IpResolutionUtils.java` (CIDR matching)
 //! - `Services/SessionService.java` (session id generation)
 //! - `Models/Settings/User.java` (bcrypt hashing/verification)
@@ -10,9 +10,6 @@ use std::str::FromStr;
 
 /// Minimum length for any password set through the change-password flow.
 pub const MIN_PASSWORD_LENGTH: usize = 12;
-
-/// Passwords that older builds hardcoded and created on every fresh install.
-pub const LEGACY_DEFAULTS: [&str; 2] = ["changeme1234", "custom password1234"];
 
 /// Default local-network CIDRs (non-`Secure` session cookie), matching
 /// `jmedia.local-network-cidrs` in `application.properties`.
@@ -29,24 +26,17 @@ pub fn generate_bootstrap_password() -> String {
     format!("{}{}", &a[..12], &b[..12])
 }
 
-/// True when the password is one that older builds shipped as a default.
-pub fn is_legacy_default(password: &str) -> bool {
-    LEGACY_DEFAULTS.contains(&password)
-}
-
 /// True when `password` is acceptable for a user-chosen password.
 pub fn meets_policy(password: Option<&str>) -> bool {
     match password {
-        Some(p) => p.chars().count() >= MIN_PASSWORD_LENGTH && !is_legacy_default(p),
+        Some(p) => p.chars().count() >= MIN_PASSWORD_LENGTH,
         None => false,
     }
 }
 
 /// Human-readable policy, used verbatim in API error responses.
 pub fn policy_message() -> String {
-    format!(
-        "Password must be at least {MIN_PASSWORD_LENGTH} characters and must not be a previously shipped default."
-    )
+    format!("Password must be at least {MIN_PASSWORD_LENGTH} characters.")
 }
 
 /// Hash a password with bcrypt (blocking; call from `spawn_blocking`).
@@ -136,8 +126,6 @@ mod tests {
     fn policy_rules_match_java() {
         assert!(!meets_policy(None));
         assert!(!meets_policy(Some("short")));
-        assert!(!meets_policy(Some("changeme1234")));
-        assert!(!meets_policy(Some("custom password1234")));
         assert!(meets_policy(Some("a-very-long-password")));
         assert!(policy_message().contains("12"));
     }

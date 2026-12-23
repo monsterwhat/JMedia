@@ -7,10 +7,11 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jmedia_db::music_repo::{self, SongRow};
 use jmedia_db::settings_repo;
+use jmedia_music::analysis_tag::{self, AnalysisTagSource};
 use jmedia_music::tags::{self, TagWrite};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,10 +45,98 @@ fn tag_write_from_song(song: &SongRow) -> TagWrite {
         genre: song.genre.clone(),
         track_number: Some(song.track_number),
         disc_number: Some(song.disc_number),
-        year: song.release_date.clone().or_else(|| song.date.clone()),
+        year: song.date.clone(),
         lyrics: song.lyrics.clone(),
         bpm: Some(song.bpm),
+        release_date: song.release_date.clone(),
+        explicit: song.explicit,
+        musicbrainz_id: song.musicbrainz_id.clone(),
+        artwork: None,
     }
+}
+
+async fn artwork_bytes_for_song(state: &AppState, song: &SongRow) -> Option<Vec<u8>> {
+    if !song.has_artwork() {
+        return None;
+    }
+    let relative = song.artwork_path.as_deref().unwrap_or("");
+    let artwork_dir = state.config.home_dir.join("artwork");
+    let file = jmedia_music::artwork::resolve_file(&artwork_dir, relative);
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            tracing::error!("Failed to read artwork file {}: {}", file.display(), e);
+            None
+        }
+    }
+}
+
+async fn analysis_payload_for_song(state: &AppState, song_id: i64) -> Option<String> {
+    let row = match sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<i64>,
+            Option<f64>,
+            Option<i64>,
+        ),
+    >(
+        "SELECT status, beat_times_json, segment_features_json, similar_beats_json, \
+         beat_metadata_json, beat_count, average_bpm, analysis_timestamp \
+         FROM song_analysis WHERE song_id = ?1 LIMIT 1",
+    )
+    .bind(song_id)
+    .fetch_optional(&state.music_db)
+    .await
+    {
+        Ok(row) => row,
+        Err(e) => {
+            tracing::debug!(
+                "Could not load song analysis for embedding (song {}): {}",
+                song_id,
+                e
+            );
+            return None;
+        }
+    };
+    let (
+        status,
+        beat_times,
+        segment_features,
+        similar_beats,
+        beat_metadata,
+        beat_count,
+        average_bpm,
+        analysis_timestamp,
+    ) = row?;
+    let source = AnalysisTagSource {
+        completed: status == "COMPLETED",
+        beat_times_json: crate::sync_exchange::gzip_convert_decode(beat_times.as_ref()),
+        segment_features_json: crate::sync_exchange::gzip_convert_decode(segment_features.as_ref()),
+        similar_beats_json: crate::sync_exchange::gzip_convert_decode(similar_beats.as_ref()),
+        beat_metadata_json: crate::sync_exchange::gzip_convert_decode(beat_metadata.as_ref()),
+        beat_count,
+        average_bpm,
+        analysis_timestamp,
+    };
+    match analysis_tag::encode(&source) {
+        Some(payload) => Some(payload),
+        None => {
+            tracing::debug!("No analysis payload to embed for song {}", song_id);
+            None
+        }
+    }
+}
+
+async fn prepare_tag_write(state: &AppState, song: &SongRow) -> (TagWrite, Option<String>) {
+    let mut fields = tag_write_from_song(song);
+    fields.artwork = artwork_bytes_for_song(state, song).await;
+    let payload = analysis_payload_for_song(state, song.id).await;
+    (fields, payload)
 }
 
 // ---------------------------------------------------------------- SongAPI
@@ -127,6 +216,7 @@ pub async fn generate_lyrics(
     );
 
     let output = tokio::process::Command::new("powershell.exe")
+        .kill_on_drop(true)
         .arg("-Command")
         .arg("py")
         .arg("-3.13")
@@ -204,7 +294,7 @@ pub async fn generate_lyrics(
 /// Matches `^\[\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}\.\d{3}\]` and returns the remainder.
 fn strip_whisper_timestamp(line: &str) -> Option<&str> {
     let bytes = line.as_bytes();
-    if bytes.len() < 30 || bytes[0] != b'[' {
+    if bytes.len() < 25 || bytes[0] != b'[' {
         return None;
     }
     let is_digit = |b: u8| b.is_ascii_digit();
@@ -250,29 +340,29 @@ pub async fn write_metadata(State(state): State<AppState>, Path(id): Path<i64>) 
             "Music folder not configured.",
         );
     };
-    let song_path = FsPath::new(&music_folder).join(song.path.as_deref().unwrap_or(""));
+    let base_path = match std::path::absolute(FsPath::new(&music_folder)) {
+        Ok(path) => path,
+        Err(e) => {
+            tracing::warn!(
+                "Could not resolve music folder absolute path {}: {}",
+                music_folder,
+                e
+            );
+            PathBuf::from(&music_folder)
+        }
+    };
+    let song_path = base_path.join(song.path.as_deref().unwrap_or(""));
     if tokio::fs::metadata(&song_path).await.is_err() {
         return plain(StatusCode::NOT_FOUND, "Song file not found");
     }
-    let fields = tag_write_from_song(&song);
-    let path_for_task = song_path.clone();
-    let result =
-        tokio::task::spawn_blocking(move || tags::write_tags(&path_for_task, &fields)).await;
-    match result {
-        Ok(Ok(())) => raw_json(json!({ "success": true, "path": song_path.to_string_lossy() })),
-        Ok(Err(e)) => {
+    let (fields, analysis_payload) = prepare_tag_write(&state, &song).await;
+    match tags::write_metadata_to_file(&song_path, fields, analysis_payload).await {
+        Ok(()) => raw_json(json!({ "success": true, "path": song_path.to_string_lossy() })),
+        Err(e) => {
             tracing::error!("Failed to write metadata to {}: {}", song_path.display(), e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "success": false, "error": "Write failed" })),
-            )
-                .into_response()
-        }
-        Err(e) => {
-            tracing::error!("Metadata write task failed: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "success": false, "error": e.to_string() })),
             )
                 .into_response()
         }
@@ -311,16 +401,11 @@ pub async fn write_all_metadata(State(state): State<AppState>) -> Response {
             fail_count += 1;
             continue;
         }
-        let fields = tag_write_from_song(&song);
-        let path_for_task = song_path.clone();
-        match tokio::task::spawn_blocking(move || tags::write_tags(&path_for_task, &fields)).await {
-            Ok(Ok(())) => success_count += 1,
-            Ok(Err(e)) => {
-                tracing::warn!("Failed to write metadata to {}: {}", song_path.display(), e);
-                fail_count += 1;
-            }
+        let (fields, analysis_payload) = prepare_tag_write(&state, &song).await;
+        match tags::write_metadata_to_file(&song_path, fields, analysis_payload).await {
+            Ok(()) => success_count += 1,
             Err(e) => {
-                tracing::error!("Metadata write task failed for song {}: {}", song.id, e);
+                tracing::warn!("Failed to write metadata to {}: {}", song_path.display(), e);
                 fail_count += 1;
             }
         }
@@ -400,14 +485,14 @@ pub async fn list_albums(
     if let Err(resp) = active_profile_id_for(&state, &ctx).await {
         return resp;
     }
-    let offset = query
-        .get("offset")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
-    let limit = query
-        .get("limit")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(200);
+    let offset = match crate::http::query_int(&query, "offset") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(&query, "limit") {
+        Ok(value) => value.unwrap_or(200),
+        Err(resp) => return resp,
+    };
     let search = query.get("search").cloned().unwrap_or_default();
     let safe_limit = limit.clamp(1, 500);
     let safe_offset = offset.max(0);
@@ -430,8 +515,12 @@ pub async fn list_albums(
 pub async fn assign_album(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Err(resp) = active_profile_id_for(&state, &ctx).await {
         return resp;
     }
@@ -536,7 +625,17 @@ pub async fn assign_album(
                 tag_failures = limit as i64;
             }
             Some(folder) => {
-                let root = FsPath::new(&folder).to_path_buf();
+                let root = match std::path::absolute(FsPath::new(&folder)) {
+                    Ok(path) => crate::segment_cache::normalize_path(&path),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Could not resolve music folder absolute path {}: {}",
+                            folder,
+                            e
+                        );
+                        FsPath::new(&folder).to_path_buf()
+                    }
+                };
                 for song_id in song_ids.iter().take(limit) {
                     let Some(song) = music_repo::find_song(&state.music_db, *song_id)
                         .await
@@ -551,8 +650,8 @@ pub async fn assign_album(
                         tracing::warn!("Skipping tag write for song {} (no path)", song_id);
                         continue;
                     };
-                    let file = root.join(rel);
-                    if tokio::fs::metadata(&file).await.is_err() {
+                    let file = crate::segment_cache::normalize_path(&root.join(rel));
+                    if !file.starts_with(&root) || tokio::fs::metadata(&file).await.is_err() {
                         tag_failures += 1;
                         tracing::warn!(
                             "Skipping tag write for song {} (file not found: {})",
@@ -561,28 +660,17 @@ pub async fn assign_album(
                         );
                         continue;
                     }
-                    let fields = TagWrite {
-                        album: Some(album.clone()),
-                        album_artist: album_artist.clone(),
-                        ..TagWrite::default()
-                    };
-                    let path_for_task = file.clone();
+                    let (fields, analysis_payload) = prepare_tag_write(&state, &song).await;
                     match tokio::time::timeout(
                         Duration::from_secs(30),
-                        tokio::task::spawn_blocking(move || {
-                            tags::write_tags(&path_for_task, &fields)
-                        }),
+                        tags::write_metadata_to_file(&file, fields, analysis_payload),
                     )
                     .await
                     {
-                        Ok(Ok(Ok(()))) => tags_written += 1,
-                        Ok(Ok(Err(e))) => {
-                            tag_failures += 1;
-                            tracing::warn!("Tag write returned error for song {}: {}", song_id, e);
-                        }
+                        Ok(Ok(())) => tags_written += 1,
                         Ok(Err(e)) => {
                             tag_failures += 1;
-                            tracing::error!("Tag write task failed for song {}: {}", song_id, e);
+                            tracing::warn!("Tag write returned error for song {}: {}", song_id, e);
                         }
                         Err(_) => {
                             tag_failures += 1;
@@ -635,5 +723,23 @@ pub async fn cleanup_albums(
             tracing::error!("cleanup-albums failed: {}", e);
             err(StatusCode::INTERNAL_SERVER_ERROR, "Cleanup failed")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whisper_timestamp_accepts_short_transcript_lines() {
+        assert_eq!(
+            strip_whisper_timestamp("[00:00.000 --> 00:00.000] Hi"),
+            Some(" Hi")
+        );
+        assert_eq!(
+            strip_whisper_timestamp("[00:00.000 --> 00:00.000]"),
+            Some("")
+        );
+        assert_eq!(strip_whisper_timestamp("not a timestamp"), None);
     }
 }

@@ -37,7 +37,9 @@ On startup the server:
 6. Initializes `AppState`, including the music/video controllers, transcoding
    and segment-cache services, HLS manager, thumbnail/storyboard services,
    metadata-enrichment workers, sync service, desktop controller, and
-   background task loops.
+   background task loops. Deferred migration backfills reclassify legacy
+   extras and remap absolute-numbered episodes once, tracked in
+   `migration_state`.
 7. Starts the axum listener with `ConnectInfo<SocketAddr>` support and graceful
    shutdown on `SIGINT`/`SIGTERM`, stopping workers, HLS sessions, and active
    transcodes cleanly.
@@ -94,7 +96,10 @@ The static UI, templates, and `run_parakeet.py` live in
 
 - **Scanning:** recursive scans use `lofty` for tags and `jmedia-music` for
   content-addressed artwork; SQLite repositories track artists, albums, songs,
-  genres, and enrichment caches.
+  genres, and enrichment caches. Library maintenance honors optional
+  directory-scoped scans and clears, and duplicate cleanup compares files on
+  disk (preferring main-library copies), removes duplicate files with
+  playlist-preserving DB deletes, and sweeps orphan rows/artwork.
 - **Playback:** a music controller actor manages queue state, shuffle/repeat
   modes, Smart Shuffle scoring, crossfade/volume/seek state, persistence,
   history, and WebSocket broadcasts. Playback state survives restarts.
@@ -108,6 +113,12 @@ The static UI, templates, and `run_parakeet.py` live in
   configurable transition rules, and queue lookahead. Audio analysis decodes
   PCM through FFmpeg and computes onset/beat/BPM features in Rust (DSP output
   is an approximation of the legacy Java analyzers).
+- **Metadata writes:** `write_metadata_to_file` performs Java-compatible
+  `.jmedia.backup` copy/restore, writes song fields/comments/artwork into
+  native tags (preserving unknown native tag extras), embeds completed
+  analysis as gzip+base64 (`JMEDIA_ANALYSIS` TXXX/Vorbis/MP4 freeform), and
+  restores embedded analysis on song rescan when no completed DB analysis
+  exists.
 - **Enrichment providers:** MusicBrainz, AcousticBrainz (low-level
   `recording_ids` query), Deezer, and TheAudioDB (current free API key `123`,
   track lookup with artist-art fallback), controlled by settings toggles and a
@@ -120,7 +131,12 @@ The static UI, templates, and `run_parakeet.py` live in
 - **Library scanning:** FFprobe gathers container/codec/audio/subtitle/technical
   metadata; `SmartNaming` and season-layout logic classify movies, episodes,
   extras, and specially named content. Scans support incremental/full modes,
-  persisted resume state, cancellation, and orphan/relocation handling.
+  persisted resume state, cancellation, and orphan/relocation handling. The
+  scanner honors manual-edit flags and folder/provider hints (pinning series
+  and episode external IDs), applies Java content-type/season normalization,
+  and feeds metadata-backed season lengths into absolute-numbering remapping.
+  Scan-triggered thumbnail sweeps are non-destructive and run in background
+  mode (no FFmpeg fallback), matching the Java queue semantics.
 - **Metadata and images:** TMDb, OMDb, TVMaze, IntroDB, and related provider
   clients enrich titles, ratings, descriptions, genres, cast, artwork,
   thumbnails, and storyboards. Providers are toggleable and cached; artwork
@@ -145,12 +161,17 @@ The static UI, templates, and `run_parakeet.py` live in
 - **Management:** Collections, playback queues, history, watchlists, progress
   rules, resume/watch state, video conversion jobs, episode splitting, and
   metadata verification/management views are exposed through the same REST and
-  UI fragment endpoints as the Java application.
+  UI fragment endpoints as the Java application. Main-profile history clears
+  cover all profiles; database resets also remove generated thumbnail and
+  storyboard files and clear in-memory caches.
 
 ## IPTV, Xtream, sync, and platform features
 
 - **IPTV:** M3U playlists, live channels/groups, XMLTV EPG import/export, and
-  background stream status checks.
+  background stream status checks. Playlist import/refresh/delete and channel
+  delete run in single SQLite transactions; live categories are cached for
+  120 s with generation-based invalidation; XMLTV channel order emulates Java
+  `HashSet` iteration.
 - **Xtream:** category/stream/material generation, series/VOD/live/timeshift
   and catch-up URL handling, session lifecycle tracking, artwork endpoints, and
   private-source SSRF protections consistent with settings.

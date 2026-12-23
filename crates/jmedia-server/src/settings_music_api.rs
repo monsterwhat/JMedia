@@ -10,7 +10,8 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use jmedia_db::music_repo;
-use jmedia_db::{playback_repo, settings_repo};
+use jmedia_db::settings_repo;
+use jmedia_db::{media_directory_repo, playback_repo};
 use jmedia_music::scanner;
 
 use crate::AppState;
@@ -34,8 +35,47 @@ fn artwork_dir(state: &AppState) -> PathBuf {
     state.config.home_dir.join("artwork")
 }
 
-/// Spawn a background full-library scan and notify WebSocket clients afterwards.
-pub(crate) fn spawn_full_scan(state: &AppState) {
+/// Resolve `?directoryId=` to a configured media directory path.
+/// `require_enabled_music` mirrors the per-endpoint Java checks:
+/// `scanLibrary` only honors enabled MUSIC directories, while
+/// `clearSongs`/`deleteDuplicates` use any matching directory row.
+async fn directory_path_from_query(
+    state: &AppState,
+    query: &HashMap<String, String>,
+    require_enabled_music: bool,
+) -> Result<Option<String>, Response> {
+    let id = match crate::http::query_long(query, "directoryId") {
+        Ok(value) => value,
+        Err(resp) => return Err(resp),
+    };
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    match media_directory_repo::find_directory_by_id(&state.settings, id).await {
+        Ok(Some(dir)) => {
+            if require_enabled_music {
+                let enabled = dir.enabled.unwrap_or(false);
+                if !enabled || !dir.media_type.eq_ignore_ascii_case("MUSIC") {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(dir.path))
+        }
+        Ok(None) => Ok(None),
+        Err(e) => {
+            tracing::warn!(
+                "Media directory lookup failed for directoryId {}: {}",
+                id,
+                e
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Spawn a background library scan and notify WebSocket clients afterwards.
+/// `dir_override` scans just that directory (`SettingsController.scanLibrary(dirPath)`).
+pub(crate) fn spawn_full_scan(state: &AppState, dir_override: Option<PathBuf>) {
     let music = state.music_db.clone();
     let settings = state.settings.clone();
     let default_music = state.config.default_music_path.clone();
@@ -69,7 +109,9 @@ pub(crate) fn spawn_full_scan(state: &AppState) {
             tracing::warn!("Library scan skipped: no music library path configured");
             return;
         };
-        let summary = scanner::scan_library(&music, &PathBuf::from(root), &artwork, None).await;
+        let root_path = PathBuf::from(root);
+        let summary =
+            scanner::scan_library(&music, &root_path, &artwork, dir_override.as_deref()).await;
         tracing::info!("Library scan finished: {:?}", summary);
         handle.library_updated();
         // Java SettingsController queues freshly scanned songs for background
@@ -91,8 +133,13 @@ fn is_admin_or_forbidden(ctx: &AuthContext) -> Option<Response> {
 pub async fn scan_library(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -100,9 +147,11 @@ pub async fn scan_library(
         .get("directoryId")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    // MediaDirectories arrive with the directories milestone; scanning the full
-    // library keeps this endpoint functional until then.
-    spawn_full_scan(&state);
+    let dir_path = match directory_path_from_query(&state, &query, true).await {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    spawn_full_scan(&state, dir_path.map(PathBuf::from));
     let msg = if has_directory {
         "Scan started for directory"
     } else {
@@ -115,7 +164,12 @@ pub async fn scan_library(
 pub async fn reset_library(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -179,8 +233,13 @@ pub async fn clear_playback_history(
 pub async fn clear_songs(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -188,7 +247,11 @@ pub async fn clear_songs(
         .get("directoryId")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    match scanner::clear_songs(&state.music_db, &artwork_dir(&state), None).await {
+    let dir_path = match directory_path_from_query(&state, &query, false).await {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    match scanner::clear_songs(&state.music_db, &artwork_dir(&state), dir_path.as_deref()).await {
         Ok(()) => {
             let msg = if has_directory {
                 "Songs cleared for directory"
@@ -210,15 +273,20 @@ pub async fn clear_songs(
 pub async fn reload_metadata(
     State(_state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
-    let has_directory = query
-        .get("directoryId")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
+    let has_directory = match crate::http::query_long(&query, "directoryId") {
+        Ok(value) => value.is_some(),
+        Err(resp) => return resp,
+    };
     // Matches Java `reloadAllSongsMetadata` (logs only; per-song rescan exists via rescan-song).
     let msg = if has_directory {
         "Metadata reload started for directory"
@@ -231,32 +299,23 @@ pub async fn reload_metadata(
 
 /// Delete songs whose files no longer exist on disk; returns how many were removed.
 async fn remove_orphans(state: &AppState, root: Option<&PathBuf>) -> usize {
-    let songs = music_repo::find_all_songs(&state.music_db)
-        .await
-        .unwrap_or_default();
-    let mut removed = 0;
-    for song in songs {
-        let exists = match (song.path.as_deref().filter(|p| !p.trim().is_empty()), root) {
-            (Some(p), Some(root)) => tokio::fs::metadata(root.join(p)).await.is_ok(),
-            _ => false,
-        };
-        if !exists {
-            match music_repo::delete_song_with_preservation(&state.music_db, &song).await {
-                Ok(()) => removed += 1,
-                Err(e) => {
-                    tracing::warn!("[OrphanCleanup] Failed to remove song {}: {}", song.id, e)
-                }
-            }
-        }
-    }
-    removed
+    let Some(root) = root else {
+        tracing::warn!("[OrphanCleanup] No library path configured — skipping orphan removal.");
+        return 0;
+    };
+    scanner::clean_orphan_songs(&state.music_db, root, &artwork_dir(state)).await
 }
 
 /// `POST /api/settings/{profileId}/cleanOrphans`
 pub async fn clean_orphans(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -265,9 +324,7 @@ pub async fn clean_orphans(
         let root = library_root(&state).await;
         let removed = remove_orphans(&state, root.as_ref()).await;
         tracing::info!("Orphan cleanup removed {} song row(s)", removed);
-        if removed > 0 {
-            state.music.library_updated();
-        }
+        state.music.library_updated();
     });
     ok("Orphan cleanup started")
 }
@@ -276,8 +333,13 @@ pub async fn clean_orphans(
 pub async fn delete_duplicates(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -289,6 +351,10 @@ pub async fn delete_duplicates(
         .get("directoryId")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+    let dir_path = match directory_path_from_query(&state, &query, false).await {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let target = if has_directory {
         "for directory"
     } else {
@@ -305,66 +371,60 @@ pub async fn delete_duplicates(
 
     let state_clone = state.clone();
     tokio::spawn(async move {
-        let songs = music_repo::find_all_songs(&state_clone.music_db)
-            .await
-            .unwrap_or_default();
-        // Group by (lower title, lower artist, duration); keep the non-import copy.
-        let mut groups: HashMap<(String, String, i64), Vec<music_repo::SongRow>> = HashMap::new();
-        for song in songs {
-            let key = (
-                song.title.as_deref().unwrap_or("").trim().to_lowercase(),
-                song.artist.as_deref().unwrap_or("").trim().to_lowercase(),
-                song.duration_seconds,
-            );
-            groups.entry(key).or_default().push(song);
-        }
-        let mut duplicates = 0usize;
-        let mut removed = 0usize;
-        for (_, mut group) in groups {
-            if group.len() < 2 {
-                continue;
+        let settings = match settings_repo::get_or_create_settings(
+            &state_clone.settings,
+            &state_clone.config.default_music_path,
+            &state_clone.config.default_video_path,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("[DuplicateCheck] settings load failed: {}", e);
+                return;
             }
-            group.sort_by_key(|s| {
-                (
-                    if s.path.as_deref().unwrap_or("").contains("/import/") {
-                        1
-                    } else {
-                        0
-                    },
-                    s.id,
-                )
-            });
-            let keep_id = group[0].id;
-            for dup in group.into_iter().skip(1) {
-                duplicates += 1;
-                if dry_run {
-                    tracing::info!(
-                        "Duplicate (dry run): song {} '{}' by '{}' duplicates song {}",
-                        dup.id,
-                        dup.title.as_deref().unwrap_or(""),
-                        dup.artist.as_deref().unwrap_or(""),
-                        keep_id
-                    );
-                } else {
-                    match music_repo::delete_song_with_preservation(&state_clone.music_db, &dup)
-                        .await
-                    {
-                        Ok(()) => removed += 1,
-                        Err(e) => {
-                            tracing::warn!("Failed to delete duplicate song {}: {}", dup.id, e)
-                        }
-                    }
+        };
+        if settings
+            .music_scan_threads
+            .is_some_and(|threads| threads < 0)
+        {
+            tracing::info!(
+                "Music scanning is disabled in system settings (musicScanThreads). Duplicate cleanup aborted."
+            );
+            return;
+        }
+        let Some(root) = settings
+            .library_path
+            .filter(|p| !p.trim().is_empty())
+            .map(PathBuf::from)
+        else {
+            tracing::warn!("[DuplicateCheck] No music library path configured");
+            return;
+        };
+        let artwork = artwork_dir(&state_clone);
+        match scanner::delete_duplicate_songs(
+            &state_clone.music_db,
+            &root,
+            &artwork,
+            dir_path.as_deref(),
+            dry_run,
+        )
+        .await
+        {
+            Ok(summary) => {
+                tracing::info!(
+                    "Duplicate cleanup finished (dryRun={}): scanned={} duplicates={} deleted={} orphansRemoved={}",
+                    dry_run,
+                    summary.scanned_files,
+                    summary.duplicate_files,
+                    summary.files_deleted,
+                    summary.orphans_removed
+                );
+                if !dry_run {
+                    state_clone.music.library_updated();
                 }
             }
-        }
-        tracing::info!(
-            "Duplicate cleanup finished (dryRun={}): found={} removed={}",
-            dry_run,
-            duplicates,
-            removed
-        );
-        if removed > 0 {
-            state_clone.music.library_updated();
+            Err(e) => tracing::error!("Duplicate cleanup failed: {}", e),
         }
     });
     ok(msg)
@@ -375,7 +435,11 @@ pub async fn rescan_song(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path((_profile_id, id)): Path<(i64, i64)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }
@@ -505,7 +569,12 @@ pub async fn delete_song(
 pub async fn fix_albums(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Some(resp) = is_admin_or_forbidden(&ctx) {
         return resp;
     }

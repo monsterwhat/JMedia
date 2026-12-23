@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use axum::Extension;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use jmedia_db::video_repo::{self, SeriesFields, SeriesRow};
 use serde::Deserialize;
@@ -27,12 +27,6 @@ use crate::http::{err, ok};
 use crate::middleware::AuthContext;
 
 type Q = HashMap<String, String>;
-
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
-}
 
 /// JSON body accepted by `POST /api/series` and `PUT /api/series/{id}`
 /// (`Models.Video.Series` entity fields serialized by Jackson). `seasonEpisodeCounts`
@@ -232,8 +226,14 @@ fn apply_input(fields: &mut SeriesFields, input: &SeriesInput) {
 
 /// `GET /api/series?page=0&size=50`
 pub async fn list_series(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let page = qi64(&q, "page", 0);
-    let size = qi64(&q, "size", 50);
+    let page = match crate::http::query_int(&q, "page") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
+    let size = match crate::http::query_int(&q, "size") {
+        Ok(value) => value.unwrap_or(50),
+        Err(resp) => return resp,
+    };
     let safe_size = if size > 0 { size } else { 1 };
     let total = match video_repo::count_series(&state.video_db).await {
         Ok(n) => n,
@@ -317,8 +317,12 @@ pub async fn get_series_episodes(State(state): State<AppState>, Path(id): Path<i
 pub async fn create_series(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !ctx.is_admin {
         return err(StatusCode::FORBIDDEN, "Admin access required");
     }
@@ -358,8 +362,12 @@ pub async fn update_series(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !ctx.is_admin {
         return err(StatusCode::FORBIDDEN, "Admin access required");
     }

@@ -53,10 +53,8 @@ fn ms_of(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn query_w(q: &Q) -> i64 {
-    q.get("w")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+fn query_w(q: &Q) -> Result<i64, Response> {
+    crate::http::query_int(q, "w").map(|value| value.unwrap_or(0))
 }
 
 async fn serve_image_file(path: &Path, w: i64) -> Response {
@@ -138,6 +136,10 @@ pub async fn get_thumbnail(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if video_id <= 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -145,7 +147,6 @@ pub async fn get_thumbnail(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let w = query_w(&q);
 
     // Custom thumbnailPath from the DB.
     if let Some(tp) = video
@@ -394,10 +395,14 @@ pub async fn get_poster(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if video_id <= 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    serve_image_from_thumbnails(&state, video_id, "poster", None, query_w(&q)).await
+    serve_image_from_thumbnails(&state, video_id, "poster", None, w).await
 }
 
 /// `GET /api/video/backdrop/{videoId}?w=`
@@ -406,10 +411,14 @@ pub async fn get_backdrop(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if video_id <= 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    serve_image_from_thumbnails(&state, video_id, "backdrop", None, query_w(&q)).await
+    serve_image_from_thumbnails(&state, video_id, "backdrop", None, w).await
 }
 
 /// `GET /api/video/hero/{videoId}?w=` (backdrop fallback)
@@ -418,10 +427,14 @@ pub async fn get_hero(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if video_id <= 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    serve_image_from_thumbnails(&state, video_id, "hero", Some("backdrop"), query_w(&q)).await
+    serve_image_from_thumbnails(&state, video_id, "hero", Some("backdrop"), w).await
 }
 
 /// `GET /api/video/logo/{videoId}`
@@ -751,7 +764,11 @@ pub async fn get_series_poster(
     AxPath(series_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    serve_series_image(&state, series_id, "poster", query_w(&q)).await
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    serve_series_image(&state, series_id, "poster", w).await
 }
 
 /// `GET /api/series/{id}/backdrop?w=`
@@ -760,7 +777,11 @@ pub async fn get_series_backdrop(
     AxPath(series_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    serve_series_image(&state, series_id, "backdrop", query_w(&q)).await
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    serve_series_image(&state, series_id, "backdrop", w).await
 }
 
 /// `GET /api/series/{id}/logo?w=`
@@ -769,7 +790,11 @@ pub async fn get_series_logo(
     AxPath(series_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    serve_series_image(&state, series_id, "logo", query_w(&q)).await
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    serve_series_image(&state, series_id, "logo", w).await
 }
 
 /// `GET /api/series/{id}/hero?w=`
@@ -778,5 +803,9 @@ pub async fn get_series_hero(
     AxPath(series_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    serve_series_image(&state, series_id, "hero", query_w(&q)).await
+    let w = match query_w(&q) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    serve_series_image(&state, series_id, "hero", w).await
 }

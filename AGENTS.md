@@ -103,3 +103,50 @@ SQLite databases, logs, downloaded media, or generated artwork.
   `node --test crates/jmedia-server/tests/player-recovery.test.mjs` (run from
   the repo root). Completed HLS sessions use `COMPLETED_SESSION_IDLE_TTL_MS`
   (1 h grace) and the client keepalives every 25 s.
+- 2026-12-23: Startup data backfills (`crates/jmedia-video/src/scanner.rs`
+  `run_startup_backfills`, deferred 60 s in `main.rs`) track completion in
+  `migration_state` (SQL migration `0018_migration_state.sql`). Scan sweeps
+  call non-destructive background `regenerate_all` (no deletes, no FFmpeg).
+- 2026-12-23: `write_metadata_to_file` in `jmedia-music/tags.rs` handles the
+  `.jmedia.backup` copy/restore and writes analysis payloads through native
+  tags (ID3v2 TXXX / Vorbis `JMEDIA_ANALYSIS` / MP4 freeform
+  `----:com.jmedia:JMEDIA_ANALYSIS`); `analysis_tag::decode` restores them on
+  rescan. `middleware::map_path_rejection_to_not_found` maps axum path/query
+  rejection 400s to JAX-RS-style 404.
+- 2026-12-23: M3U import/refresh/delete and channel delete use SQLite
+  transactions; XMLTV channel ordering and live-playback snapshot ordering
+  reproduce JDK 8+ `HashSet`/`ConcurrentHashMap` bucket order;
+  `tags::write_tags` captures/restores native tag extras that the generic
+  `lofty::Tag` conversion would drop (also used by artwork replacement).
+- 2026-12-23: Manual numeric query parsing should use
+  `http::query_int`/`query_long`/`query_double` (present-but-invalid answers
+  404 like JAX-RS conversion) instead of silently defaulting.
+- 2026-12-23: JAX-RS `@PathParam Long/Integer` conversion applies even when a
+  handler ignores the path value (e.g. `PlaybackAPI` and `SettingsApi`
+  `{profileId}` routes); extract `Path<i64>` as a typed guard. Path booleans
+  use Java `Boolean.valueOf` semantics (`eq_ignore_ascii_case("true")`),
+  not Axum's strict `Path<bool>`.
+- 2026-12-23: Raw-body handlers must enforce method/class Java `@Consumes`
+  with `http::require_content_type` (JSON or form-urlencoded); Axum `Json`/
+  `Form` extractors only enforce their own media type. Optional JSON helpers
+  reject non-empty malformed JSON with 400 instead of silently ignoring it.
+- 2026-12-23: `ArtworkAPI`/thumbnail/HLS/XtreamStream extension-qualified
+  JAX-RS routes map to generic Rust routes whose handlers validate suffix
+  (`.jpg`, `.m3u8`, etc.) and return 404 on mismatch.
+- 2026-12-23: JAX-RS `@FormParam Integer/Long/Double` conversion failures
+  return 404 (never silently default); `Boolean.valueOf` accepts only
+  case-insensitive `"true"`. Apply this to collection forms, setup, video
+  management forms and booleans. Class-level JSON `@Consumes` also applies
+  to no-body POST routes: enforce with `require_content_type` before the
+  handler (415 on mismatch).
+- 2026-12-23: Video scanner fingerprint is Java `MediaAnalysisService.generateFingerprint`:
+  MD5 over 8-byte big-endian size + first 1 MiB + (if size > 1 MiB) last 1 MiB.
+  Scan skip compares stored `lastModified` only (not size).
+- 2026-12-23: `get_resume_time` reads through `get_or_create_video_state` (Java
+  `VideoService.getResumeTime` materializes an empty `video_progress` row);
+  `VideoController.onClientDisconnect` reads an existing row only and does not
+  save. HLS Xtream sessions use device token `xtream:<sessionId>`.
+- 2026-12-23: `parse_id_ext` for JAX-RS `{id}.{ext}` routes splits at the LAST dot
+  (greedy template parameter), rejecting ids containing dots/empty ext. TheAudioDB
+  enrichment intentionally uses the current public key `123` endpoints (legacy
+  keys 1/2 are 404 upstream).

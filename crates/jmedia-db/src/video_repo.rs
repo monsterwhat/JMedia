@@ -1247,15 +1247,14 @@ pub async fn distinct_episode_series_titles(pool: &SqlitePool) -> Result<Vec<Str
 pub async fn distinct_seasons_for_series(
     pool: &SqlitePool,
     series_title: &str,
-) -> Result<Vec<i64>, sqlx::Error> {
-    let mut rows: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT season_number FROM video WHERE type = 'episode' AND series_title = ?1 AND season_number IS NOT NULL ORDER BY season_number",
+) -> Result<Vec<Option<i64>>, sqlx::Error> {
+    // Java maps `v.seasonNumber` without filtering; nulls stay in the list.
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT DISTINCT season_number FROM video WHERE type = 'episode' AND series_title = ?1",
     )
     .bind(series_title)
     .fetch_all(pool)
-    .await?;
-    rows.sort_unstable();
-    Ok(rows)
+    .await
 }
 
 pub async fn episodes_for_series_season(
@@ -1442,6 +1441,25 @@ pub async fn ensure_series(
         .await?;
     let id = res.last_insert_rowid();
     find_series(pool, id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+/// Apply folder-name provider hints to an existing series
+/// (`UnifiedVideoEntityCreationService.applyProviderHint`).
+pub async fn update_series_provider_hints(
+    pool: &SqlitePool,
+    id: i64,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<&str>,
+    tvdb_id: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE series SET tmdb_id = ?2, imdb_id = ?3, tvdb_id = ?4 WHERE id = ?1")
+        .bind(id)
+        .bind(tmdb_id)
+        .bind(imdb_id)
+        .bind(tvdb_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 pub async fn list_all_series(pool: &SqlitePool) -> Result<Vec<SeriesRow>, sqlx::Error> {
@@ -1729,14 +1747,21 @@ pub async fn update_video_progress(
 }
 
 /// Resume time in seconds for a video (`VideoService.getResumeTime`).
+/// Java reads through `videoStateService.getOrCreate`, so the lookup
+/// materializes default `video_progress` row when missing; a lookup failure
+/// logs a warning and resumes at 0.
 pub async fn get_resume_time(
     pool: &SqlitePool,
     profile_id: i64,
     video_id: i64,
     duration_seconds: i64,
 ) -> Result<f64, sqlx::Error> {
-    let Some(state) = find_video_state(pool, profile_id, video_id).await? else {
-        return Ok(0.0);
+    let state = match get_or_create_video_state(pool, profile_id, video_id).await {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::warn!("Could not load resumeTime for video {}: {}", video_id, e);
+            return Ok(0.0);
+        }
     };
     let mut resume = 0.0;
     if state.current_time > 0.0 {
@@ -1789,29 +1814,41 @@ pub async fn find_watchlist_paginated(
     let page = page.max(1);
     let limit = limit.clamp(1, 500);
     let offset = (page - 1) * limit;
-    let search = search.trim().to_lowercase();
-    let like = format!("%{search}%");
+    let search = search.to_lowercase();
+    let search = search.as_str();
+    let like = if search.trim().is_empty() {
+        String::new()
+    } else {
+        format!("%{search}%")
+    };
+    let search_active = if search.trim().is_empty() { 0i64 } else { 1i64 };
     let cols = format_columns("v.");
-    let total: i64 = sqlx::query_scalar(
+    let search_clause = "AND (?4 = 0 OR LOWER(COALESCE(v.title,'')) LIKE ?3 \
+         OR LOWER(COALESCE(v.series_title,'')) LIKE ?3 \
+         OR LOWER(COALESCE(v.episode_title,'')) LIKE ?3 \
+         OR LOWER(COALESCE(v.description,'')) LIKE ?3 \
+         OR LOWER(COALESCE(v.overview,'')) LIKE ?3 \
+         OR LOWER(COALESCE(v.filename,'')) LIKE ?3)";
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM video_progress vp JOIN video v ON v.id = vp.video_id \
-         WHERE vp.profile_id = ?1 AND vp.favorite = 1 AND v.is_active = 1 \
-         AND (?2 = '' OR LOWER(COALESCE(v.title,'')) LIKE ?3 OR LOWER(COALESCE(v.series_title,'')) LIKE ?3)",
-    )
+         WHERE vp.profile_id = ?1 AND vp.favorite = 1 AND v.is_active = 1 {search_clause}"
+    )))
     .bind(profile_id)
-    .bind(&search)
+    .bind(profile_id)
     .bind(&like)
+    .bind(search_active)
     .fetch_one(pool)
     .await?;
     let sql = format!(
         "SELECT v.id, {cols} FROM video_progress vp JOIN video v ON v.id = vp.video_id \
-         WHERE vp.profile_id = ?1 AND vp.favorite = 1 AND v.is_active = 1 \
-         AND (?2 = '' OR LOWER(COALESCE(v.title,'')) LIKE ?3 OR LOWER(COALESCE(v.series_title,'')) LIKE ?3) \
-         ORDER BY vp.favorited_at DESC, v.id DESC LIMIT ?4 OFFSET ?5"
+         WHERE vp.profile_id = ?1 AND vp.favorite = 1 AND v.is_active = 1 {search_clause} \
+         ORDER BY vp.favorited_at DESC, v.id DESC LIMIT ?5 OFFSET ?6"
     );
     let rows = sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(sql))
         .bind(profile_id)
-        .bind(&search)
+        .bind(profile_id)
         .bind(&like)
+        .bind(search_active)
         .bind(limit)
         .bind(offset)
         .fetch_all(pool)

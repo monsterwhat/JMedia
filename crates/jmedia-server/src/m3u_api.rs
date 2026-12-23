@@ -25,6 +25,34 @@ fn json_error_status(status: StatusCode, message: impl Into<String>) -> Response
     json_status(status, json!({ "success": false, "error": message.into() }))
 }
 
+/// JAX-RS converts numeric `@PathParam`/`@QueryParam` values before invoking
+/// the handler and answers 404 when the conversion fails.
+fn parse_numeric_param(raw: &str) -> Result<i64, Response> {
+    raw.parse::<i64>()
+        .map_err(|_| StatusCode::NOT_FOUND.into_response())
+}
+
+fn query_long(params: &HashMap<String, String>, key: &str) -> Result<Option<i64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => parse_numeric_param(raw).map(Some),
+    }
+}
+
+fn query_int(params: &HashMap<String, String>, key: &str) -> Result<Option<i64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i32>()
+            .map(|value| Some(value as i64))
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+fn path_id(raw: &str) -> Result<i64, Response> {
+    parse_numeric_param(raw)
+}
+
 fn body_text_opt(body: &Value, key: &str) -> Option<String> {
     match body.get(key) {
         None | Some(Value::Null) => None,
@@ -78,9 +106,10 @@ fn db_failure(context: &str, e: impl std::fmt::Display) -> Response {
     )
 }
 
-/// `M3uService.importEntries`: create live channels for parsed M3U entries.
-async fn import_entries(
-    state: &AppState,
+/// `M3uService.importEntries`: create live channels for parsed M3U entries
+/// inside the caller's transaction.
+async fn import_entries_tx(
+    conn: &mut sqlx::SqliteConnection,
     playlist_id: i64,
     profile_id: Option<i64>,
     playlist_name: Option<String>,
@@ -167,7 +196,7 @@ async fn import_entries(
             last_watched: None,
             created_at: Some(now_local_iso()),
         };
-        match iptv_repo::insert_channel(&state.video_db, &channel).await {
+        match iptv_repo::insert_channel_tx(&mut *conn, &channel).await {
             Ok(_) => channels_created += 1,
             Err(e) => {
                 let message = format!(
@@ -181,8 +210,7 @@ async fn import_entries(
             }
         }
     }
-    iptv_repo::set_playlist_channel_count(&state.video_db, playlist_id, channels_created).await?;
-    live_groups::invalidate_categories();
+    iptv_repo::set_playlist_channel_count_tx(&mut *conn, playlist_id, channels_created).await?;
     let message = format!(
         "Import complete: {} channels created{}",
         channels_created,
@@ -269,8 +297,12 @@ pub async fn import_playlist(State(state): State<AppState>, Json(body): Json<Val
     let entries = m3u::parse(Some(&m3u_content));
     let playlist_name = playlist_name.unwrap_or_else(|| "Imported Playlist".to_string());
     let playlist_url = playlist_url.filter(|u| !u.trim().is_empty());
-    let playlist_id = match iptv_repo::insert_playlist(
-        &state.video_db,
+    let mut tx = match state.video_db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return db_failure("M3U import: could not begin transaction", e),
+    };
+    let playlist_id = match iptv_repo::insert_playlist_tx(
+        &mut tx,
         profile_id,
         playlist_url.as_deref(),
         &playlist_name,
@@ -279,7 +311,10 @@ pub async fn import_playlist(State(state): State<AppState>, Json(body): Json<Val
     .await
     {
         Ok(id) => id,
-        Err(e) => return db_failure("M3U import: could not create playlist", e),
+        Err(e) => {
+            error!("M3U import: could not create playlist: {}", e);
+            return db_failure("M3U import: could not create playlist", e);
+        }
     };
     info!(
         "Imported M3U playlist '{}' (profile {}): {} entries",
@@ -287,8 +322,8 @@ pub async fn import_playlist(State(state): State<AppState>, Json(body): Json<Val
         profile_id,
         entries.len()
     );
-    match import_entries(
-        &state,
+    let data = match import_entries_tx(
+        &mut tx,
         playlist_id,
         Some(profile_id),
         Some(playlist_name),
@@ -296,9 +331,18 @@ pub async fn import_playlist(State(state): State<AppState>, Json(body): Json<Val
     )
     .await
     {
-        Ok(data) => json_status(StatusCode::OK, json!({ "success": true, "data": data })),
-        Err(e) => db_failure("M3U import: channel import failed", e),
+        Ok(data) => data,
+        Err(e) => {
+            error!("M3U import: channel import failed: {}", e);
+            return db_failure("M3U import: channel import failed", e);
+        }
+    };
+    if let Err(e) = tx.commit().await {
+        error!("M3U import: transaction commit failed: {}", e);
+        return db_failure("M3U import: transaction commit failed", e);
     }
+    live_groups::invalidate_categories();
+    json_status(StatusCode::OK, json!({ "success": true, "data": data }))
 }
 
 /// `GET /api/video/m3u/playlists?profileId=`
@@ -306,13 +350,15 @@ pub async fn list_playlists(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let profile_id = params
-        .get("profileId")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(1);
+    // JAX-RS rejects an unparsable numeric @QueryParam with 404.
+    let profile_id = match query_long(&params, "profileId") {
+        Ok(Some(v)) => v,
+        Ok(None) => 1,
+        Err(resp) => return resp,
+    };
     match iptv_repo::list_playlists_by_profile(&state.video_db, profile_id).await {
         Ok(rows) => {
-            let data: Vec<Value> = rows.iter().map(iptv_repo::playlist_to_json).collect();
+            let data: Vec<Value> = rows.iter().map(iptv_repo::playlist_to_list_json).collect();
             json_status(StatusCode::OK, json!({ "success": true, "data": data }))
         }
         Err(e) => db_failure("M3U list playlists failed", e),
@@ -320,7 +366,14 @@ pub async fn list_playlists(
 }
 
 /// `DELETE /api/video/m3u/{id}`
-pub async fn delete_playlist(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn delete_playlist(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+) -> Response {
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     match iptv_repo::find_playlist(&state.video_db, id).await {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -328,13 +381,23 @@ pub async fn delete_playlist(State(state): State<AppState>, Path(id): Path<i64>)
         }
         Err(e) => return db_failure("M3U delete playlist lookup failed", e),
     }
-    if let Err(e) = iptv_repo::delete_channels_for_playlist(&state.video_db, id).await {
+    let mut tx = match state.video_db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return db_failure("M3U delete playlist: could not begin transaction", e),
+    };
+    if let Err(e) = iptv_repo::delete_channels_for_playlist_tx(&mut tx, id).await {
+        error!("M3U delete playlist channels failed: {}", e);
         return db_failure("M3U delete playlist channels failed", e);
     }
-    live_groups::invalidate_categories();
-    if let Err(e) = iptv_repo::delete_playlist_row(&state.video_db, id).await {
+    if let Err(e) = iptv_repo::delete_playlist_row_tx(&mut tx, id).await {
+        error!("M3U delete playlist failed: {}", e);
         return db_failure("M3U delete playlist failed", e);
     }
+    if let Err(e) = tx.commit().await {
+        error!("M3U delete playlist commit failed: {}", e);
+        return db_failure("M3U delete playlist commit failed", e);
+    }
+    live_groups::invalidate_categories();
     info!("Deleted M3U playlist {}", id);
     json_status(StatusCode::OK, json!({ "success": true }))
 }
@@ -342,9 +405,13 @@ pub async fn delete_playlist(State(state): State<AppState>, Path(id): Path<i64>)
 /// `PUT /api/video/m3u/{id}`
 pub async fn update_playlist(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(raw_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let name = body_text_opt(&body, "name");
     let url = body_text_opt(&body, "url");
     let playlist_type = body_text_opt(&body, "type");
@@ -379,11 +446,23 @@ pub async fn list_channels(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let q_i64 = |key: &str| params.get(key).and_then(|v| v.trim().parse::<i64>().ok());
-    let profile_id = q_i64("profileId").unwrap_or(1);
-    let playlist_id = q_i64("playlistId");
-    let page = q_i64("page").filter(|p| *p >= 1).unwrap_or(1);
-    let limit = q_i64("limit").filter(|l| *l > 0).unwrap_or(100);
+    let profile_id = match query_long(&params, "profileId") {
+        Ok(Some(v)) => v,
+        Ok(None) => 1,
+        Err(resp) => return resp,
+    };
+    let playlist_id = match query_long(&params, "playlistId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let page = match query_int(&params, "page") {
+        Ok(v) => v.filter(|p| *p >= 1).unwrap_or(1),
+        Err(resp) => return resp,
+    };
+    let limit = match query_int(&params, "limit") {
+        Ok(v) => v.filter(|l| *l > 0).unwrap_or(100),
+        Err(resp) => return resp,
+    };
     let group = params.get("group").map(String::as_str);
     let search = params.get("search").map(String::as_str);
     let status = params.get("status").map(String::as_str);
@@ -422,56 +501,57 @@ pub async fn list_channels(
 }
 
 /// `DELETE /api/video/m3u/channels/{id}`
-pub async fn delete_channel(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn delete_channel(State(state): State<AppState>, Path(raw_id): Path<String>) -> Response {
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let channel = match iptv_repo::find_channel(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return json_error_status(StatusCode::NOT_FOUND, "Channel not found"),
         Err(e) => return db_failure("M3U delete channel lookup failed", e),
     };
-    if let Err(e) = iptv_repo::delete_channel_row(&state.video_db, id).await {
+    let mut tx = match state.video_db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return db_failure("M3U delete channel: could not begin transaction", e),
+    };
+    if let Err(e) = iptv_repo::delete_channel_row_tx(&mut tx, id).await {
+        error!("M3U delete channel failed: {}", e);
         return db_failure("M3U delete channel failed", e);
     }
-    live_groups::invalidate_categories();
-    if let Some(playlist_id) = channel.playlist_id {
-        match iptv_repo::find_playlist(&state.video_db, playlist_id).await {
-            Ok(Some(_)) => {
-                match iptv_repo::count_channels_for_playlist(&state.video_db, playlist_id).await {
-                    Ok(count) => {
-                        if let Err(e) = iptv_repo::set_playlist_channel_count(
-                            &state.video_db,
-                            playlist_id,
-                            count,
-                        )
-                        .await
-                        {
-                            warn!(
-                                "M3U delete channel: could not update playlist {} count: {}",
-                                playlist_id, e
-                            );
-                        }
-                    }
-                    Err(e) => warn!(
-                        "M3U delete channel: could not recount playlist {}: {}",
-                        playlist_id, e
-                    ),
-                }
-            }
-            Ok(None) => {}
-            Err(e) => warn!(
-                "M3U delete channel: could not load playlist {}: {}",
-                playlist_id, e
-            ),
-        }
+    if let Some(playlist_id) = channel.playlist_id
+        && let Err(e) = sqlx::query(
+            "UPDATE m3u_playlist SET channel_count = \
+             (SELECT COUNT(*) FROM live_channel WHERE playlist_id = ?1) WHERE id = ?1",
+        )
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+    {
+        error!(
+            "M3U delete channel: could not update playlist {} count: {}",
+            playlist_id, e
+        );
+        return db_failure("M3U delete channel playlist count failed", e);
     }
+    if let Err(e) = tx.commit().await {
+        error!("M3U delete channel commit failed: {}", e);
+        return db_failure("M3U delete channel commit failed", e);
+    }
+    live_groups::invalidate_categories();
     json_status(StatusCode::OK, json!({ "success": true }))
 }
 
 /// `POST /api/video/m3u/channels/{id}/status`
 pub async fn update_channel_status(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(raw_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let status = body_text_opt(&body, "status");
     let channel = match iptv_repo::find_channel(&state.video_db, id).await {
         Ok(Some(c)) => c,
@@ -486,7 +566,7 @@ pub async fn update_channel_status(
     };
     let was_visible = channel.stream_status.as_deref() != Some("dead");
     let now_visible = status != "dead";
-    if let Err(e) = iptv_repo::update_channel_status(&state.video_db, id, &status).await {
+    if let Err(e) = iptv_repo::update_channel_status_local_now(&state.video_db, id, &status).await {
         return db_failure("M3U update status failed", e);
     }
     if was_visible != now_visible {
@@ -496,7 +576,18 @@ pub async fn update_channel_status(
 }
 
 /// `POST /api/video/m3u/channels/{id}/favorite`
-pub async fn toggle_favorite(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn toggle_favorite(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let channel = match iptv_repo::find_channel(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return json_error_status(StatusCode::NOT_FOUND, "Channel not found"),
@@ -513,7 +604,13 @@ pub async fn toggle_favorite(State(state): State<AppState>, Path(id): Path<i64>)
 }
 
 /// `POST /api/video/m3u/check-status`
-pub async fn check_status(State(state): State<AppState>) -> Response {
+pub async fn check_status(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     tokio::spawn(async move {
         stream_check::check_all_channels(state).await;
     });
@@ -528,10 +625,11 @@ pub async fn list_groups(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let profile_id = params
-        .get("profileId")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(1);
+    let profile_id = match query_long(&params, "profileId") {
+        Ok(Some(v)) => v,
+        Ok(None) => 1,
+        Err(resp) => return resp,
+    };
     let channels = match iptv_repo::find_channels_by_profile(&state.video_db, profile_id).await {
         Ok(c) => c,
         Err(e) => return db_failure("M3U list groups failed", e),
@@ -558,7 +656,11 @@ pub async fn list_groups(
 }
 
 /// `GET /api/video/m3u/stream/{id}`
-pub async fn stream_channel(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn stream_channel(State(state): State<AppState>, Path(raw_id): Path<String>) -> Response {
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let channel = match iptv_repo::find_channel(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return json_error_status(StatusCode::NOT_FOUND, "Channel not found"),
@@ -581,7 +683,18 @@ pub async fn stream_channel(State(state): State<AppState>, Path(id): Path<i64>) 
 }
 
 /// `POST /api/video/m3u/refresh/{id}`
-pub async fn refresh_playlist(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn refresh_playlist(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    let id = match path_id(&raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let playlist = match iptv_repo::find_playlist(&state.video_db, id).await {
         Ok(Some(p)) => p,
         Ok(None) => return json_error_status(StatusCode::NOT_FOUND, "Playlist not found"),
@@ -603,32 +716,34 @@ pub async fn refresh_playlist(State(state): State<AppState>, Path(id): Path<i64>
         }
     };
     let entries = m3u::parse(Some(&m3u_content));
-    if let Err(e) = iptv_repo::delete_channels_for_playlist(&state.video_db, id).await {
+    let profile_id = playlist.profile_id;
+    let playlist_name = playlist.name.clone();
+    let mut tx = match state.video_db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return db_failure("M3U refresh: could not begin transaction", e),
+    };
+    if let Err(e) = iptv_repo::delete_channels_for_playlist_tx(&mut tx, id).await {
+        error!("M3U refresh delete channels failed: {}", e);
         return db_failure("M3U refresh delete channels failed", e);
     }
-    live_groups::invalidate_categories();
-    if let Err(e) = iptv_repo::set_playlist_last_refreshed(&state.video_db, id).await {
+    if let Err(e) = iptv_repo::set_playlist_last_refreshed_tx(&mut tx, id).await {
+        error!("M3U refresh update timestamp failed: {}", e);
         return db_failure("M3U refresh update timestamp failed", e);
     }
-    // Re-read the playlist after updating (mirrors the persisted entity Java uses).
-    let playlist = match iptv_repo::find_playlist(&state.video_db, id).await {
-        Ok(Some(p)) => p,
-        Ok(None) => return json_error_status(StatusCode::NOT_FOUND, "Playlist not found"),
-        Err(e) => return db_failure("M3U refresh reload failed", e),
-    };
     info!("Refreshed M3U playlist '{}': {} entries", id, entries.len());
-    match import_entries(
-        &state,
-        id,
-        playlist.profile_id,
-        playlist.name.clone(),
-        &entries,
-    )
-    .await
-    {
-        Ok(data) => json_status(StatusCode::OK, json!({ "success": true, "data": data })),
-        Err(e) => db_failure("M3U refresh import failed", e),
+    let data = match import_entries_tx(&mut tx, id, profile_id, playlist_name, &entries).await {
+        Ok(data) => data,
+        Err(e) => {
+            error!("M3U refresh import failed: {}", e);
+            return db_failure("M3U refresh import failed", e);
+        }
+    };
+    if let Err(e) = tx.commit().await {
+        error!("M3U refresh commit failed: {}", e);
+        return db_failure("M3U refresh commit failed", e);
     }
+    live_groups::invalidate_categories();
+    json_status(StatusCode::OK, json!({ "success": true, "data": data }))
 }
 
 #[cfg(test)]

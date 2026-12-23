@@ -36,10 +36,13 @@ fn html_ok(html: String) -> Response {
         .into_response()
 }
 
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+macro_rules! qi64 {
+    ($q:expr, $key:expr, $default:expr) => {{
+        match crate::http::query_int($q, $key) {
+            Ok(value) => value.unwrap_or($default),
+            Err(resp) => return resp,
+        }
+    }};
 }
 
 async fn active_profile_id(state: &AppState, ctx: &AuthContext) -> Option<i64> {
@@ -63,8 +66,8 @@ fn render_or_500(state: &AppState, template: &str, data: &Value, context: &str) 
 // ---------------------------------------------------------------- collections list
 
 async fn collections_common(state: &AppState, ctx: &AuthContext, q: &Q, more: bool) -> Response {
-    let page = qi64(q, "page", 1);
-    let limit = qi64(q, "limit", 40);
+    let page = qi64!(q, "page", 1);
+    let limit = qi64!(q, "limit", 40);
     let safe_limit = if limit > 0 { limit } else { 1 };
     let profile_id = active_profile_id(state, ctx).await;
     let total_items =

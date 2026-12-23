@@ -32,11 +32,8 @@ pub struct CompleteSetupForm {
 }
 
 fn parse_form_bool(v: Option<&str>) -> Option<bool> {
-    match v.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("true") | Some("on") | Some("1") | Some("yes") => Some(true),
-        Some("false") | Some("off") | Some("0") | Some("no") => Some(false),
-        _ => None,
-    }
+    // JAX-RS Boolean parameter conversion is `Boolean.valueOf`.
+    v.map(|s| s.eq_ignore_ascii_case("true"))
 }
 
 /// `GET /api/setup/status`
@@ -89,6 +86,22 @@ pub async fn complete(
     Extension(ctx): Extension<AuthContext>,
     Form(form): Form<CompleteSetupForm>,
 ) -> Response {
+    // JAX-RS converts @FormParam Integer before invoking the resource
+    // method; present-but-invalid values answer 404.
+    let download_threads = match form.download_threads.as_deref() {
+        None => None,
+        Some(raw) => match raw.parse::<i32>() {
+            Ok(value) => Some(i64::from(value)),
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    let search_threads = match form.search_threads.as_deref() {
+        None => None,
+        Some(raw) => match raw.parse::<i32>() {
+            Ok(value) => Some(i64::from(value)),
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
     if !ctx.is_admin {
         return err(StatusCode::FORBIDDEN, "Admin access required");
     }
@@ -126,23 +139,11 @@ pub async fn complete(
     if parse_form_bool(form.install_import_features.as_deref()) == Some(true) {
         s.output_format = Some(
             form.output_format
-                .as_deref()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or("mp3")
-                .to_string(),
+                .clone()
+                .unwrap_or_else(|| "mp3".to_string()),
         );
-        s.download_threads = Some(
-            form.download_threads
-                .as_deref()
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(4),
-        );
-        s.search_threads = Some(
-            form.search_threads
-                .as_deref()
-                .and_then(|v| v.trim().parse::<i64>().ok())
-                .unwrap_or(4),
-        );
+        s.download_threads = Some(download_threads.unwrap_or(4));
+        s.search_threads = Some(search_threads.unwrap_or(4));
     }
     if let Some(v) = parse_form_bool(form.run_as_service.as_deref()) {
         s.run_as_service = Some(v);
@@ -183,7 +184,11 @@ pub async fn install_requirements(
 pub async fn reset(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !ctx.is_admin {
         return StatusCode::FORBIDDEN.into_response();
     }

@@ -331,16 +331,14 @@ impl ImportService {
         self.config.home_dir.join("artwork")
     }
 
+    /// Java `DownloadService.download` calls `Paths.get(downloadPath)` directly:
+    /// a missing/null value throws (the import loop broadcasts the error), while
+    /// an empty string resolves against the process working directory.
     async fn resolve_download_path(&self, download_path: Option<&str>) -> Result<PathBuf, String> {
-        if let Some(raw) = download_path
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Ok(absolutize(PathBuf::from(raw)));
+        match download_path {
+            Some(raw) => Ok(absolutize(PathBuf::from(raw))),
+            None => Err("downloadPath is required".to_string()),
         }
-        let settings = self.load_settings().await?;
-        let root = self.library_root_from_settings(&settings);
-        Ok(root.join("import"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -695,40 +693,24 @@ impl ImportService {
         file_extension: &str,
     ) -> Vec<DownloadedFileResolution> {
         let mut resolutions = Vec::with_capacity(download_result.downloaded_files.len());
-        for (index, sanitized) in download_result.downloaded_files.iter().enumerate() {
-            let raw = download_result
-                .raw_downloaded_files
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| sanitized.clone());
+        for sanitized in &download_result.downloaded_files {
+            // Java `processDownloadResult` only checks
+            // `normalizedDownloadPath.resolve(filename + fileExtension)` where
+            // `filename` is already `sanitizeFilename`-processed.
             let java_exact_path = download_path.join(format!("{sanitized}{file_extension}"));
-
-            let raw_path = Path::new(&raw);
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            candidates.push(java_exact_path.clone());
-            if raw_path.is_absolute() {
-                candidates.push(raw_path.to_path_buf());
-                candidates.push(PathBuf::from(format!("{raw}{file_extension}")));
-            }
-            candidates.push(download_path.join(raw_path));
-            candidates.push(download_path.join(format!("{raw}{file_extension}")));
-            if let Some(name) = raw_path.file_name() {
-                let name = name.to_string_lossy();
-                candidates.push(download_path.join(name.as_ref()));
-                candidates.push(download_path.join(format!("{name}{file_extension}")));
-            }
-
-            let mut resolved_path = None;
-            for candidate in candidates {
-                match tokio::fs::metadata(&candidate).await {
-                    Ok(meta) if meta.is_file() => {
-                        resolved_path = Some(candidate);
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(_) => {}
+            let resolved_path = match tokio::fs::metadata(&java_exact_path).await {
+                Ok(meta) if meta.is_file() => Some(java_exact_path.clone()),
+                Ok(_) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    debug!(
+                        "Could not read metadata for downloaded file '{}': {}",
+                        java_exact_path.display(),
+                        e
+                    );
+                    None
                 }
-            }
+            };
             if resolved_path.is_none() {
                 debug!(
                     "Downloaded file could not be resolved on disk: {}",

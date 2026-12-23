@@ -44,7 +44,11 @@ async fn can_access(
     let Some(session) = session else {
         return true; // the handler below returns 404
     };
-    if session.xtream_session_id.is_some() {
+    // An Xtream-linked HLS session has no JMedia cookie. Reads stay allowed
+    // and, like `HlsResource.heartbeatXtreamSession`, keep the Xtream row's
+    // lastActivity fresh for the activity board / stale-session reaper.
+    if let Some(xtream_session_id) = session.xtream_session_id.as_deref() {
+        crate::xtream_session::bump_by_session_id(&state.video_db, xtream_session_id, None).await;
         return true;
     }
     let Some(profile_id) = session.profile_id else {
@@ -77,9 +81,22 @@ pub async fn create_session(
     let Ok(video_id) = video_id_raw.parse::<i64>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let profile_id_param = q
-        .get("profileId")
-        .and_then(|v| v.trim().parse::<i64>().ok());
+    let profile_id_param = match crate::http::query_long(&q, "profileId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let start = match crate::http::query_double(&q, "start") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
+    };
+    let audio_track = match crate::http::query_int(&q, "audioTrack") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let quality = match crate::http::query_int(&q, "quality") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let effective_profile_id = match profile_id_param {
         Some(pid) => Some(pid),
         None => settings_repo::get_active_profile(&state.settings, ctx.user_id)
@@ -99,14 +116,6 @@ pub async fn create_session(
         Some(p) if p.user_id == Some(ctx.user_id) => {}
         _ => return StatusCode::FORBIDDEN.into_response(),
     }
-    let start = q
-        .get("start")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let audio_track = q
-        .get("audioTrack")
-        .and_then(|v| v.trim().parse::<i64>().ok());
-    let quality = q.get("quality").and_then(|v| v.trim().parse::<i64>().ok());
     let device = q.get("device").cloned();
     let codecs = q.get("codecs").cloned();
     let audio_codecs = q.get("audioCodecs").cloned();
@@ -274,15 +283,6 @@ pub async fn get_segment(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if session.is_none() {
-        tracing::debug!(
-            "HLS segment request for missing session {} ({}/{})",
-            session_id,
-            variant,
-            filename
-        );
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let is_vtt = filename.ends_with(".vtt");
     let content_type = if is_vtt {
         "text/vtt"
@@ -295,12 +295,10 @@ pub async fn get_segment(
 
     while tokio::time::Instant::now() < deadline {
         let Some(path) = state.hls.get_segment_path(&session_id, &filename).await else {
-            tracing::debug!(
-                "HLS session {} disappeared while serving segment {}",
-                session_id,
-                filename
-            );
-            return StatusCode::NOT_FOUND.into_response();
+            // Java keeps polling until the deadline when the session is
+            // missing/expired and only then answers 503.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
         };
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta.is_file()
@@ -346,25 +344,14 @@ pub async fn get_init_segment(
     if !can_access(&state, session.as_ref(), &headers, &ip).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if session.is_none() {
-        tracing::debug!(
-            "HLS init request for missing session {} ({})",
-            session_id,
-            variant
-        );
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut last_len: i64 = -1;
     let mut last_len_change = tokio::time::Instant::now();
     while tokio::time::Instant::now() < deadline {
         let Some(path) = state.hls.get_init_segment_path(&session_id, &variant).await else {
-            tracing::debug!(
-                "HLS session {} disappeared while serving init segment ({})",
-                session_id,
-                variant
-            );
-            return StatusCode::NOT_FOUND.into_response();
+            // Missing/expired sessions poll until the deadline, then 503.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
         };
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta.is_file()

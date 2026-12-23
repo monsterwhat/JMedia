@@ -31,14 +31,22 @@ fn qstr(q: &Q, key: &str, default: &str) -> String {
     q.get(key).cloned().unwrap_or_else(|| default.to_string())
 }
 
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+macro_rules! qi64 {
+    ($q:expr, $key:expr, $default:expr) => {{
+        match crate::http::query_int($q, $key) {
+            Ok(value) => value.unwrap_or($default),
+            Err(resp) => return resp,
+        }
+    }};
 }
 
-fn qopt_i64(q: &Q, key: &str) -> Option<i64> {
-    q.get(key).and_then(|v| v.trim().parse::<i64>().ok())
+macro_rules! qopt_i64 {
+    ($q:expr, $key:expr) => {{
+        match crate::http::query_long($q, $key) {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        }
+    }};
 }
 
 async fn active_profile(state: &AppState, ctx: &AuthContext) -> Option<i64> {
@@ -101,19 +109,79 @@ pub(crate) fn spawn_video_scan(state: &AppState, force_full: bool, queue_enrichm
                 .queue_all_missing_genres(&state_clone)
                 .await;
         }
-        let thumbs_state = state_clone.clone();
-        tokio::spawn(async move {
-            thumbs_state
-                .thumbs
-                .clone()
-                .regenerate_all(&thumbs_state)
-                .await;
-        });
+        spawn_thumbnail_regeneration(&state_clone);
+    });
+}
+
+/// Trigger the Java `queueAllVideosForRegeneration` sweep off the scan path.
+fn spawn_thumbnail_regeneration(state: &AppState) {
+    let thumbs_state = state.clone();
+    tokio::spawn(async move {
+        thumbs_state
+            .thumbs
+            .clone()
+            .regenerate_all(&thumbs_state)
+            .await;
     });
 }
 
 fn json_list(videos: &[VideoRow]) -> Vec<Value> {
     videos.iter().map(|v| v.to_json()).collect()
+}
+
+/// Java's `getAllMovies` uses a standalone `new ObjectMapper()
+/// .registerModule(new JavaTimeModule())`, which leaves
+/// `WRITE_DATES_AS_TIMESTAMPS` enabled. LocalDateTime fields therefore
+/// serialize as `[year, month, day, hour, minute, second, nano]` on this
+/// endpoint only, unlike the CDI ObjectMapper's ISO strings elsewhere.
+fn jackson_local_datetime_array(raw: &str) -> Option<Value> {
+    use chrono::{Datelike, NaiveDateTime, Timelike};
+    let trimmed = raw.trim();
+    let dt = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
+        .ok()?;
+    Some(json!([
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.nanosecond()
+    ]))
+}
+
+fn with_movies_mapper_dates(mut value: Value, keys: &[&str]) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        for key in keys {
+            if let Some(raw) = obj.get(*key).and_then(Value::as_str)
+                && let Some(arr) = jackson_local_datetime_array(raw)
+            {
+                obj.insert((*key).to_string(), arr);
+            }
+        }
+    }
+    value
+}
+
+fn movie_json(v: &VideoRow) -> Value {
+    with_movies_mapper_dates(
+        v.to_json(),
+        &[
+            "dateAdded",
+            "lastWatched",
+            "dateModified",
+            "favoritedAt",
+            "userRatingDate",
+        ],
+    )
+}
+
+fn external_movie_json(ev: &external_video_repo::ExternalVideoRow) -> Value {
+    with_movies_mapper_dates(
+        external_video_repo::external_video_entity_json(ev),
+        &["lastUpdated"],
+    )
 }
 
 /// `VideoMetadataDTO` JSON (constructor field mapping from `VideoMetadataDTO.java`).
@@ -248,7 +316,7 @@ pub async fn get_video(
     Path(video_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let profile_id = qopt_i64(&q, "profileId");
+    let profile_id = qopt_i64!(&q, "profileId");
     if let Some(pid) = profile_id {
         match jmedia_db::repo::find_profile_by_id(&state.settings, pid).await {
             Ok(Some(p)) if p.user_id == Some(ctx.user_id) => {}
@@ -334,7 +402,7 @@ pub async fn get_video(
 
 /// `GET /api/video/videos?mediaType=&seriesId=`
 pub async fn get_all_videos(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let videos = match qopt_i64(&q, "seriesId") {
+    let videos = match qopt_i64!(&q, "seriesId") {
         Some(series_id) => match video_repo::find_series(&state.video_db, series_id).await {
             Ok(Some(series)) => {
                 video_repo::list_episodes_by_series_id(&state.video_db, series.id, None, 0)
@@ -368,8 +436,8 @@ pub async fn get_videos_by_series(
             return err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load series");
         }
     };
-    let page = qi64(&q, "page", 0).max(0);
-    let size = qi64(&q, "size", 50).max(1);
+    let page = qi64!(&q, "page", 0).max(0);
+    let size = qi64!(&q, "size", 50).max(1);
     let episodes =
         video_repo::list_episodes_by_series_id(&state.video_db, series.id, Some(size), page * size)
             .await
@@ -389,8 +457,8 @@ pub async fn get_videos_by_content_type(
     Path(content_type): Path<String>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 0).max(0);
-    let size = qi64(&q, "size", 50).max(1);
+    let page = qi64!(&q, "page", 0).max(0);
+    let size = qi64!(&q, "size", 50).max(1);
     let videos =
         video_repo::list_videos_by_content_type(&state.video_db, &content_type, size, page * size)
             .await
@@ -529,7 +597,7 @@ pub async fn get_seasons_for_series(
     State(state): State<AppState>,
     Path(series_title): Path<String>,
 ) -> Response {
-    let mut seasons =
+    let mut seasons: Vec<Option<i64>> =
         match video_repo::distinct_seasons_for_series(&state.video_db, &series_title).await {
             Ok(s) => s,
             Err(e) => {
@@ -538,23 +606,39 @@ pub async fn get_seasons_for_series(
                     series_title,
                     e
                 );
-                Vec::new()
+                return err(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
             }
         };
+    // Java does `distinct().sorted()` on a `Stream<Integer>` and later calls
+    // `Comparator.naturalOrder()`: comparing a null season number throws.
+    if seasons.len() > 1 && seasons.iter().any(Option::is_none) {
+        tracing::error!(
+            "get_seasons_for_series failed for '{}': null season number cannot be sorted",
+            series_title
+        );
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    seasons.sort_unstable();
     // Merge external season numbers not already present.
     match external_video_repo::find_external_season_numbers(&state.video_db, &series_title).await {
         Ok(external_seasons) => {
             for sn in external_seasons {
-                if !seasons.contains(&sn) {
-                    seasons.push(sn);
+                if !seasons.contains(&Some(sn)) {
+                    seasons.push(Some(sn));
                 }
             }
         }
-        Err(e) => tracing::warn!(
-            "get_seasons_for_series external lookup failed for '{}': {}",
-            series_title,
-            e
-        ),
+        Err(e) => {
+            tracing::error!(
+                "get_seasons_for_series external lookup failed for '{}': {}",
+                series_title,
+                e
+            );
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
+        }
+    }
+    if seasons.len() > 1 && seasons.iter().any(Option::is_none) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     seasons.sort_unstable();
     raw_json(json!(seasons))
@@ -563,8 +647,12 @@ pub async fn get_seasons_for_series(
 /// `GET /api/video/shows/{seriesTitle}/seasons/{seasonNumber}/episodes`
 pub async fn get_episodes_for_season(
     State(state): State<AppState>,
-    Path((series_title, season_number)): Path<(String, i64)>,
+    Path((series_title, raw_season)): Path<(String, String)>,
 ) -> Response {
+    let season_number = match raw_season.parse::<i32>() {
+        Ok(n) => n as i64,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     let episodes =
         match video_repo::episodes_for_series_season(&state.video_db, &series_title, season_number)
             .await
@@ -631,8 +719,8 @@ pub async fn get_episodes_for_season(
 
 /// `GET /api/video/movies?page=1&limit=50`
 pub async fn get_all_movies(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let mut page = qi64(&q, "page", 1);
-    let mut limit = qi64(&q, "limit", 50);
+    let mut page = qi64!(&q, "page", 1);
+    let mut limit = qi64!(&q, "limit", 50);
     if page < 1 {
         page = 1;
     }
@@ -669,15 +757,13 @@ pub async fn get_all_movies(State(state): State<AppState>, Query(q): Query<Q>) -
     let total_items = movie_total + external_movies.len() as i64;
     let total_pages = ((total_items as f64) / (limit as f64)).ceil() as i64;
     let external_json: Vec<Value> = if page == 1 {
-        external_movies
-            .iter()
-            .map(external_video_repo::external_video_entity_json)
-            .collect()
+        external_movies.iter().map(external_movie_json).collect()
     } else {
         Vec::new()
     };
+    let movie_json_list: Vec<Value> = movies.iter().map(movie_json).collect();
     raw_json(json!({
-        "videos": json_list(&movies),
+        "videos": movie_json_list,
         "page": page,
         "limit": limit,
         "totalItems": total_items,
@@ -802,8 +888,8 @@ pub async fn get_videos_by_genre(
     Path(genre_slug): Path<String>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     match find_videos_for_genre_slug(&state, &genre_slug, page, limit).await {
         Ok((videos, total)) => {
             let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
@@ -854,8 +940,8 @@ pub async fn get_videos_by_multiple_genres(
     if slugs.is_empty() {
         return err(StatusCode::BAD_REQUEST, "At least one genre required");
     }
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let offset = (page.max(1) - 1).saturating_mul(limit);
     let videos =
         match video_repo::list_videos_for_genre_slugs_page(&state.video_db, &slugs, limit, offset)
@@ -925,10 +1011,10 @@ pub async fn get_recommended_by_genre(
     Path(genre_slug): Path<String>,
     Query(q): Query<Q>,
 ) -> Response {
-    if qopt_i64(&q, "userId").is_none() {
+    if qopt_i64!(&q, "userId").is_none() {
         return err(StatusCode::BAD_REQUEST, "userId required");
     }
-    let limit = qi64(&q, "limit", 10);
+    let limit = qi64!(&q, "limit", 10);
     if limit < 0 {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -961,7 +1047,7 @@ pub async fn get_all_genre_carousels(
     State(state): State<AppState>,
     Query(q): Query<Q>,
 ) -> Response {
-    let items_per_genre = qi64(&q, "itemsPerGenre", 8).max(1);
+    let items_per_genre = qi64!(&q, "itemsPerGenre", 8).max(1);
     let genres = match video_repo::list_active_genres(&state.video_db).await {
         Ok(g) => g,
         Err(e) => {
@@ -1014,14 +1100,14 @@ pub async fn get_watchlist(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
+    let search = qstr(&q, "search", "");
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 50);
     let Some(pid) = active_profile(&state, &ctx).await else {
         return ok(
-            json!({ "videos": [], "page": 1, "limit": 50, "totalItems": 0, "totalPages": 0 }),
+            json!({ "videos": [], "page": page, "limit": limit, "totalItems": 0, "totalPages": 0 }),
         );
     };
-    let search = qstr(&q, "search", "");
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 50);
     match video_repo::find_watchlist_paginated(&state.video_db, pid, &search, page, limit).await {
         Ok((videos, total)) => {
             let total_pages = ((total as f64) / (limit.max(1) as f64)).ceil() as i64;
@@ -1047,14 +1133,19 @@ async fn set_video_favorite(
     favorite: bool,
 ) -> Result<(), sqlx::Error> {
     video_repo::get_or_create_video_state(pool, profile_id, video_id).await?;
+    let now = now_local_iso();
     if favorite {
-        let now = now_local_iso();
-        sqlx::query("UPDATE video_progress SET favorite = 1, favorited_at = ?3 WHERE profile_id = ?1 AND video_id = ?2")
-            .bind(profile_id)
-            .bind(video_id)
-            .bind(&now)
-            .execute(pool)
-            .await?;
+        // Existing favoritedAt is preserved when a profile re-favorites an item
+        // (UserInteractionService.markAsFavorite only fills a null timestamp).
+        sqlx::query(
+            "UPDATE video_progress SET favorite = 1, favorited_at = COALESCE(favorited_at, ?3) \
+             WHERE profile_id = ?1 AND video_id = ?2",
+        )
+        .bind(profile_id)
+        .bind(video_id)
+        .bind(&now)
+        .execute(pool)
+        .await?;
     } else {
         sqlx::query("UPDATE video_progress SET favorite = 0, favorited_at = NULL WHERE profile_id = ?1 AND video_id = ?2")
             .bind(profile_id)
@@ -1062,11 +1153,20 @@ async fn set_video_favorite(
             .execute(pool)
             .await?;
     }
-    // Maintain the denormalized Video.favorite OR-aggregate.
+    // Maintain the denormalized Video.favorite OR-aggregate, carry the newest
+    // favoritedAt across, and stamp dateModified (refreshAggregateFavorite).
     sqlx::query(
-        "UPDATE video SET favorite = EXISTS(SELECT 1 FROM video_progress WHERE video_id = ?1 AND favorite = 1) WHERE id = ?1",
+        "UPDATE video SET \
+         favorite = EXISTS(SELECT 1 FROM video_progress WHERE video_id = ?1 AND favorite = 1), \
+         favorited_at = CASE \
+             WHEN EXISTS(SELECT 1 FROM video_progress WHERE video_id = ?1 AND favorite = 1) \
+             THEN COALESCE((SELECT MAX(favorited_at) FROM video_progress WHERE video_id = ?1 AND favorite = 1), \
+                           COALESCE(favorited_at, ?2)) \
+             ELSE NULL END, \
+         date_modified = ?2 WHERE id = ?1",
     )
     .bind(video_id)
+    .bind(&now)
     .execute(pool)
     .await?;
     Ok(())
@@ -1142,16 +1242,16 @@ pub async fn toggle_watched(
     };
     state_row.watch_progress = Some(watch_progress);
     state_row.current_time = current_time;
-    let now = now_local_iso();
+    // Java's VideoStateService.toggleWatched does not touch lastUpdated;
+    // Continue Watching ordering is driven by progress reports only.
     if let Err(e) = sqlx::query(
-        "UPDATE video_progress SET watched = ?3, watch_progress = ?4, \"current_time\" = ?5, last_updated = ?6 WHERE profile_id = ?1 AND video_id = ?2",
+        "UPDATE video_progress SET watched = ?3, watch_progress = ?4, \"current_time\" = ?5 WHERE profile_id = ?1 AND video_id = ?2",
     )
     .bind(pid)
     .bind(video_id)
     .bind(watched)
     .bind(watch_progress)
     .bind(current_time)
-    .bind(&now)
     .execute(&state.video_db)
     .await
     {
@@ -1242,16 +1342,42 @@ pub async fn report_progress(
     Path(video_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let Some(pid) = active_profile(&state, &ctx).await else {
-        return err(StatusCode::UNAUTHORIZED, "No active profile");
+    let time = match crate::http::query_double(&q, "time") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
     };
-    let time = q
-        .get("time")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-    if let Err(e) = video_repo::update_video_progress(&state.video_db, pid, video_id, time).await {
-        tracing::error!("reportProgress failed for video {}: {}", video_id, e);
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    // Java's VideoStateService.reportProgress silently skips storage when no
+    // profile is active and still returns success.
+    if let Some(pid) = active_profile(&state, &ctx).await {
+        if let Err(e) =
+            video_repo::update_video_progress(&state.video_db, pid, video_id, time).await
+        {
+            tracing::error!("reportProgress failed for video {}: {}", video_id, e);
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        // Sync ProfileSessionState for real-time UI synchronization.
+        match video_repo::load_profile_session_state(&state.video_db, pid).await {
+            Ok(Some(mut ps)) if ps.current_video_id == Some(video_id) => {
+                ps.current_time = time;
+                if let Err(e) =
+                    video_repo::save_profile_session_state(&state.video_db, &mut ps).await
+                {
+                    tracing::warn!(
+                        "Could not sync ProfileSessionState for video {}: {}",
+                        video_id,
+                        e
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    "Could not load ProfileSessionState for profile {}: {}",
+                    pid,
+                    e
+                );
+            }
+        }
     }
     ok_empty()
 }
@@ -1314,6 +1440,7 @@ pub async fn scan_movies(
         )
         .await;
         tracing::info!("Movies scan completed. Created {} videos.", summary.created);
+        spawn_thumbnail_regeneration(&state_clone);
     });
     ok("Movies scan started (prune missing, find new).")
 }
@@ -1360,6 +1487,7 @@ pub async fn scan_tv_shows(
             "TV shows scan completed. Created {} videos.",
             summary.created
         );
+        spawn_thumbnail_regeneration(&state_clone);
     });
     ok("TV shows scan started (prune missing, find new).")
 }
@@ -1393,6 +1521,7 @@ pub async fn reset_video_database(
                     "Failed to reset video database",
                 );
             }
+            state.thumbs.clear_generated_media().await;
             ok("Video database and history have been reset.")
         }
         Err(e) => {
@@ -1414,7 +1543,33 @@ pub async fn clear_video_history(
         return err(StatusCode::FORBIDDEN, "Admin access required");
     }
     let pid = active_profile(&state, &ctx).await;
-    match video_repo::clear_video_history(&state.video_db, Some(pid.unwrap_or(-1))).await {
+    // `VideoHistoryService.clearHistory`: the main profile clears history for
+    // every profile; a non-main profile clears only its own rows.
+    let mut profile_filter: Option<i64> = None;
+    if let Some(pid) = pid {
+        match jmedia_db::repo::find_profile_by_id(&state.settings, pid).await {
+            Ok(Some(profile)) if !profile.is_main_profile => profile_filter = Some(pid),
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                tracing::warn!(
+                    "clear video history: active profile {} not found; skipping",
+                    pid
+                );
+                return ok("Video playback history cleared");
+            }
+            Err(e) => {
+                tracing::error!("clear video history: profile lookup failed: {}", e);
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to clear video history",
+                );
+            }
+        }
+    } else {
+        tracing::info!("clear video history: no active profile; nothing to delete");
+        return ok("Video playback history cleared");
+    }
+    match video_repo::clear_video_history(&state.video_db, profile_filter).await {
         Ok(()) => ok("Video playback history cleared"),
         Err(e) => {
             tracing::error!("clear video history failed: {}", e);
@@ -1440,6 +1595,7 @@ pub async fn clear_all_videos(
                 tracing::error!("clear all videos: failed to clear scan state: {}", e);
                 return err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to clear videos");
             }
+            state.thumbs.clear_generated_media().await;
             ok("All video records cleared from database")
         }
         Err(e) => {
@@ -1699,11 +1855,15 @@ pub async fn reload_metadata_for_series(
 pub async fn reload_metadata_for_season(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    Path((series_title, season_number)): Path<(String, i64)>,
+    Path((series_title, raw_season)): Path<(String, String)>,
 ) -> Response {
     if !ctx.is_admin {
         return err(StatusCode::FORBIDDEN, "Admin access required");
     }
+    let season_number = match raw_season.parse::<i32>() {
+        Ok(n) => n as i64,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     let existing = match video_repo::find_episodes_for_season_reload(
         &state.video_db,
         &series_title,

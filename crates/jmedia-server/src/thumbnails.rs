@@ -78,22 +78,6 @@ impl Default for ThumbnailProcessingStatus {
 }
 
 impl ThumbnailProcessingStatus {
-    fn starting(total_jobs: i64) -> Self {
-        Self {
-            initial_total_jobs: total_jobs,
-            total_jobs,
-            processed_jobs: 0,
-            successful_api: 0,
-            successful_local: 0,
-            failed: 0,
-            is_processing: true,
-            current_job: "Starting processing...".to_string(),
-            is_online: true,
-            last_api_call_time: 0,
-            estimated_time_remaining: 0,
-        }
-    }
-
     /// Wire JSON including Java's three computed getters:
     /// `remainingJobs`, `progressPercentage` and `progressText`.
     pub fn to_json(&self) -> Value {
@@ -162,6 +146,7 @@ pub struct ThumbnailService {
     variant_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     series_image_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     storyboard_generating: Mutex<HashSet<i64>>,
+    storyboard_missing_retry_at: Mutex<HashMap<i64, i64>>,
     show_thumbnail_cache: Mutex<HashMap<String, String>>,
     episode_image_cache: Mutex<HashMap<String, String>>,
     hw_decode_failed_paths: Mutex<HashSet<String>>,
@@ -338,6 +323,7 @@ impl ThumbnailService {
             variant_locks: Mutex::new(HashMap::new()),
             series_image_locks: Mutex::new(HashMap::new()),
             storyboard_generating: Mutex::new(HashSet::new()),
+            storyboard_missing_retry_at: Mutex::new(HashMap::new()),
             show_thumbnail_cache: Mutex::new(HashMap::new()),
             episode_image_cache: Mutex::new(HashMap::new()),
             hw_decode_failed_paths: Mutex::new(HashSet::new()),
@@ -365,18 +351,77 @@ impl ThumbnailService {
         dir
     }
 
-    /// `VideoStoryboardService.getStoryboardDirectory` — `<home>/storyboards`.
+    /// `VideoStoryboardService.getStoryboardDirectory` - `Paths.get("storyboards")`
+    /// resolved against the process working directory, falling back to `.`.
     pub async fn storyboard_dir(&self) -> PathBuf {
-        let dir = self.home_dir.join(media_paths::STORYBOARD_DIR);
+        let dir = PathBuf::from(media_paths::STORYBOARD_DIR);
         if let Err(e) = tokio::fs::create_dir_all(&dir).await {
             error!(
                 "Error creating storyboard directory {}: {}",
                 dir.display(),
                 e
             );
-            return self.home_dir.clone();
+            return PathBuf::from(".");
         }
         dir
+    }
+
+    /// `VideoImportService.resetVideoDatabase`: Java clears the cwd-relative
+    /// `thumbnails` and `storyboards` directories (not the actual thumbnail
+    /// directory under `~/.jmedia`) and clears the in-memory lookup caches
+    /// (`ThumbnailService.clearThumbnailCache`).
+    pub async fn clear_generated_media(&self) {
+        for dir in [
+            PathBuf::from("thumbnails"),
+            PathBuf::from(media_paths::STORYBOARD_DIR),
+        ] {
+            let mut rd = match tokio::fs::read_dir(&dir).await {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    warn!(
+                        "Could not list generated media directory {} for reset: {}",
+                        dir.display(),
+                        e
+                    );
+                    continue;
+                }
+            };
+            loop {
+                let entry = match rd.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(e) => {
+                        warn!(
+                            "Could not iterate generated media directory {} for reset: {}",
+                            dir.display(),
+                            e
+                        );
+                        break;
+                    }
+                };
+                let path = entry.path();
+                if let Err(e) = tokio::fs::remove_file(&path).await {
+                    warn!(
+                        "Could not delete generated media file {} during reset: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            }
+        }
+        self.show_thumbnail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.episode_image_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.hw_decode_failed_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// `ensureWidthVariant`: resized copy cached next to the source as
@@ -1678,57 +1723,19 @@ impl ThumbnailService {
         }
     }
 
-    /// `queueAllVideosForRegeneration`: background worker that deletes previously
-    /// generated thumbnails/media images and regenerates each video locally.
+    /// `ThumbnailService.queueAllVideosForRegeneration`: fills the
+    /// `thumbnailQueue`, which has no consumer in Java, and leaves
+    /// `processingStatus` untouched. The observable effect is just the log;
+    /// `/api/video/thumbnail-status` stays at its default idle values.
     pub async fn regenerate_all(self: &Arc<Self>, state: &AppState) {
-        let videos = match video_repo::list_all_videos(&state.video_db).await {
-            Ok(v) => v,
+        let total = match video_repo::list_all_videos(&state.video_db).await {
+            Ok(v) => v.len(),
             Err(e) => {
-                error!("Failed to list videos for thumbnail regeneration: {}", e);
+                error!("Error queueing videos for regeneration: {}", e);
                 return;
             }
         };
-        let total = videos.len() as i64;
-        info!("Starting thumbnail regeneration for {} videos", total);
-        {
-            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            *status = ThumbnailProcessingStatus::starting(total);
-        }
-        for video in &videos {
-            let label = video
-                .title
-                .clone()
-                .or_else(|| video.series_title.clone())
-                .unwrap_or_else(|| format!("Video {}", video.id));
-            {
-                let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.current_job = format!("Processing video: {}", label);
-            }
-            self.delete_thumbnail(&state.video_db, video.id).await;
-            self.delete_media_images(video.id).await;
-            let outcome = match video_full_path(state, video).await {
-                Some(abs) => self
-                    .generate_thumbnail(state, video, &abs, true)
-                    .await
-                    .is_some(),
-                None => false,
-            };
-            {
-                let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.processed_jobs += 1;
-                if outcome {
-                    status.successful_local += 1;
-                } else {
-                    status.failed += 1;
-                }
-            }
-        }
-        {
-            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            status.is_processing = false;
-            status.current_job = "Completed".to_string();
-        }
-        info!("Thumbnail regeneration finished ({} videos)", total);
+        info!("Queued {} videos for thumbnail regeneration", total);
     }
 
     /// True when `<videoId>_<kind>.(webp|jpg|png)` exists on disk.
@@ -1865,7 +1872,7 @@ impl ThumbnailService {
                 return Ok(false);
             }
             let (type_, title_opt) = Self::media_image_title(&video);
-            let Some(title) = title_opt.filter(|t| !t.is_empty()) else {
+            let Some(title) = title_opt.filter(|t| !t.trim().is_empty()) else {
                 return Ok(false);
             };
             let images = crate::metadata_images::fetch_media_images(
@@ -1983,7 +1990,7 @@ impl ThumbnailService {
                 }
             };
             let (type_, title_opt) = Self::media_image_title(&video);
-            let Some(title) = title_opt.filter(|t| !t.is_empty()) else {
+            let Some(title) = title_opt.filter(|t| !t.trim().is_empty()) else {
                 debug!("Backfill: Skipping video {} - no title available", video_id);
                 processed += 1;
                 continue;
@@ -2097,6 +2104,60 @@ impl ThumbnailService {
             .contains(&video_id)
     }
 
+    /// `VideoStoryboardService.isSourceFileAvailable`: missing sources are
+    /// remembered for 1 hour so repeated storyboard requests do not keep
+    /// re-spawning FFmpeg.
+    async fn storyboard_source_available(
+        &self,
+        video_id: i64,
+        video: &VideoRow,
+        abs: Option<&Path>,
+    ) -> bool {
+        let Some(abs) = abs else {
+            return false;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let retry = self
+                .storyboard_missing_retry_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if retry.get(&video_id).is_some_and(|t| now < *t) {
+                return false;
+            }
+        }
+        if tokio::fs::metadata(abs).await.is_ok() {
+            let mut retry = self
+                .storyboard_missing_retry_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            retry.remove(&video_id);
+            return true;
+        }
+        let mut retry = self
+            .storyboard_missing_retry_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        retry.insert(video_id, now + 60 * 60 * 1000);
+        debug!(
+            "Source file missing for video {}: {}",
+            video_id,
+            video.path.as_deref().unwrap_or("")
+        );
+        false
+    }
+
+    fn mark_storyboard_source_missing(&self, video_id: i64) {
+        let mut retry = self
+            .storyboard_missing_retry_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        retry.insert(
+            video_id,
+            chrono::Utc::now().timestamp_millis() + 60 * 60 * 1000,
+        );
+    }
+
     /// Check the source file exists; spawn storyboard generation on demand.
     async fn start_storyboard_generation(
         self: &Arc<Self>,
@@ -2108,20 +2169,33 @@ impl ThumbnailService {
         if !self.begin_storyboard_generation(video_id) {
             return true; // already generating
         }
-        let Some(abs) = video_full_path(state, video).await else {
-            self.finish_storyboard_generation(video_id);
-            return false;
-        };
-        if !file_exists(&abs).await {
+        let retry_at = self
+            .storyboard_missing_retry_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&video_id)
+            .copied();
+        if retry_at.is_some_and(|t| chrono::Utc::now().timestamp_millis() < t) {
             self.finish_storyboard_generation(video_id);
             return false;
         }
+        let abs = video_full_path(state, video).await;
+        if !self
+            .storyboard_source_available(video_id, video, abs.as_deref())
+            .await
+        {
+            self.finish_storyboard_generation(video_id);
+            return false;
+        }
+        let abs = abs.expect("source availability checked");
         let this = Arc::clone(self);
         let state_cl = state.clone();
         let video_cl = video.clone();
         let abs_cl = abs.clone();
         tokio::spawn(async move {
-            let ok = generate_storyboard_file(&state_cl, &video_cl, &abs_cl, &output).await;
+            let ok = this
+                .generate_storyboard_file(&state_cl, &video_cl, &abs_cl, &output)
+                .await;
             this.finish_storyboard_generation(video_id);
             if ok {
                 info!("Storyboard generated successfully for video {}", video_id);
@@ -2225,107 +2299,225 @@ impl ThumbnailService {
 
 /// `VideoStoryboardService.generateStoryboard` — one ffmpeg pass building the
 /// 10x10 webp contact sheet; the temp file is moved into place atomically.
-async fn generate_storyboard_file(
-    _state: &AppState,
-    video: &VideoRow,
-    abs_path: &Path,
-    output: &Path,
-) -> bool {
-    let duration_ms = if video.duration > 0 {
-        video.duration
-    } else {
-        0
-    };
-    if duration_ms <= 0 {
-        return false;
-    }
-    let duration_seconds = duration_ms as f64 / 1000.0;
-    let interval = duration_seconds / TOTAL_TILES as f64;
-    let filter = format!(
-        "select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:.4})',scale={TILE_WIDTH}:{TILE_HEIGHT},tile={COLUMNS}x{ROWS}"
-    );
-    if let Some(parent) = output.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let temp = output.with_file_name(format!(
-        "{}.tmp",
-        output
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "storyboard.webp".to_string())
-    ));
-    let _ = tokio::fs::remove_file(&temp).await;
-    let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-i")
-        .arg(abs_path)
-        .arg("-vf")
-        .arg(&filter)
-        .args([
-            "-frames:v",
-            "1",
-            "-c:v",
-            "libwebp",
-            "-quality",
-            "80",
-            "-f",
-            "webp",
-            "-y",
-        ])
-        .arg(&temp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let result = tokio::time::timeout(Duration::from_secs(600), cmd.output()).await;
-    match result {
-        Ok(Ok(out)) if out.status.success() && file_exists(&temp).await => {
-            if file_exists(output).await {
-                let _ = tokio::fs::remove_file(output).await;
+enum StoryboardRun {
+    Success,
+    MissingSource,
+    Failed,
+}
+
+impl ThumbnailService {
+    async fn generate_storyboard_file(
+        &self,
+        state: &AppState,
+        video: &VideoRow,
+        abs_path: &Path,
+        output: &Path,
+    ) -> bool {
+        let video_id = video.id;
+        let duration_ms = if video.duration > 0 {
+            video.duration
+        } else {
+            0
+        };
+        if duration_ms <= 0 {
+            return false;
+        }
+        let duration_seconds = duration_ms as f64 / 1000.0;
+        let interval = duration_seconds / TOTAL_TILES as f64;
+        let filter = format!(
+            "select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:.4})',scale={TILE_WIDTH}:{TILE_HEIGHT},tile={COLUMNS}x{ROWS}"
+        );
+        if let Some(parent) = output.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let temp = output.with_file_name(format!(
+            "{}.tmp",
+            output
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "storyboard.webp".to_string())
+        ));
+        let _ = tokio::fs::remove_file(&temp).await;
+        let ffmpeg_path = match state.ffmpeg.find_ffmpeg_executable().await {
+            Some(p) => p,
+            None => {
+                error!("FFmpeg not found - cannot generate storyboard");
+                return false;
             }
-            match tokio::fs::rename(&temp, output).await {
-                Ok(()) => true,
-                Err(e) => {
-                    warn!(
-                        "Failed to move storyboard temp file {} into place: {}",
-                        temp.display(),
-                        e
-                    );
-                    let _ = tokio::fs::remove_file(&temp).await;
-                    false
+        };
+        let hw_enabled = settings_repo::get_or_create_settings(
+            &state.settings,
+            &state.config.default_music_path,
+            &state.config.default_video_path,
+        )
+        .await
+        .ok()
+        .and_then(|s| s.hardware_acceleration_enabled)
+        .unwrap_or(true);
+        let hw_decoder = if hw_enabled {
+            state
+                .ffmpeg
+                .get_hardware_decoder(video.video_codec.as_deref())
+                .await
+        } else {
+            None
+        };
+        if let Some(decoder) = hw_decoder.as_deref() {
+            info!(
+                "Storyboard for video {} using hardware decoder: {}",
+                video_id, decoder
+            );
+            if matches!(
+                Self::run_storyboard_ffmpeg(
+                    &ffmpeg_path,
+                    abs_path,
+                    &filter,
+                    &temp,
+                    output,
+                    video_id,
+                    Some(decoder),
+                    180
+                )
+                .await,
+                StoryboardRun::Success
+            ) {
+                return true;
+            }
+            warn!(
+                "Hardware decode failed for storyboard of video {}, falling back to software",
+                video_id
+            );
+            let _ = tokio::fs::remove_file(&temp).await;
+        }
+        match Self::run_storyboard_ffmpeg(
+            &ffmpeg_path,
+            abs_path,
+            &filter,
+            &temp,
+            output,
+            video_id,
+            None,
+            600,
+        )
+        .await
+        {
+            StoryboardRun::Success => true,
+            StoryboardRun::MissingSource => {
+                self.mark_storyboard_source_missing(video_id);
+                debug!(
+                    "Source file for video {} is no longer available - skipping storyboard",
+                    video_id
+                );
+                false
+            }
+            StoryboardRun::Failed => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_storyboard_ffmpeg(
+        ffmpeg_path: &str,
+        abs_path: &Path,
+        filter: &str,
+        temp: &Path,
+        output: &Path,
+        video_id: i64,
+        hw_decoder: Option<&str>,
+        timeout_seconds: u64,
+    ) -> StoryboardRun {
+        let mut cmd = Command::new(ffmpeg_path);
+        if let Some(decoder) = hw_decoder
+            && let Some(hwaccel) =
+                crate::ffmpeg_discovery::FfmpegDiscoveryService::decoder_to_hwaccel_type(decoder)
+        {
+            // Hardware decode only (no -hwaccel_output_format): frames stay in
+            // system memory, matching Java's deliberate choice for libwebp.
+            cmd.arg("-hwaccel").arg(hwaccel);
+        }
+        cmd.arg("-i")
+            .arg(abs_path)
+            .arg("-vf")
+            .arg(filter)
+            .args([
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libwebp",
+                "-quality",
+                "80",
+                "-f",
+                "webp",
+                "-y",
+            ])
+            .arg(temp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let result = tokio::time::timeout(Duration::from_secs(timeout_seconds), cmd.output()).await;
+        match result {
+            Ok(Ok(out)) if out.status.success() && file_exists(temp).await => {
+                if file_exists(output).await {
+                    let _ = tokio::fs::remove_file(output).await;
+                }
+                match tokio::fs::rename(temp, output).await {
+                    Ok(()) => {
+                        info!("Storyboard generated successfully for video {}", video_id);
+                        StoryboardRun::Success
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Failed to move storyboard temp file {} into place: {}",
+                            temp.display(),
+                            e
+                        );
+                        let _ = tokio::fs::remove_file(temp).await;
+                        StoryboardRun::Failed
+                    }
                 }
             }
-        }
-        Ok(Ok(out)) => {
-            let _ = tokio::fs::remove_file(&temp).await;
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let tail: String = stderr
-                .chars()
-                .rev()
-                .take(500)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            warn!(
-                "FFmpeg storyboard generation failed for video {}. Exit code: {:?}. Output summary: {}",
-                video.id,
-                out.status.code(),
-                tail.trim()
-            );
-            false
-        }
-        Ok(Err(e)) => {
-            let _ = tokio::fs::remove_file(&temp).await;
-            error!(
-                "Error running FFmpeg for storyboard of video {}: {}",
-                video.id, e
-            );
-            false
-        }
-        Err(_) => {
-            let _ = tokio::fs::remove_file(&temp).await;
-            warn!("Storyboard generation timed out for video {}", video.id);
-            false
+            Ok(Ok(out)) => {
+                let _ = tokio::fs::remove_file(temp).await;
+                let mut combined = String::from_utf8_lossy(&out.stdout).to_string();
+                combined.push_str(&String::from_utf8_lossy(&out.stderr));
+                if combined
+                    .to_lowercase()
+                    .contains("no such file or directory")
+                {
+                    return StoryboardRun::MissingSource;
+                }
+                let tail: String = combined
+                    .chars()
+                    .rev()
+                    .take(500)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                warn!(
+                    "FFmpeg storyboard generation failed or timed out for video {}. Exit code: {:?}. Output summary: {}",
+                    video_id,
+                    out.status.code(),
+                    tail.trim()
+                );
+                StoryboardRun::Failed
+            }
+            Ok(Err(e)) => {
+                let _ = tokio::fs::remove_file(temp).await;
+                error!(
+                    "Error running FFmpeg for storyboard of video {}: {}",
+                    video_id, e
+                );
+                StoryboardRun::Failed
+            }
+            Err(_) => {
+                let _ = tokio::fs::remove_file(temp).await;
+                warn!(
+                    "FFmpeg storyboard generation failed or timed out for video {}. Exit code: TIMEOUT. Output summary: ",
+                    video_id
+                );
+                StoryboardRun::Failed
+            }
         }
     }
 }

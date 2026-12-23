@@ -72,8 +72,14 @@ fn header_range(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Parse `{id}.{ext}` (or `{id}` when `require_ext` is false, defaulting to `ts`).
+/// JAX-RS template `{videoId}.{ext}` uses greedy segment parameters, so the id
+/// is everything before the LAST dot; an id containing dots then fails its Long
+/// conversion (404). A trailing dot (empty extension) does not match at all.
 fn parse_id_ext(file: &str, require_ext: bool) -> Option<(i64, String)> {
-    if let Some((id_part, ext)) = file.split_once('.') {
+    if let Some((id_part, ext)) = file.rsplit_once('.') {
+        if id_part.is_empty() || ext.is_empty() {
+            return None;
+        }
         let id = id_part.parse::<i64>().ok()?;
         return Some((id, ext.to_string()));
     }
@@ -653,15 +659,16 @@ pub async fn stream_timeshift_query(
     Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
 ) -> Response {
+    let channel_id = match crate::http::query_long(&params, "stream") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let Some(minutes) = parse_duration_minutes(params.get("duration").map(String::as_str), false)
     else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid timeshift duration");
     };
     let username = params.get("username").cloned().unwrap_or_default();
     let password = params.get("password").cloned().unwrap_or_default();
-    let channel_id = params
-        .get("stream")
-        .and_then(|v| v.trim().parse::<i64>().ok());
     let start = params.get("start").cloned();
     serve_timeshift(
         &state,
@@ -942,6 +949,10 @@ mod tests {
         assert_eq!(parse_id_ext("123", false), Some((123, "ts".to_string())));
         assert_eq!(parse_id_ext("123.ts", false), Some((123, "ts".to_string())));
         assert_eq!(parse_id_ext("abc.mp4", true), None);
+        // Greedy JAX-RS `{id}.{ext}` puts everything before the last dot in
+        // the id, so an extra dot fails Long conversion; a trailing dot 404s.
+        assert_eq!(parse_id_ext("123.foo.mp4", true), None);
+        assert_eq!(parse_id_ext("123.", true), None);
     }
 
     #[test]

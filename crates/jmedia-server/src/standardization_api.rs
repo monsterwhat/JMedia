@@ -146,7 +146,13 @@ impl StandardizationQueue {
 // ---------------------------------------------------------------- handlers
 
 /// `POST /api/standardize/start`
-pub async fn start_standardization(State(state): State<AppState>) -> Response {
+pub async fn start_standardization(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     info!("Manual standardization requested");
     state.standardize.enqueue_all(&state.video_db).await;
     ok(serde_json::json!("Standardization queued for all videos"))
@@ -158,13 +164,26 @@ pub async fn get_status(State(state): State<AppState>) -> Response {
 }
 
 /// `POST /api/standardize/queue/{videoId}`
-pub async fn queue_video(State(state): State<AppState>, Path(video_id): Path<i64>) -> Response {
+pub async fn queue_video(
+    State(state): State<AppState>,
+    Path(video_id): Path<i64>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     state.standardize.enqueue(video_id);
     ok(serde_json::json!("Video queued for standardization"))
 }
 
 /// `POST /api/standardize/clear`
-pub async fn clear_queue(State(state): State<AppState>) -> Response {
+pub async fn clear_queue(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     state.standardize.clear();
     ok(serde_json::json!("Standardization queue cleared"))
 }

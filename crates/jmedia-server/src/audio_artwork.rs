@@ -7,12 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use lofty::config::WriteOptions;
-use lofty::file::{FileType, TaggedFileExt};
-use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::prelude::TagExt;
+use lofty::file::TaggedFileExt;
+use lofty::picture::PictureType;
 use lofty::probe::Probe;
-use lofty::tag::{Tag, TagType};
+use lofty::tag::Tag;
 use tracing::{debug, error, info, warn};
 
 /// `AudioArtworkService.isSupportedFormat` (name check only).
@@ -351,59 +349,7 @@ async fn restore_from_backup(original: &Path, backup: &Path) {
 }
 
 fn write_artwork_tag_blocking(path: &Path, image_bytes: &[u8]) -> Result<(), String> {
-    let mut tagged = Probe::open(path)
-        .map_err(|e| format!("open: {e}"))?
-        .read()
-        .map_err(|e| format!("read: {e}"))?;
-    let tag_type = tagged.primary_tag_type();
-    if tagged.primary_tag().is_none() {
-        let default_type = match tagged.file_type() {
-            FileType::Flac | FileType::Vorbis | FileType::Opus => TagType::VorbisComments,
-            FileType::Mpeg | FileType::Aac | FileType::Aiff => TagType::Id3v2,
-            FileType::Mp4 => TagType::Mp4Ilst,
-            _ => tag_type,
-        };
-        tagged.insert_tag(Tag::new(default_type));
-    }
-    let tag = if tagged.primary_tag().is_some() {
-        tagged.primary_tag_mut()
-    } else {
-        tagged.first_tag_mut()
-    }
-    .ok_or_else(|| "no writable tag".to_string())?;
-
-    while !tag.pictures().is_empty() {
-        tag.remove_picture(0);
-    }
-    let mime = if image_bytes.len() >= 3
-        && image_bytes[0] == 0xFF
-        && image_bytes[1] == 0xD8
-        && image_bytes[2] == 0xFF
-    {
-        MimeType::Jpeg
-    } else if image_bytes.len() >= 8 && &image_bytes[0..4] == b"\x89PNG" {
-        MimeType::Png
-    } else if image_bytes.len() >= 4 && &image_bytes[0..4] == b"GIF8" {
-        MimeType::Gif
-    } else if image_bytes.len() >= 2 && &image_bytes[0..2] == b"BM" {
-        MimeType::Bmp
-    } else if image_bytes.len() >= 12
-        && &image_bytes[0..4] == b"RIFF"
-        && &image_bytes[8..12] == b"WEBP"
-    {
-        MimeType::Unknown("image/webp".to_string())
-    } else {
-        MimeType::Unknown("application/octet-stream".to_string())
-    };
-    let picture = Picture::unchecked(image_bytes.to_vec())
-        .pic_type(PictureType::CoverFront)
-        .mime_type(mime)
-        .description("Album Cover")
-        .build();
-    tag.push_picture(picture);
-    tag.save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("save: {e}"))?;
-    Ok(())
+    jmedia_music::tags::replace_artwork_in_file(path, image_bytes)
 }
 
 /// Embed raw image bytes into an audio file asynchronously with backup/restore.

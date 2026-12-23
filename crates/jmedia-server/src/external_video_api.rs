@@ -15,7 +15,6 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::{Extension, Json};
 use futures_util::StreamExt;
 use jmedia_db::external_video_repo;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{debug, error, info, warn};
 
@@ -55,6 +54,17 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
         Json(json!({ "success": false, "error": message.into() })),
+    )
+        .into_response()
+}
+
+/// `proxyStream` declares `@Produces(APPLICATION_OCTET_STREAM)`, so even its
+/// plain error entities carry `application/octet-stream`.
+fn proxy_text(status: StatusCode, body: impl Into<String>) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        body.into(),
     )
         .into_response()
 }
@@ -115,10 +125,14 @@ pub async fn list(
     State(state): State<AppState>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    let profile_id = params
-        .get("profileId")
-        .and_then(|p| p.trim().parse::<i64>().ok())
-        .unwrap_or(1);
+    // JAX-RS rejects an unparsable numeric @QueryParam with 404.
+    let profile_id = match params.get("profileId") {
+        None => 1,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
     match external_video_repo::find_external_videos_by_profile(&state.video_db, profile_id).await {
         Ok(rows) => json_success(Value::Array(
             rows.iter()
@@ -149,17 +163,23 @@ pub async fn create(State(state): State<AppState>, Json(body): Json<Value>) -> R
         return json_error(StatusCode::BAD_REQUEST, "URL is required");
     }
     let title = body.get("title").map(node_as_text);
-    let profile_id = body.get("profileId").and_then(node_as_i64).unwrap_or(1);
+    // Jackson `JsonNode.asLong()` coerces null/non-numeric to 0; the field is
+    // only defaulted to profile 1 when absent.
+    let profile_id = if body.get("profileId").is_some() {
+        body.get("profileId").and_then(node_as_i64).unwrap_or(0)
+    } else {
+        1
+    };
     let alternative_urls = body.get("alternativeUrls").map(|v| v.to_string());
     let series_title = body.get("seriesTitle").map(node_as_text);
     let season_number = body
         .get("seasonNumber")
         .filter(|v| !v.is_null())
-        .and_then(node_as_i64);
+        .map(|v| node_as_i64(v).unwrap_or(0));
     let episode_number = body
         .get("episodeNumber")
         .filter(|v| !v.is_null())
-        .and_then(node_as_i64);
+        .map(|v| node_as_i64(v).unwrap_or(0));
     let episode_title = body.get("episodeTitle").map(node_as_text);
     let entry_type = body
         .get("entryType")
@@ -216,9 +236,14 @@ pub async fn create(State(state): State<AppState>, Json(body): Json<Value>) -> R
 /// `PUT /api/video/external/{id}`
 pub async fn update(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(raw_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    // JAX-RS fails an unparsable numeric @PathParam with 404.
+    let id = match raw_id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     let mut ev = match external_video_repo::find_external_video_by_id(&state.video_db, id).await {
         Ok(Some(ev)) => ev,
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "Not found"),
@@ -276,7 +301,11 @@ pub async fn update(
 }
 
 /// `DELETE /api/video/external/{id}`
-pub async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn delete(State(state): State<AppState>, Path(raw_id): Path<String>) -> Response {
+    let id = match raw_id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     match external_video_repo::delete_external_video(&state.video_db, id).await {
         Ok(()) => {
             info!("Deleted external video {}", id);
@@ -295,9 +324,13 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Respo
 /// `POST /api/video/external/{id}/progress`
 pub async fn update_progress(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(raw_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let id = match raw_id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     let current_time = body.get("currentTime").and_then(node_as_f64).unwrap_or(0.0);
     let duration = body.get("duration").and_then(node_as_f64).unwrap_or(0.0);
     let ev = match external_video_repo::find_external_video_by_id(&state.video_db, id).await {
@@ -332,7 +365,11 @@ pub async fn update_progress(
 }
 
 /// `GET /api/video/external/{id}`
-pub async fn get(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn get(State(state): State<AppState>, Path(raw_id): Path<String>) -> Response {
+    let id = match raw_id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     match external_video_repo::find_external_video_by_id(&state.video_db, id).await {
         Ok(Some(ev)) => json_success(external_video_repo::external_video_to_json(&ev)),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "Not found"),
@@ -383,8 +420,12 @@ pub async fn series_seasons(
 /// `GET /api/video/external/series/{seriesTitle}/seasons/{seasonNumber}/episodes`
 pub async fn series_episodes(
     State(state): State<AppState>,
-    Path((series_title, season_number)): Path<(String, i64)>,
+    Path((series_title, raw_season)): Path<(String, String)>,
 ) -> Response {
+    let season_number = match raw_season.parse::<i32>() {
+        Ok(n) => i64::from(n),
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     match external_video_repo::find_external_videos_by_series_and_season(
         &state.video_db,
         &series_title,
@@ -429,16 +470,6 @@ pub async fn movies(State(state): State<AppState>) -> Response {
 }
 
 // ---------------------------------------------------------------- proxy stream
-
-#[derive(Debug, Deserialize)]
-pub struct ProxyQuery {
-    url: Option<String>,
-    #[serde(rename = "channelId")]
-    channel_id: Option<i64>,
-    #[serde(rename = "videoId")]
-    video_id: Option<i64>,
-    title: Option<String>,
-}
 
 fn sanitize_title(title: Option<&str>) -> Option<String> {
     let trimmed = title?.trim();
@@ -602,12 +633,30 @@ fn begin_tracking(
 /// `GET /api/video/external/proxy/stream?url=&channelId=&videoId=&title=`
 pub async fn proxy_stream(
     State(state): State<AppState>,
-    Query(params): Query<ProxyQuery>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
     Extension(ctx): Extension<AuthContext>,
     Extension(ip): Extension<ClientIp>,
 ) -> Response {
-    let Some(url) = params.url.filter(|u| !u.trim().is_empty()) else {
+    // JAX-RS converts @QueryParam Long before invoking the handler and
+    // answers 404 when the value is not numeric.
+    let parse_query_long = |name: &str| -> Result<Option<i64>, ()> {
+        match params.get(name) {
+            None => Ok(None),
+            Some(raw) => raw.parse::<i64>().map(Some).map_err(|_| ()),
+        }
+    };
+    let channel_id = match parse_query_long("channelId") {
+        Ok(value) => value,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let video_id = match parse_query_long("videoId") {
+        Ok(value) => value,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let title = params.get("title").cloned();
+    let url = params.get("url").cloned();
+    let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let range = headers
@@ -619,10 +668,10 @@ pub async fn proxy_stream(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let safe_title = sanitize_title(params.title.as_deref());
-    let (track_kind, track_item) = if let Some(channel_id) = params.channel_id {
+    let safe_title = sanitize_title(title.as_deref());
+    let (track_kind, track_item) = if let Some(channel_id) = channel_id {
         (Some("live"), Some(channel_id))
-    } else if let Some(video_id) = params.video_id {
+    } else if let Some(video_id) = video_id {
         (Some("external"), Some(video_id))
     } else {
         (None, None)
@@ -642,25 +691,25 @@ pub async fn proxy_stream(
         Ok(u) => u,
         Err(e) => {
             warn!("External proxy invalid URL: {}", e);
-            return text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
+            return proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
         }
     };
     if !scheme_allowed(&initial_url) {
-        return text(StatusCode::BAD_REQUEST, "Only http/https URLs are allowed");
+        return proxy_text(StatusCode::BAD_REQUEST, "Only http/https URLs are allowed");
     }
     if host_is_unsafe(&initial_url).await {
         debug!(
             "External proxy blocked unsafe target host for {}",
             initial_url.host_str().unwrap_or("")
         );
-        return text(StatusCode::FORBIDDEN, "Target address is not allowed");
+        return proxy_text(StatusCode::FORBIDDEN, "Target address is not allowed");
     }
 
     let client = match proxy_http_client() {
         Ok(c) => c,
         Err(e) => {
             error!("External proxy could not build HTTP client: {}", e);
-            return text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
+            return proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
         }
     };
     let upstream_ua = user_agent
@@ -691,7 +740,7 @@ pub async fn proxy_stream(
                         current_url.host_str().unwrap_or(""),
                         e
                     );
-                    return text(
+                    return proxy_text(
                         StatusCode::GATEWAY_TIMEOUT,
                         format!("Upstream timeout: {e}"),
                     );
@@ -701,7 +750,7 @@ pub async fn proxy_stream(
                     current_url.host_str().unwrap_or(""),
                     e
                 );
-                return text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
+                return proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
             }
         };
         let status = resp.status();
@@ -719,11 +768,11 @@ pub async fn proxy_stream(
                 Ok(u) => u,
                 Err(e) => {
                     warn!("External proxy invalid redirect location: {}", e);
-                    return text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
+                    return proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
                 }
             };
             if !scheme_allowed(&next_url) {
-                return text(
+                return proxy_text(
                     StatusCode::BAD_REQUEST,
                     "Redirect to non-http(s) URL not allowed",
                 );
@@ -733,7 +782,7 @@ pub async fn proxy_stream(
                     "External proxy blocked unsafe redirect target host for {}",
                     next_url.host_str().unwrap_or("")
                 );
-                return text(
+                return proxy_text(
                     StatusCode::FORBIDDEN,
                     "Redirect to internal/private address not allowed",
                 );
@@ -767,7 +816,7 @@ pub async fn proxy_stream(
             Ok(b) => b,
             Err(e) => {
                 warn!("External proxy HLS body read failed: {}", e);
-                return text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
+                return proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"));
             }
         };
         let body = String::from_utf8_lossy(&bytes);
@@ -831,7 +880,7 @@ pub async fn proxy_stream(
         Ok(resp) => resp,
         Err(e) => {
             error!("External proxy could not build response: {}", e);
-            text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"))
+            proxy_text(StatusCode::BAD_GATEWAY, format!("Proxy error: {e}"))
         }
     }
 }

@@ -12,6 +12,108 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use tracing::{debug, warn};
 
+#[derive(Default)]
+struct RegistryState {
+    map: HashMap<String, Playback>,
+    /// Key insertion order, used to reproduce Java `ConcurrentHashMap`
+    /// iteration order for `snapshot`.
+    order: Vec<String>,
+}
+
+impl RegistryState {
+    fn retain_active_order(&mut self) {
+        let map = &self.map;
+        self.order.retain(|key| map.contains_key(key));
+    }
+
+    fn prune_expired(&mut self, now: i64) {
+        self.map.retain(|_, p| !p.is_expired(now));
+        self.retain_active_order();
+    }
+}
+
+/// Java `String.hashCode()` (UTF-16 code units, signed 32-bit overflow).
+fn java_string_hash(value: &str) -> i32 {
+    let mut hash: i32 = 0;
+    for unit in value.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+    }
+    hash
+}
+
+/// `ConcurrentHashMap.spread(int)`: `(h ^ (h >>> 16)) & HASH_BITS`.
+fn chm_spread(key: &str) -> u32 {
+    let h = java_string_hash(key) as u32;
+    (h ^ (h >> 16)) & 0x7fff_ffff
+}
+
+type ChmBucket = Vec<(u32, String)>;
+
+fn chm_split_bucket(bucket: &[(u32, String)], old_capacity: usize) -> (ChmBucket, ChmBucket) {
+    if bucket.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let old_bit = old_capacity as u32;
+    let mut run_bit = bucket[0].0 & old_bit;
+    let mut last_run = 0usize;
+    for (index, (hash, _)) in bucket.iter().enumerate().skip(1) {
+        let bit = *hash & old_bit;
+        if bit != run_bit {
+            run_bit = bit;
+            last_run = index;
+        }
+    }
+    let suffix = bucket[last_run..].to_vec();
+    let (mut lo, mut hi) = if run_bit == 0 {
+        (suffix, Vec::new())
+    } else {
+        (Vec::new(), suffix)
+    };
+    // Java's transfer prepends nodes before `lastRun`, reversing that prefix.
+    for item in bucket[..last_run].iter() {
+        if item.0 & old_bit == 0 {
+            lo.insert(0, item.clone());
+        } else {
+            hi.insert(0, item.clone());
+        }
+    }
+    (lo, hi)
+}
+
+/// Iteration order of `java.util.concurrent.ConcurrentHashMap<String, ?>`
+/// (default table 16, lazy init, resize at `count >= sizeCtl` as in JDK 8+).
+fn java_chm_key_order(insertion_order: &[String]) -> Vec<String> {
+    if insertion_order.is_empty() {
+        return Vec::new();
+    }
+    let mut buckets: Vec<ChmBucket> = vec![Vec::new(); 16];
+    let mut capacity = 16usize;
+    let mut size_ctl = 12i64;
+    let mut count = 0i64;
+    for key in insertion_order {
+        let hash = chm_spread(key);
+        let index = (hash as usize) & (capacity - 1);
+        if buckets[index].iter().any(|(_, existing)| existing == key) {
+            continue;
+        }
+        buckets[index].push((hash, key.clone()));
+        count += 1;
+        if count >= size_ctl {
+            let old_capacity = capacity;
+            capacity *= 2;
+            let mut next: Vec<ChmBucket> = vec![Vec::new(); capacity];
+            for (index, bucket) in buckets.iter().enumerate() {
+                let (lo, hi) = chm_split_bucket(bucket, old_capacity);
+                next[index] = lo;
+                next[index + old_capacity] = hi;
+            }
+            buckets = next;
+            size_ctl = (old_capacity as i64) * 2 - (old_capacity as i64) / 2;
+        }
+    }
+    buckets.into_iter().flatten().map(|(_, key)| key).collect()
+}
+
 /// No request and no byte for this long means the player is gone.
 pub const IDLE_TTL_MS: i64 = 120_000;
 /// A live player proves liveness with an HLS segment or a range byte this often.
@@ -58,7 +160,7 @@ impl Playback {
 }
 
 pub struct LivePlaybackRegistry {
-    playbacks: Mutex<HashMap<String, Playback>>,
+    playbacks: Mutex<RegistryState>,
 }
 
 impl Default for LivePlaybackRegistry {
@@ -70,11 +172,11 @@ impl Default for LivePlaybackRegistry {
 impl LivePlaybackRegistry {
     pub fn new() -> Self {
         Self {
-            playbacks: Mutex::new(HashMap::new()),
+            playbacks: Mutex::new(RegistryState::default()),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Playback>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RegistryState> {
         match self.playbacks.lock() {
             Ok(g) => g,
             Err(poisoned) => {
@@ -105,10 +207,11 @@ impl LivePlaybackRegistry {
             kind,
             item_id
         );
-        let mut map = self.lock();
-        map.retain(|_, p| !p.is_expired(now));
+        let mut state = self.lock();
+        state.prune_expired(now);
+        let is_new = !state.map.contains_key(&key);
         let (requests, kind_owned, item_owned) = {
-            let playback = map.entry(key.clone()).or_insert_with(|| Playback {
+            let playback = state.map.entry(key.clone()).or_insert_with(|| Playback {
                 user_id,
                 kind: kind.to_string(),
                 item_id,
@@ -134,16 +237,21 @@ impl LivePlaybackRegistry {
             playback.last_access = now;
             (playback.requests, playback.kind.clone(), playback.item_id)
         };
-        if map.len() > MAX_ENTRIES {
-            let mut keys: Vec<(i64, String)> = map
+        if is_new {
+            state.order.push(key.clone());
+        }
+        if state.map.len() > MAX_ENTRIES {
+            let mut keys: Vec<(i64, String)> = state
+                .map
                 .iter()
                 .map(|(k, p)| (p.last_access, k.clone()))
                 .collect();
             keys.sort_by_key(|(t, _)| *t);
             let remove = keys.len() - MAX_ENTRIES;
             for (_, k) in keys.into_iter().take(remove) {
-                map.remove(&k);
+                state.map.remove(&k);
             }
+            state.retain_active_order();
         }
         debug!(
             "Live playback {} ({} #{}, request #{})",
@@ -157,8 +265,8 @@ impl LivePlaybackRegistry {
         if count == 0 {
             return;
         }
-        let mut map = self.lock();
-        if let Some(playback) = map.get_mut(key) {
+        let mut state = self.lock();
+        if let Some(playback) = state.map.get_mut(key) {
             playback.bytes = playback.bytes.saturating_add(count);
             let now = now_ms();
             if playback.last_byte_at == 0 || now - playback.last_byte_at > TOUCH_INTERVAL_MS {
@@ -171,13 +279,15 @@ impl LivePlaybackRegistry {
     /// Snapshot rows for the admin activity board.
     pub fn snapshot(&self) -> Vec<Value> {
         let now = now_ms();
-        let mut map = self.lock();
-        map.retain(|_, p| !p.is_expired(now));
-        let mut rows: Vec<Value> = map
-            .iter()
-            .map(|(key, p)| {
+        let mut state = self.lock();
+        state.prune_expired(now);
+        let ordered_keys = java_chm_key_order(&state.order);
+        ordered_keys
+            .into_iter()
+            .filter_map(|key| {
+                let p = state.map.get(&key)?;
                 let mut row = Map::new();
-                row.insert("key".to_string(), Value::from(key.clone()));
+                row.insert("key".to_string(), Value::from(key));
                 row.insert(
                     "userId".to_string(),
                     p.user_id.map(Value::from).unwrap_or(Value::Null),
@@ -204,15 +314,9 @@ impl LivePlaybackRegistry {
                 row.insert("bytes".to_string(), Value::from(p.bytes));
                 row.insert("requests".to_string(), Value::from(p.requests));
                 row.insert("active".to_string(), Value::from(p.is_active(now)));
-                Value::Object(row)
+                Some(Value::Object(row))
             })
-            .collect();
-        rows.sort_by(|a, b| {
-            let ak = a.get("key").and_then(Value::as_str).unwrap_or("");
-            let bk = b.get("key").and_then(Value::as_str).unwrap_or("");
-            ak.cmp(bk)
-        });
-        rows
+            .collect()
     }
 }
 

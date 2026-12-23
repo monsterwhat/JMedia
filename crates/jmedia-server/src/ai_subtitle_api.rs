@@ -28,10 +28,13 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn q_i64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+macro_rules! q_i64 {
+    ($q:expr, $key:expr, $default:expr) => {{
+        match crate::http::query_int($q, $key) {
+            Ok(value) => value.unwrap_or($default),
+            Err(resp) => return resp,
+        }
+    }};
 }
 
 fn error_json(status: StatusCode, message: impl Into<String>) -> Response {
@@ -398,8 +401,8 @@ impl AiSubtitleJobService {
 
 /// `GET /api/ai-subtitles/videos`
 pub async fn list_videos(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let page = q_i64(&q, "page", 0);
-    let limit = q_i64(&q, "limit", 50);
+    let page = q_i64!(&q, "page", 0);
+    let limit = q_i64!(&q, "limit", 50);
     let search = q.get("search").map(String::as_str);
     let filter = q.get("filter").map(String::as_str).unwrap_or("all");
     let videos = match video_repo::list_videos_for_ai_subtitles(
@@ -494,8 +497,8 @@ pub async fn list_show_episodes(
     Path(series_title): Path<String>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = q_i64(&q, "page", 0);
-    let limit = q_i64(&q, "limit", 100);
+    let page = q_i64!(&q, "page", 0);
+    let limit = q_i64!(&q, "limit", 100);
     let search = q.get("search").map(String::as_str);
     let filter = q.get("filter").map(String::as_str).unwrap_or("all");
     let episodes = match video_repo::list_episodes_for_show_ai(
@@ -618,8 +621,8 @@ pub async fn status(State(state): State<AppState>) -> Response {
 
 /// `GET /api/ai-subtitles/completed`
 pub async fn completed(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let page = q_i64(&q, "page", 0);
-    let limit = q_i64(&q, "limit", 50);
+    let page = q_i64!(&q, "page", 0);
+    let limit = q_i64!(&q, "limit", 50);
     let videos = match video_repo::list_videos_with_ai_subtitles(&state.video_db, page, limit).await
     {
         Ok(v) => v,
@@ -705,7 +708,10 @@ pub async fn delete_track(State(state): State<AppState>, Path(track_id): Path<i6
 }
 
 /// `POST /api/ai-subtitles/cancel`
-pub async fn cancel(State(state): State<AppState>) -> Response {
+pub async fn cancel(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     state.ai_subtitles.cancel_current_job();
     Json(json!({
         "success": true,

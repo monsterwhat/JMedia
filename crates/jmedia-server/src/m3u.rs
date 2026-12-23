@@ -73,8 +73,9 @@ fn extract_url(input: &str) -> String {
 /// Fetch M3U content from a remote URL.
 pub async fn fetch_m3u_content(url: &str) -> Result<String, String> {
     let url = extract_url(url);
+    // Java HttpURLConnection follows up to 20 redirects by default.
     let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(reqwest::redirect::Policy::limited(20))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .user_agent("Mozilla/5.0 JMedia-M3U-Parser")

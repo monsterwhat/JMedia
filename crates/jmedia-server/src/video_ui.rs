@@ -53,16 +53,6 @@ fn qsearch(q: &Q) -> String {
     q.get("search").cloned().unwrap_or_default()
 }
 
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
-}
-
-fn qopt_i64(q: &Q, key: &str) -> Option<i64> {
-    q.get(key).and_then(|v| v.trim().parse::<i64>().ok())
-}
-
 async fn active_profile_id(state: &AppState, ctx: &AuthContext) -> Option<i64> {
     settings_repo::get_active_profile(&state.settings, ctx.user_id)
         .await
@@ -418,8 +408,14 @@ pub async fn hero_fragment(State(state): State<AppState>) -> Response {
 // ---------------------------------------------------------------- movies
 
 async fn movies_common(state: &AppState, ctx: &AuthContext, q: &Q, more: bool) -> Response {
-    let page = qi64(q, "page", 1).max(1);
-    let limit = qi64(q, "limit", 40).clamp(1, 500);
+    let page = match crate::http::query_int(q, "page") {
+        Ok(value) => value.unwrap_or(1).max(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(q, "limit") {
+        Ok(value) => value.unwrap_or(40).clamp(1, 500),
+        Err(resp) => return resp,
+    };
     let sort_by = qstr(q, "sortBy", "dateAdded");
     let sort_dir = qstr(q, "sortDirection", "desc");
     let search = qsearch(q);
@@ -713,8 +709,14 @@ async fn build_series_page(
 }
 
 async fn shows_common(state: &AppState, ctx: &AuthContext, q: &Q, more: bool) -> Response {
-    let page = qi64(q, "page", 1).max(1);
-    let limit = qi64(q, "limit", 40).clamp(1, 500);
+    let page = match crate::http::query_int(q, "page") {
+        Ok(value) => value.unwrap_or(1).max(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(q, "limit") {
+        Ok(value) => value.unwrap_or(40).clamp(1, 500),
+        Err(resp) => return resp,
+    };
     let sort_by = qstr(q, "sortBy", "dateAdded");
     let sort_dir = qstr(q, "sortDirection", "desc");
     let search = qsearch(q);
@@ -1108,8 +1110,9 @@ pub async fn seasons_fragment(
 pub async fn episodes_fragment(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    AxPath((series_title, season_number)): AxPath<(String, i64)>,
+    AxPath((series_title, season_number)): AxPath<(String, i32)>,
 ) -> Response {
+    let season_number = i64::from(season_number);
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading episodes</h3><p>{error}</p></div>";
     let result: Result<String, String> = async {
         let decoded_title = series_title.clone();
@@ -1341,8 +1344,9 @@ pub async fn episodes_fragment(
 pub async fn folder_episodes_fragment(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    AxPath((series_title, season_number, folder_name)): AxPath<(String, i64, String)>,
+    AxPath((series_title, season_number, folder_name)): AxPath<(String, i32, String)>,
 ) -> Response {
+    let season_number = i64::from(season_number);
     let err_html = "<div class='carousel-empty-state'><i class='pi pi-exclamation-circle'></i><h3>Error loading folder</h3><p>{error}</p></div>";
     let result: Result<String, String> = async {
         let encoded_title = series_title.clone();
@@ -1468,8 +1472,14 @@ pub async fn extras_episodes_fragment(
 // ---------------------------------------------------------------- history
 
 async fn history_common(state: &AppState, ctx: &AuthContext, q: &Q, more: bool) -> Response {
-    let page = qi64(q, "page", 1).max(1);
-    let limit = qi64(q, "limit", 40).clamp(1, 500);
+    let page = match crate::http::query_int(q, "page") {
+        Ok(value) => value.unwrap_or(1).max(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(q, "limit") {
+        Ok(value) => value.unwrap_or(40).clamp(1, 500),
+        Err(resp) => return resp,
+    };
     let search = qsearch(q);
     let profile_id = active_profile_id(state, ctx).await;
     let mut videos: Vec<Value> = Vec::new();
@@ -1554,8 +1564,14 @@ async fn admin_history_common(state: &AppState, ctx: &AuthContext, q: &Q, more: 
     if !ctx.is_admin {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let page = qi64(q, "page", 1).max(1);
-    let limit = qi64(q, "limit", 40).clamp(1, 500);
+    let page = match crate::http::query_int(q, "page") {
+        Ok(value) => value.unwrap_or(1).max(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(q, "limit") {
+        Ok(value) => value.unwrap_or(40).clamp(1, 500),
+        Err(resp) => return resp,
+    };
     let search = qsearch(q);
     let offset = (page - 1) * limit;
     let (rows, total) =
@@ -1625,8 +1641,14 @@ pub async fn admin_history_fragment_more(
 // ---------------------------------------------------------------- watchlist
 
 async fn watchlist_common(state: &AppState, ctx: &AuthContext, q: &Q, more: bool) -> Response {
-    let page = qi64(q, "page", 1).max(1);
-    let limit = qi64(q, "limit", 40).clamp(1, 500);
+    let page = match crate::http::query_int(q, "page") {
+        Ok(value) => value.unwrap_or(1).max(1),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(q, "limit") {
+        Ok(value) => value.unwrap_or(40).clamp(1, 500),
+        Err(resp) => return resp,
+    };
     let search = qsearch(q);
     let (rows, total_items) = match active_profile_id(state, ctx).await {
         Some(pid) => {
@@ -1794,8 +1816,13 @@ pub async fn suggestion_fragment(State(state): State<AppState>) -> Response {
 pub async fn submit_suggestion(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     body: String,
 ) -> Response {
+    // `VideoUiApi.submitSuggestion` declares @Consumes(form-urlencoded).
+    if !crate::http::content_type_is(&headers, "application/x-www-form-urlencoded") {
+        return axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     let content = body
         .split('&')
         .filter_map(|part| part.split_once('='))
@@ -1805,8 +1832,14 @@ pub async fn submit_suggestion(
     if content.trim().is_empty() {
         return Json(ApiResponse::<String>::error("Content is required")).into_response();
     }
-    let profile_id = active_profile_id(&state, &ctx).await;
-    match video_repo::insert_video_suggestion(&state.video_db, profile_id, content.trim()).await {
+    // `VideoSuggestionService.addSuggestion` silently drops suggestions when no
+    // profile is active (never inserts a NULL-profile row).
+    let Some(profile_id) = active_profile_id(&state, &ctx).await else {
+        return Json(ApiResponse::success("Suggestion submitted")).into_response();
+    };
+    match video_repo::insert_video_suggestion(&state.video_db, Some(profile_id), content.trim())
+        .await
+    {
         Ok(_) => Json(ApiResponse::success("Suggestion submitted")).into_response(),
         Err(e) => {
             error!("Failed to store video suggestion: {}", e);
@@ -1877,10 +1910,14 @@ pub async fn now_playing_fragment(State(state): State<AppState>) -> Response {
 
 /// `GET /api/video/ui/now-playing-carousel?videoId=`
 pub async fn now_playing_carousel(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let Some(video_id) = qopt_i64(&q, "videoId") else {
-        // Java passes a null id to VideoService.find -> Hibernate throws
-        // IllegalArgumentException ("Identifier may not be null") -> 500.
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            // Java passes a null id to VideoService.find -> Hibernate throws
+            // IllegalArgumentException ("Identifier may not be null") -> 500.
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Err(resp) => return resp,
     };
     let Ok(Some(item)) = video_repo::find_video(&state.video_db, video_id).await else {
         return html_ok(String::new());
@@ -2193,11 +2230,10 @@ pub async fn live_channel_playback_fragment(
     State(state): State<AppState>,
     Query(q): Query<Q>,
 ) -> Response {
-    let channel_id = q
-        .get("channelId")
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .and_then(|v| v.parse::<i64>().ok());
+    let channel_id = match crate::http::query_long(&q, "channelId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let Some(channel_id) = channel_id else {
         return html_ok(
             "<div class='notification is-warning'>No channel specified</div>".to_string(),
@@ -2448,7 +2484,10 @@ pub async fn search_external(State(state): State<AppState>, Query(q): Query<Q>) 
 
 /// `GET /api/video/ui/external-details?tmdbId=&type=`
 pub async fn external_details(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let tmdb_id = q.get("tmdbId").and_then(|v| v.trim().parse::<i32>().ok());
+    let tmdb_id = match crate::http::query_int(&q, "tmdbId") {
+        Ok(value) => value.map(|v| v as i32),
+        Err(resp) => return resp,
+    };
     let Some(tmdb_id) = tmdb_id.filter(|id| *id > 0) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -2483,8 +2522,14 @@ pub async fn external_details(State(state): State<AppState>, Query(q): Query<Q>)
 
 /// `GET /api/video/ui/external-season?tmdbId=&season=`
 pub async fn external_season(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let tmdb_id = q.get("tmdbId").and_then(|v| v.trim().parse::<i32>().ok());
-    let season = q.get("season").and_then(|v| v.trim().parse::<i32>().ok());
+    let tmdb_id = match crate::http::query_int(&q, "tmdbId") {
+        Ok(value) => value.map(|v| v as i32),
+        Err(resp) => return resp,
+    };
+    let season = match crate::http::query_int(&q, "season") {
+        Ok(value) => value.map(|v| v as i32),
+        Err(resp) => return resp,
+    };
     let (Some(tmdb_id), Some(season)) = (tmdb_id.filter(|id| *id > 0), season) else {
         return (
             StatusCode::BAD_REQUEST,

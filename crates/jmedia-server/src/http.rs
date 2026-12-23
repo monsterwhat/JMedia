@@ -62,6 +62,33 @@ pub fn decode_form_component(raw: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// Java `String.split("\\s+")` (limit 0) over ASCII regex whitespace.
+/// Leading empty segments are retained; trailing empty segments are removed.
+pub fn java_split_whitespace(value: &str) -> Vec<String> {
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_ws = false;
+    for ch in value.chars() {
+        if is_ws(ch) {
+            if !in_ws {
+                tokens.push(std::mem::take(&mut current));
+                in_ws = true;
+            }
+        } else {
+            current.push(ch);
+            in_ws = false;
+        }
+    }
+    if !in_ws {
+        tokens.push(current);
+    }
+    while tokens.last().is_some_and(|t| t.is_empty()) {
+        tokens.pop();
+    }
+    tokens
+}
+
 /// Parse an `application/x-www-form-urlencoded` body into a key/value map.
 /// Later duplicate keys overwrite earlier ones (same as a servlet form map).
 pub fn parse_form_body(body: &str) -> std::collections::HashMap<String, String> {
@@ -77,6 +104,86 @@ pub fn parse_form_body(body: &str) -> std::collections::HashMap<String, String> 
         map.insert(key, value);
     }
     map
+}
+
+/// True when the request's Content-Type media type matches `expected`
+/// (parameters such as `; charset=utf-8` are ignored; `expected` is lower-case).
+pub fn content_type_is(headers: &HeaderMap, expected: &str) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| {
+            ct.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case(expected)
+        })
+        .unwrap_or(false)
+}
+
+/// JAX-RS `@Consumes` enforcement: returns 415 when the request media type
+/// does not match the expected one (parameters such as `charset` ignored).
+pub fn require_content_type(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
+    if content_type_is(headers, expected) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response())
+    }
+}
+
+/// JAX-RS numeric `@QueryParam` conversion: a present but unparsable value
+/// answers 404 before the resource method runs.
+pub fn query_long(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<i64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+pub fn query_int(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<i64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i32>()
+            .map(|value| Some(value as i64))
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+pub fn query_double(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<f64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<f64>()
+            .map(Some)
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+pub fn query_float(
+    params: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> Result<Option<f64>, Response> {
+    match params.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<f32>()
+            .map(|value| Some(value as f64))
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
 }
 
 /// Read the `JMEDIA_SESSION` cookie value from request headers.

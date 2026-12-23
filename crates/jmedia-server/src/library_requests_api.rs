@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jmedia_db::video_repo;
 use serde::Deserialize;
@@ -91,8 +91,12 @@ fn validate(payload: &RequestPayload) -> Option<&'static str> {
 pub async fn create_request(
     State(state): State<AppState>,
     axum::Extension(ctx): axum::Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if !crate::http::content_type_is(&headers, "application/json") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     let payload: Option<RequestPayload> = if body.trim().is_empty() {
         None
     } else {
@@ -209,9 +213,18 @@ pub async fn list_requests(
 pub async fn update_request_status(
     State(state): State<AppState>,
     axum::Extension(ctx): axum::Extension<AuthContext>,
-    Path(id): Path<i64>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if !crate::http::content_type_is(&headers, "application/json") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    // JAX-RS rejects an unparsable numeric @PathParam with 404.
+    let id = match raw_id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
     if !ctx.is_admin {
         warn!(
             "Media request status update rejected for id={}: admin access required",

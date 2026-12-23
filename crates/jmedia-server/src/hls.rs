@@ -394,15 +394,14 @@ impl HlsManager {
         }
         cleanup_session_directory(&session_dir).await;
 
+        // Java snapshots `video.audioTracks` / `video.subtitleTracks` as loaded
+        // (the full collections), without filtering inactive rows.
         let audio_tracks: Vec<AudioTrackRow> =
             video_repo::list_audio_tracks(&state.video_db, video_id)
                 .await
-                .map_err(|e| format!("Audio track lookup failed: {e}"))?
-                .into_iter()
-                .filter(|t| t.is_active)
-                .collect();
+                .map_err(|e| format!("Audio track lookup failed: {e}"))?;
         let subtitle_tracks: Vec<SubtitleTrackRow> =
-            video_repo::list_active_subtitle_tracks(&state.video_db, video_id)
+            video_repo::list_subtitle_tracks(&state.video_db, video_id)
                 .await
                 .map_err(|e| format!("Subtitle track lookup failed: {e}"))?;
 
@@ -550,7 +549,7 @@ impl HlsManager {
         video_id: i64,
         xtream_session_id: String,
     ) -> Result<Arc<HlsSession>, String> {
-        let device_token = format!("xtream-{xtream_session_id}");
+        let device_token = format!("xtream:{xtream_session_id}");
         self.create_session(
             state,
             video_id,
@@ -3195,14 +3194,22 @@ async fn ensure_timestamp_map(path: &Path) {
             VTT_TIMESTAMP_MAP,
             &content[nl + 1..]
         ),
-        None => format!("{content}\n{VTT_TIMESTAMP_MAP}\n"),
+        // Java substring(0, nl+1) with nl == -1 is empty, putting the map line
+        // ahead of the single-line content.
+        None => format!("{VTT_TIMESTAMP_MAP}\n{content}"),
     };
-    if let Err(e) = tokio::fs::write(path, fixed).await {
-        debug!(
-            "Could not inject X-TIMESTAMP-MAP into {}: {}",
-            path.display(),
-            e
-        );
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!("{file_name}.tmp"));
+    if let Err(e) = tokio::fs::write(&tmp, fixed).await {
+        debug!("Could not inject X-TIMESTAMP-MAP into {}: {}", file_name, e);
+        return;
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, path).await {
+        debug!("Could not inject X-TIMESTAMP-MAP into {}: {}", file_name, e);
+        let _ = tokio::fs::remove_file(&tmp).await;
     }
 }
 

@@ -18,14 +18,26 @@ fn qstr(q: &Q, key: &str) -> Option<String> {
     q.get(key).cloned().filter(|v| !v.is_empty())
 }
 
-fn qf64(q: &Q, key: &str) -> Option<f64> {
-    qstr(q, key).and_then(|v| v.trim().parse::<f64>().ok())
+async fn resolve_profile(state: &AppState, ctx: &AuthContext, q: &Q) -> Result<i64, Response> {
+    let pid = crate::http::query_long(q, "profileId")?;
+    require_profile_access(state, ctx, pid).await
 }
 
 fn qbool(q: &Q, key: &str) -> bool {
     qstr(q, key)
-        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
+}
+
+/// Jackson `JsonNode.asInt`: numeric nodes truncate, text parses, booleans map
+/// to 1/0, and anything else yields the caller's default.
+fn jackson_as_i64(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        Value::Bool(b) => Some(if *b { 1 } else { 0 }),
+        _ => None,
+    }
 }
 
 fn body_json(status: StatusCode, value: Value) -> Response {
@@ -90,7 +102,10 @@ pub async fn report_player_failure(
     let Value::Object(body_obj) = body else {
         return crate::http::err(StatusCode::BAD_REQUEST, "Failure report body required");
     };
-    let mut profile_id = qstr(&q, "profileId").and_then(|v| v.trim().parse::<i64>().ok());
+    let mut profile_id = match crate::http::query_long(&q, "profileId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     if profile_id.is_none()
         && let Some(raw) = body_obj.get("profileId").filter(|v| !v.is_null())
     {
@@ -155,11 +170,10 @@ pub async fn toggle_play(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     match state.video_ctrl.toggle_play(pid).await {
         Ok(()) => body_json(
             StatusCode::OK,
@@ -179,12 +193,14 @@ pub async fn play_video(
     Path(video_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
-    let start_time = qf64(&q, "startTime");
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
+    let start_time = match crate::http::query_double(&q, "startTime") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     match state.video_ctrl.select(pid, video_id, start_time).await {
         Ok(()) => {
             // Java fires an on-demand IntroDB fetch when an episode without intro
@@ -241,11 +257,10 @@ pub async fn play(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     match state.video_ctrl.resume_play(pid).await {
         Ok(true) => body_json(
             StatusCode::OK,
@@ -268,11 +283,10 @@ pub async fn pause_video(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     match state.video_ctrl.pause(pid).await {
         Ok(()) => body_json(
             StatusCode::OK,
@@ -291,11 +305,10 @@ pub async fn next_video(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     if let Err(e) = state.video_ctrl.next(pid).await {
         tracing::error!("video next failed: {}", e);
         return body_json(
@@ -319,11 +332,10 @@ pub async fn previous_video(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     if let Err(e) = state.video_ctrl.previous(pid).await {
         tracing::error!("video previous failed: {}", e);
         return body_json(
@@ -348,11 +360,10 @@ pub async fn seek_to(
     Path(seconds): Path<f64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     if let Err(e) = state.video_ctrl.seek(pid, seconds).await {
         tracing::error!("video seek failed: {}", e);
         return body_json(
@@ -401,11 +412,11 @@ pub async fn set_volume(
     Path(level): Path<f64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let level = f64::from(level as f32);
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     apply_volume(&state, pid, level).await
 }
 
@@ -415,12 +426,15 @@ pub async fn set_volume_from_query(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
-    let Some(level) = qf64(&q, "level") else {
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
+    let level = match crate::http::query_float(&q, "level") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(level) = level else {
         return body_json(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "Volume level parameter required" }),
@@ -435,13 +449,18 @@ pub async fn report_progress(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
-    let video_id = qf64(&q, "videoId").map(|v| v as i64);
-    let seconds = qf64(&q, "time").unwrap_or(0.0);
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let seconds = match crate::http::query_double(&q, "time") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
+    };
     let playing = qbool(&q, "playing");
     if let Some(video_id) = video_id {
         // Only records when the video exists (mirrors `Video.findById`).
@@ -467,11 +486,10 @@ pub async fn get_current_video(
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<Q>,
 ) -> Response {
-    let pid =
-        match require_profile_access(&state, &ctx, qf64(&q, "profileId").map(|v| v as i64)).await {
-            Ok(pid) => pid,
-            Err(resp) => return resp,
-        };
+    let pid = match resolve_profile(&state, &ctx, &q).await {
+        Ok(pid) => pid,
+        Err(resp) => return resp,
+    };
     let st = match state.video_ctrl.get_state(pid).await {
         Ok(st) => st,
         Err(_) => {
@@ -535,33 +553,115 @@ pub async fn update_audio_preference(
     State(state): State<AppState>,
     Query(q): Query<Q>,
 ) -> Response {
-    let Some(video_id) = qf64(&q, "videoId").map(|v| v as i64) else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return body_json(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "videoId required" }),
         );
     };
-    let track_id = qf64(&q, "trackId").map(|v| v as i64);
+    let track_id = match crate::http::query_long(&q, "trackId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let language = qstr(&q, "language");
-    let exists = matches!(
-        video_repo::find_video(&state.video_db, video_id).await,
-        Ok(Some(_))
-    );
-    if !exists {
-        return body_json(
-            StatusCode::NOT_FOUND,
-            json!({ "success": false, "error": "Video not found" }),
-        );
-    }
-    if let Err(e) = sqlx::query("UPDATE video SET preferred_audio_language = ?2, default_audio_track_id = COALESCE(?3, default_audio_track_id) WHERE id = ?1")
+    let video = match video_repo::find_video(&state.video_db, video_id).await {
+        Ok(Some(v)) => Some(v),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::error!(
+                "Audio preference lookup failed for video {}: {}",
+                video_id,
+                e
+            );
+            return body_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "success": false, "error": "Internal server error" }),
+            );
+        }
+    };
+    if let Some(video) = video {
+        let mut tx = match state.video_db.begin().await {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::error!(
+                    "Audio preference transaction begin failed for video {}: {}",
+                    video_id,
+                    e
+                );
+                return body_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "success": false, "error": "Internal server error" }),
+                );
+            }
+        };
+        // Java assigns `video.defaultAudioTrackId = trackId` (including null to
+        // clear a row override) and only touches preferredAudioLanguage when a
+        // language was supplied.
+        let update = sqlx::query(
+            "UPDATE video SET default_audio_track_id = ?2, \
+             preferred_audio_language = COALESCE(?3, preferred_audio_language) WHERE id = ?1",
+        )
         .bind(video_id)
-        .bind(&language)
         .bind(track_id)
-        .execute(&state.video_db)
-        .await
-    {
-        tracing::error!("audio preference update failed for video {}: {}", video_id, e);
-        return body_json(StatusCode::INTERNAL_SERVER_ERROR, json!({ "success": false, "error": "Internal server error" }));
+        .bind(&language)
+        .execute(&mut *tx)
+        .await;
+        let outcome = match update {
+            Ok(_) => {
+                if let Some(lang) = language.as_deref() {
+                    if video.is_episode()
+                        && let Some(series_title) = video.series_title.as_deref()
+                    {
+                        sqlx::query(
+                            "UPDATE video SET preferred_audio_language = ?1, default_audio_track_id = NULL \
+                             WHERE series_title = ?2 AND LOWER(type) = 'episode' AND id <> ?3",
+                        )
+                        .bind(lang)
+                        .bind(series_title)
+                        .bind(video_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map(|r| tracing::debug!(
+                            "Propagated preferred audio language {} to {} other episode(s) of {}",
+                            lang,
+                            r.rows_affected(),
+                            series_title
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = outcome {
+            tracing::error!(
+                "audio preference update failed for video {}: {}",
+                video_id,
+                e
+            );
+            return body_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "success": false, "error": "Internal server error" }),
+            );
+        }
+        if let Err(e) = tx.commit().await {
+            tracing::error!(
+                "Audio preference commit failed for video {}: {}",
+                video_id,
+                e
+            );
+            return body_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "success": false, "error": "Internal server error" }),
+            );
+        }
     }
     body_json(
         StatusCode::OK,
@@ -656,7 +756,11 @@ pub async fn select_subtitle(
     Query(q): Query<Q>,
     body: Bytes,
 ) -> Response {
-    let Some(video_id) = qf64(&q, "videoId").map(|v| v as i64) else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return body_json(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "videoId required" }),
@@ -677,23 +781,22 @@ pub async fn select_subtitle(
             );
         }
     }
-    let parsed: Option<Value> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
+    // Java uses `readTree(body)` directly: invalid/empty JSON throws and the
+    // catch returns a 500 JSON error instead of accepting a default index.
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("select-subtitle invalid JSON body: {}", e);
+            return body_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "success": false, "error": "Internal server error" }),
+            );
+        }
     };
-    let index = parsed
-        .as_ref()
-        .and_then(|v| v.get("index"))
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let index = parsed.get("index").and_then(jackson_as_i64).unwrap_or(-1);
     let mut payload = Map::new();
     payload.insert("index".to_string(), json!(index));
-    if let Some(id) = parsed
-        .as_ref()
-        .and_then(|v| v.get("id"))
-        .filter(|v| !v.is_null())
-    {
+    if let Some(id) = parsed.get("id").filter(|v| !v.is_null()) {
         let id_str = match id {
             Value::String(s) => s.clone(),
             other => other.to_string(),
@@ -716,7 +819,11 @@ pub async fn select_audio(
     Query(q): Query<Q>,
     body: Bytes,
 ) -> Response {
-    let Some(video_id) = qf64(&q, "videoId").map(|v| v as i64) else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return body_json(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "videoId required" }),
@@ -737,16 +844,17 @@ pub async fn select_audio(
             );
         }
     }
-    let parsed: Option<Value> = if body.is_empty() {
-        None
-    } else {
-        serde_json::from_slice(&body).ok()
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("select-audio invalid JSON body: {}", e);
+            return body_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "success": false, "error": "Internal server error" }),
+            );
+        }
     };
-    let index = parsed
-        .as_ref()
-        .and_then(|v| v.get("index"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let index = parsed.get("index").and_then(jackson_as_i64).unwrap_or(0);
     if let Some(pid) = command_profile(&state, &ctx).await {
         state
             .video_ctrl
@@ -758,7 +866,11 @@ pub async fn select_audio(
 
 /// `GET /api/video/playback/subtitle-tracks?videoId=`
 pub async fn get_subtitle_tracks(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let Some(video_id) = qf64(&q, "videoId").map(|v| v as i64) else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return body_json(
             StatusCode::OK,
             json!({ "tracks": [], "activeTrackId": null }),
@@ -799,7 +911,11 @@ pub async fn get_subtitle_tracks(State(state): State<AppState>, Query(q): Query<
 
 /// `GET /api/video/playback/audio-tracks?videoId=`
 pub async fn get_audio_tracks(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let Some(video_id) = qf64(&q, "videoId").map(|v| v as i64) else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return body_json(
             StatusCode::OK,
             json!({ "activeTrackId": null, "tracks": [] }),

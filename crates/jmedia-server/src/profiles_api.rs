@@ -126,8 +126,8 @@ pub async fn create_profile(
         Err(e) => {
             tracing::error!("create profile failed: {}", e);
             text(
-                StatusCode::CONFLICT,
-                format!("Profile with name {name} already exists."),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create profile.",
             )
         }
     }
@@ -138,7 +138,11 @@ pub async fn switch_profile(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let profile = match load_owned_profile(&state, &ctx, id).await {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -239,34 +243,21 @@ pub async fn delete_profile(
     }
     // ProfileMusicDataService.reassignProfileData: move playlists/history to another
     // profile of the same user (normally the main profile), drop the old state.
-    if let Ok(profiles) = repo::list_profiles_by_user(&state.settings, ctx.user_id).await {
-        if let Some(other) = profiles.into_iter().find(|p| p.id != profile.id) {
-            if let Err(e) = jmedia_db::playback_repo::reassign_profile_data(
-                &state.music_db,
-                profile.id,
-                other.id,
-            )
-            .await
-            {
-                tracing::error!(
-                    "delete profile {}: music data reassignment failed: {}",
-                    profile.id,
-                    e
-                );
-                return text(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to delete profile.",
-                );
-            }
-        } else if let Err(e) =
-            jmedia_db::playback_repo::delete_profile_music_data(&state.music_db, profile.id).await
-        {
-            tracing::error!(
-                "delete profile {}: music data cleanup failed: {}",
-                profile.id,
-                e
-            );
-        }
+    if let Ok(profiles) = repo::list_profiles_by_user(&state.settings, ctx.user_id).await
+        && let Some(other) = profiles.into_iter().find(|p| p.id != profile.id)
+        && let Err(e) =
+            jmedia_db::playback_repo::reassign_profile_data(&state.music_db, profile.id, other.id)
+                .await
+    {
+        tracing::error!(
+            "delete profile {}: music data reassignment failed: {}",
+            profile.id,
+            e
+        );
+        return text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to delete profile.",
+        );
     }
     match repo::delete_profile(&state.settings, profile.id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -286,11 +277,26 @@ pub async fn hide_playlist(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(playlist_id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let Ok(Some(profile)) = settings_repo::get_active_profile(&state.settings, ctx.user_id).await
     else {
         return text(StatusCode::NOT_FOUND, "Profile not found.");
     };
+    match jmedia_db::music_repo::find_playlist(&state.music_db, playlist_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return text(StatusCode::NOT_FOUND, "Playlist not found."),
+        Err(e) => {
+            tracing::error!("hide playlist lookup failed for {}: {}", playlist_id, e);
+            return text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to hide playlist.",
+            );
+        }
+    }
     match repo::set_playlist_hidden(&state.settings, profile.id, playlist_id, true).await {
         Ok(true) => ok("Playlist hidden"),
         Ok(false) => text(StatusCode::NOT_FOUND, "Profile not found."),

@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use jmedia_core::playback::{DjSettings, RepeatMode, ShuffleMode};
 use jmedia_db::settings_repo;
 use serde::de::DeserializeOwned;
+use tracing::warn;
 
 use crate::AppState;
 use crate::http::{err, ok};
@@ -48,15 +49,19 @@ pub(crate) fn controller_error(message: String) -> Response {
 }
 
 /// Parse an optional JSON request body regardless of the request Content-Type.
-pub(crate) fn parse_optional_json<T: DeserializeOwned>(body: &Bytes) -> Option<T> {
+/// Empty or JSON `null` bodies mean "no body"; malformed JSON is a JAX-RS-style
+/// 400 rejection instead of being silently ignored.
+pub(crate) fn parse_optional_json<T: DeserializeOwned>(
+    body: &Bytes,
+) -> Result<Option<T>, Response> {
     if body.is_empty() {
-        return None;
+        return Ok(None);
     }
-    match serde_json::from_slice::<T>(body) {
-        Ok(v) => Some(v),
+    match serde_json::from_slice::<Option<T>>(body) {
+        Ok(v) => Ok(v),
         Err(e) => {
-            tracing::debug!("Optional JSON body ignored (parse error): {}", e);
-            None
+            warn!("Rejected invalid JSON request body: {}", e);
+            Err(err(StatusCode::BAD_REQUEST, "Invalid request body"))
         }
     }
 }
@@ -71,6 +76,7 @@ pub(crate) struct PlaybackNextRequest {
 pub async fn get_current_song(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -86,6 +92,7 @@ pub async fn get_current_song(
 pub async fn get_previous_song(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -101,6 +108,7 @@ pub async fn get_previous_song(
 pub async fn get_next_song(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -116,6 +124,7 @@ pub async fn get_next_song(
 pub async fn get_state(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -131,6 +140,7 @@ pub async fn get_state(
 pub async fn toggle_play(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -146,6 +156,7 @@ pub async fn toggle_play(
 pub async fn play(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -161,6 +172,7 @@ pub async fn play(
 pub async fn pause(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -176,14 +188,18 @@ pub async fn pause(
 pub async fn next(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     body: Bytes,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
     };
-    let ended_song_id =
-        parse_optional_json::<PlaybackNextRequest>(&body).and_then(|r| r.ended_song_id);
+    let request = match parse_optional_json::<PlaybackNextRequest>(&body) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let ended_song_id = request.and_then(|r| r.ended_song_id);
     match state.music.next(pid, ended_song_id).await {
         Ok(()) => ok("Skipped to next song"),
         Err(e) => controller_error(e),
@@ -194,6 +210,7 @@ pub async fn next(
 pub async fn previous(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -209,6 +226,7 @@ pub async fn previous(
 pub async fn transition_started(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -240,6 +258,7 @@ pub async fn select(
 pub async fn toggle_shuffle(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -299,6 +318,7 @@ pub async fn set_repeat(
 pub async fn toggle_dj_mode(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -314,8 +334,9 @@ pub async fn toggle_dj_mode(
 pub async fn set_dj_mode(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
-    Path((_profile_id, active)): Path<(i64, bool)>,
+    Path((_profile_id, active)): Path<(i64, String)>,
 ) -> Response {
+    let active = active.eq_ignore_ascii_case("true");
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
@@ -330,6 +351,7 @@ pub async fn set_dj_mode(
 pub async fn get_dj_settings(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -345,13 +367,18 @@ pub async fn get_dj_settings(
 pub async fn save_dj_settings(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
     body: Bytes,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
     };
-    let Some(dto) = parse_optional_json::<DjSettings>(&body) else {
+    let dto = match parse_optional_json::<DjSettings>(&body) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(dto) = dto else {
         return ok("DJ Mode settings updated");
     };
     match state.music.dj_settings_save(pid, dto).await {
@@ -364,6 +391,7 @@ pub async fn save_dj_settings(
 pub async fn toggle_repeat(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -381,6 +409,7 @@ pub async fn set_volume(
     Extension(ctx): Extension<AuthContext>,
     Path((_profile_id, level)): Path<(i64, f64)>,
 ) -> Response {
+    let level = f64::from(level as f32);
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
         Err(resp) => return resp,
@@ -411,6 +440,7 @@ pub async fn set_position(
 pub async fn get_crossfade(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -435,5 +465,27 @@ pub async fn set_crossfade(
     match state.music.crossfade_set(pid, seconds).await {
         Ok(()) => ok(format!("Crossfade set to {seconds} seconds")),
         Err(e) => controller_error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_json_accepts_empty_and_null_but_rejects_malformed() {
+        assert!(
+            parse_optional_json::<PlaybackNextRequest>(&Bytes::new())
+                .expect("empty body is allowed")
+                .is_none()
+        );
+        assert!(
+            parse_optional_json::<PlaybackNextRequest>(&Bytes::from_static(b"null"))
+                .expect("JSON null is allowed")
+                .is_none()
+        );
+        let rejected = parse_optional_json::<PlaybackNextRequest>(&Bytes::from_static(b"{"))
+            .expect_err("malformed JSON must be rejected");
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     }
 }

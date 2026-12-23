@@ -26,10 +26,13 @@ fn qstr(q: &Q, key: &str, default: &str) -> String {
     q.get(key).cloned().unwrap_or_else(|| default.to_string())
 }
 
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+macro_rules! qi64 {
+    ($q:expr, $key:expr, $default:expr) => {{
+        match crate::http::query_int($q, $key) {
+            Ok(value) => value.unwrap_or($default),
+            Err(resp) => return resp,
+        }
+    }};
 }
 
 fn html(body: String) -> Response {
@@ -467,6 +470,7 @@ pub async fn ui_queue_remove(
 pub async fn ui_queue_clear(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    Path(_profile_id): Path<i64>,
 ) -> Response {
     let pid = match active_profile_id(&state, &ctx).await {
         Ok(pid) => pid,
@@ -487,8 +491,8 @@ pub async fn get_queue_fragment(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     match queue_fragments_page(&state, profile_id, page, limit, &search).await {
         Ok(v) => Json(v).into_response(),
@@ -502,8 +506,8 @@ pub async fn get_mobile_queue_fragment(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     match queue_fragments_page(&state, profile_id, page, limit, &search).await {
         Ok(v) => {
@@ -524,8 +528,8 @@ pub async fn get_more_mobile_queue(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 2).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     let data = match state
         .music
@@ -609,8 +613,8 @@ pub async fn playlist_view(
     Path((profile_id, id)): Path<(i64, i64)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -669,8 +673,8 @@ pub async fn get_tbody(
     Path((profile_id, id)): Path<(i64, i64)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -724,8 +728,8 @@ pub async fn get_more_tbody(
     Path((profile_id, id)): Path<(i64, i64)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 2);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -791,8 +795,8 @@ pub async fn get_mobile_tbody(
     Path((profile_id, id)): Path<(i64, i64)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -842,8 +846,8 @@ pub async fn get_more_mobile_songs(
     Path((profile_id, id)): Path<(i64, i64)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 2);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -939,8 +943,8 @@ pub async fn songs_fragment(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -1004,8 +1008,8 @@ pub async fn history_fragment(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     let (history, total) = history_with_index(&state, profile_id, page, limit, &search).await;
     let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
@@ -1032,8 +1036,8 @@ pub async fn mobile_history_fragment(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 1).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     let (history, total) = history_with_index(&state, profile_id, page, limit, &search).await;
     let total_pages = ((total as f64) / (limit as f64)).ceil() as i64;
@@ -1062,8 +1066,8 @@ pub async fn mobile_history_more(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2).max(1);
-    let limit = qi64(&q, "limit", 20).max(1);
+    let page = qi64!(&q, "page", 2).max(1);
+    let limit = qi64!(&q, "limit", 20).max(1);
     let search = qstr(&q, "search", "");
     let (history, total) = history_with_index(&state, profile_id, page, limit, &search).await;
     if history.is_empty() {
@@ -1176,15 +1180,11 @@ pub async fn rebuild_genres(State(state): State<AppState>) -> Response {
 // ---------------------------------------------------------------- detail pages
 
 fn similar_songs_for(all: &[SongRow], source: &SongRow, limit: usize) -> Vec<Value> {
-    let genre = source.genre.as_deref().unwrap_or("").trim().to_string();
-    if genre.is_empty() {
+    let genre = source.genre.as_deref().unwrap_or("");
+    if genre.trim().is_empty() {
         return Vec::new();
     }
-    let tokens: Vec<String> = genre
-        .to_lowercase()
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
+    let tokens = crate::http::java_split_whitespace(&genre.to_lowercase());
     let bpm = source.bpm;
     let tolerance = 10i64;
     all.iter()
@@ -1588,8 +1588,8 @@ pub async fn mobile_albums(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "album");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -1627,8 +1627,8 @@ pub async fn mobile_albums_more(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2);
-    let limit = qi64(&q, "limit", 12);
+    let page = qi64!(&q, "page", 2);
+    let limit = qi64!(&q, "limit", 12);
     let search = qstr(&q, "search", "");
     let sort_by = qstr(&q, "sortBy", "album");
     let sort_dir = qstr(&q, "sortDirection", "asc");
@@ -1669,8 +1669,8 @@ pub async fn mobile_genres(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 20);
     let search = qstr(&q, "search", "");
     match music_repo::paginated_genres(&state.music_db, page, limit, &search).await {
         Ok((rows, total)) => {
@@ -1695,8 +1695,8 @@ pub async fn mobile_genres_more(
     Path(profile_id): Path<i64>,
     Query(q): Query<Q>,
 ) -> Response {
-    let page = qi64(&q, "page", 2);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", 2);
+    let limit = qi64!(&q, "limit", 20);
     let search = qstr(&q, "search", "");
     match music_repo::paginated_genres(&state.music_db, page, limit, &search).await {
         Ok((rows, total)) => {
@@ -1824,8 +1824,8 @@ pub async fn genre_family(
     Query(q): Query<Q>,
 ) -> Response {
     let group = qstr(&q, "group", "");
-    let page = qi64(&q, "page", 1);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", 1);
+    let limit = qi64!(&q, "limit", 20);
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
     let not_found = || {
@@ -1888,8 +1888,8 @@ pub async fn mobile_genre_group_songs_more(
     Query(q): Query<Q>,
 ) -> Response {
     let group = qstr(&q, "group", "");
-    let page = qi64(&q, "page", 2);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", 2);
+    let limit = qi64!(&q, "limit", 20);
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
     render_genre_family_songs(&state, profile_id, &group, page, limit, &sort_by, &sort_dir).await
@@ -1897,8 +1897,8 @@ pub async fn mobile_genre_group_songs_more(
 
 async fn genre_songs_impl(state: AppState, profile_id: i64, q: Q, default_page: i64) -> Response {
     let genre = qstr(&q, "genre", "");
-    let page = qi64(&q, "page", default_page);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", default_page);
+    let limit = qi64!(&q, "limit", 20);
     let sort_by = qstr(&q, "sortBy", "title");
     let sort_dir = qstr(&q, "sortDirection", "asc");
     let key = genre::key(&genre);
@@ -1953,8 +1953,8 @@ async fn mobile_playlists_impl(
     default_page: i64,
     more: bool,
 ) -> Response {
-    let page = qi64(&q, "page", default_page);
-    let limit = qi64(&q, "limit", 20);
+    let page = qi64!(&q, "page", default_page);
+    let limit = qi64!(&q, "limit", 20);
     let search = qstr(&q, "search", "");
     let profile = match settings_repo::get_active_profile(&state.settings, ctx.user_id).await {
         Ok(Some(p)) => p,
@@ -2040,8 +2040,8 @@ pub async fn move_in_queue(
         Ok(pid) => pid,
         Err(resp) => return resp,
     };
-    let from = qi64(&q, "from", 0) as i32;
-    let to = qi64(&q, "to", 0) as i32;
+    let from = qi64!(&q, "from", 0) as i32;
+    let to = qi64!(&q, "to", 0) as i32;
     match state.music.queue_move(pid, from, to).await {
         Ok(()) => html("{\"success\":true}".to_string()),
         Err(e) => html(format!("{{\"success\":false,\"error\":{}}}", json!(e))),

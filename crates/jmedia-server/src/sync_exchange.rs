@@ -548,7 +548,7 @@ pub(crate) async fn apply_video_from_sync(
             fields.imdb_id = Some(v.clone());
         }
         if let Some(v) = &remote.tmdb_id
-            && let Ok(parsed) = v.trim().parse::<i32>()
+            && let Ok(parsed) = v.parse::<i32>()
         {
             fields.tmdb_id = Some(parsed as i64);
         }

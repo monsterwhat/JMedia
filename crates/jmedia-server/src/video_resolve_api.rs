@@ -502,14 +502,32 @@ async fn resolve(
     Ok(raw_json(Value::Object(node)))
 }
 
+/// JAX-RS converts `@QueryParam Integer` before the handler runs and answers
+/// 404 when the value is not a valid 32-bit integer.
+fn query_int(q: &Q, name: &str) -> Result<Option<i64>, Response> {
+    match q.get(name) {
+        None => Ok(None),
+        Some(raw) => match raw.parse::<i32>() {
+            Ok(value) => Ok(Some(value as i64)),
+            Err(_) => Err(StatusCode::NOT_FOUND.into_response()),
+        },
+    }
+}
+
 /// `GET /api/video/resolve/{token}?season=&episode=&type=`
 pub async fn resolve_auto(
     State(state): State<AppState>,
     Path(token): Path<String>,
     Query(q): Query<Q>,
 ) -> Response {
-    let season = q.get("season").and_then(|v| v.trim().parse::<i64>().ok());
-    let episode = q.get("episode").and_then(|v| v.trim().parse::<i64>().ok());
+    let season = match query_int(&q, "season") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let episode = match query_int(&q, "episode") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let media_type = q.get("type").map(String::as_str);
     match resolve(&state, None, &token, season, episode, media_type).await {
         Ok(resp) => resp,
@@ -526,8 +544,14 @@ pub async fn resolve_typed(
     Path((kind, token)): Path<(String, String)>,
     Query(q): Query<Q>,
 ) -> Response {
-    let season = q.get("season").and_then(|v| v.trim().parse::<i64>().ok());
-    let episode = q.get("episode").and_then(|v| v.trim().parse::<i64>().ok());
+    let season = match query_int(&q, "season") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let episode = match query_int(&q, "episode") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let media_type = q.get("type").map(String::as_str);
     match resolve(&state, Some(&kind), &token, season, episode, media_type).await {
         Ok(resp) => resp,

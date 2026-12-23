@@ -51,17 +51,18 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 fn truthy(value: Option<&str>) -> bool {
-    matches!(
-        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("true") | Some("1")
-    )
+    // JAX-RS Boolean conversion is case-insensitive `true` only.
+    value.is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
-fn user_id_from_headers(headers: &HeaderMap) -> Option<i64> {
-    headers
-        .get("x-user-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<i64>().ok())
+fn user_id_from_headers(headers: &HeaderMap) -> Result<Option<i64>, Response> {
+    match headers.get("x-user-id") {
+        None => Ok(None),
+        Some(value) => match value.to_str().ok().and_then(|v| v.parse::<i64>().ok()) {
+            Some(id) => Ok(Some(id)),
+            None => Err(StatusCode::NOT_FOUND.into_response()),
+        },
+    }
 }
 
 async fn library_path(state: &AppState) -> Option<String> {
@@ -306,7 +307,10 @@ pub async fn get_subtitle_tracks(
     headers: HeaderMap,
     Query(q): Query<Q>,
 ) -> Response {
-    let user_id = user_id_from_headers(&headers);
+    let user_id = match user_id_from_headers(&headers) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let refresh = truthy(q.get("refresh").map(String::as_str));
     let video = match video_repo::find_video(&state.video_db, video_id).await {
         Ok(v) => v,
@@ -469,7 +473,10 @@ pub async fn add_local(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = user_id_from_headers(&headers);
+    let user_id = match user_id_from_headers(&headers) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let Ok(Some(video)) = video_repo::find_video(&state.video_db, video_id).await else {
         return plain(StatusCode::NOT_FOUND, "Video not found");
     };
@@ -620,7 +627,10 @@ pub async fn upload_subtitle(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = user_id_from_headers(&headers);
+    let user_id = match user_id_from_headers(&headers) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let Ok(Some(video)) = video_repo::find_video(&state.video_db, video_id).await else {
         return plain(StatusCode::NOT_FOUND, "Video not found");
     };
@@ -933,15 +943,14 @@ pub async fn stream_subtitle(
             );
         }
     };
-    let requested_offset = q
-        .get("start")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0)
-        .max(0.0);
-    let correction = q
-        .get("correction")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
+    let requested_offset = match crate::http::query_double(&q, "start") {
+        Ok(value) => value.unwrap_or(0.0).max(0.0),
+        Err(resp) => return resp,
+    };
+    let correction = match crate::http::query_double(&q, "correction") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
+    };
     let exact_param = q.get("exact").map(String::as_str).unwrap_or("");
     let exact_offset = exact_param.eq_ignore_ascii_case("true") || exact_param == "1";
     let offset = if exact_offset {
@@ -1174,10 +1183,10 @@ pub async fn stream_raw_subtitle(
             );
         }
     };
-    let correction = q
-        .get("correction")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
+    let correction = match crate::http::query_double(&q, "correction") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
+    };
     let format = track.format.clone().unwrap_or_default().to_lowercase();
     if format != "ass" && format != "ssa" {
         return plain(
@@ -1461,6 +1470,10 @@ pub async fn generate_subtitle(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let audio_track_index = match crate::http::query_int(&q, "audioTrack") {
+        Ok(value) => value.unwrap_or(-1) as i32,
+        Err(resp) => return resp,
+    };
     let video = match video_repo::find_video(&state.video_db, video_id).await {
         Ok(Some(video)) => video,
         Ok(None) => return plain(StatusCode::NOT_FOUND, "Video not found"),
@@ -1482,10 +1495,6 @@ pub async fn generate_subtitle(
         .get("language")
         .cloned()
         .unwrap_or_else(|| "en".to_string());
-    let audio_track_index = q
-        .get("audioTrack")
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(-1);
     state
         .parakeet
         .spawn_generate(video, language, audio_track_index);
@@ -1526,6 +1535,10 @@ pub async fn translate_subtitle(
     AxPath(video_id): AxPath<i64>,
     Query(q): Query<Q>,
 ) -> Response {
+    let track_id = match crate::http::query_long(&q, "trackId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let video = match video_repo::find_video(&state.video_db, video_id).await {
         Ok(Some(video)) => video,
         Ok(None) => return plain(StatusCode::NOT_FOUND, "Video not found"),
@@ -1537,7 +1550,6 @@ pub async fn translate_subtitle(
             );
         }
     };
-    let track_id = q.get("trackId").and_then(|v| v.trim().parse::<i64>().ok());
     let language = q.get("language").cloned().unwrap_or_default();
     if track_id.is_none() || language.trim().is_empty() {
         return plain(StatusCode::BAD_REQUEST, "trackId and language are required");

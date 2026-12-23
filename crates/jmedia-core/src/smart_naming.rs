@@ -1568,7 +1568,7 @@ pub fn resolve_absolute_number(
 }
 
 /// Optional metadata-backed season-length source (Java `SeasonLengthProvider`).
-pub trait SeasonLengthProvider {
+pub trait SeasonLengthProvider: Send + Sync {
     fn get_season_lengths(&self, show_key: &str) -> Option<BTreeMap<i32, i32>>;
 }
 

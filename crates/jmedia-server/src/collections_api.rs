@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use jmedia_core::api::ApiResponse;
@@ -50,16 +50,33 @@ fn is_owner(collection: &MediaCollectionRow, profile_id: Option<i64>) -> bool {
     collection.profile_id.is_some() && profile_id.is_some() && collection.profile_id == profile_id
 }
 
-fn form_i64(form: &HashMap<String, String>, key: &str) -> Option<i64> {
-    form.get(key)
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .and_then(|v| v.parse::<i64>().ok())
+/// JAX-RS `@FormParam Long` conversion: a present-but-unparsable value
+/// answers 404 before the resource method runs.
+fn form_i64(form: &HashMap<String, String>, key: &str) -> Result<Option<i64>, Response> {
+    match form.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
 }
 
+/// JAX-RS `@FormParam int/Integer` conversion (32-bit range).
+fn form_i32(form: &HashMap<String, String>, key: &str) -> Result<Option<i64>, Response> {
+    match form.get(key) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i32>()
+            .map(|v| Some(i64::from(v)))
+            .map_err(|_| StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+/// JAX-RS `@FormParam boolean/Boolean` conversion (`Boolean.valueOf`).
 fn form_bool(form: &HashMap<String, String>, key: &str) -> bool {
     form.get(key)
-        .map(|v| v.trim().eq_ignore_ascii_case("true"))
+        .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
 
@@ -126,8 +143,14 @@ pub async fn get_collection(
 pub async fn create_collection(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let name = form
         .get("name")
@@ -169,8 +192,19 @@ pub async fn update_collection(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
+    let form = parse_form_body(&body);
+    let cover_video_id = match form_i64(&form, "coverVideoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let collection = match video_repo::find_collection(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return err(StatusCode::NOT_FOUND, "Collection not found"),
@@ -183,8 +217,6 @@ pub async fn update_collection(
     if !ctx.is_admin && !is_owner(&collection, profile_id) {
         return err(StatusCode::FORBIDDEN, "Access denied");
     }
-    let form = parse_form_body(&body);
-    let cover_video_id = form_i64(&form, "coverVideoId");
     if cover_video_id.is_some() && !ctx.is_admin {
         return err(StatusCode::FORBIDDEN, "Only admins can change cover image");
     }
@@ -327,8 +359,31 @@ pub async fn add_collection_entry(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
+    let form = parse_form_body(&body);
+    let video_id = match form_i64(&form, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let external_video_id = match form_i64(&form, "externalVideoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let series_id = match form_i64(&form, "seriesId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let order_index = match form_i32(&form, "orderIndex") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
     let collection = match video_repo::find_collection(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return err(StatusCode::NOT_FOUND, "Collection not found"),
@@ -341,11 +396,6 @@ pub async fn add_collection_entry(
     if !ctx.is_admin && !is_owner(&collection, profile_id) {
         return err(StatusCode::FORBIDDEN, "Access denied");
     }
-    let form = parse_form_body(&body);
-    let video_id = form_i64(&form, "videoId");
-    let external_video_id = form_i64(&form, "externalVideoId");
-    let series_id = form_i64(&form, "seriesId");
-    let order_index = form_i64(&form, "orderIndex").unwrap_or(0);
     let notes = form.get("notes").cloned();
     if video_id.is_none() && external_video_id.is_none() && series_id.is_none() {
         return err(
@@ -427,8 +477,19 @@ pub async fn update_collection_entry(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(entry_id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
+    let form = parse_form_body(&body);
+    let order_index = match form_i32(&form, "orderIndex") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let entry = match video_repo::find_collection_entry(&state.video_db, entry_id).await {
         Ok(Some(e)) => e,
         Ok(None) => return err(StatusCode::NOT_FOUND, "Entry not found"),
@@ -451,8 +512,6 @@ pub async fn update_collection_entry(
     if !ctx.is_admin && !owner {
         return err(StatusCode::FORBIDDEN, "Access denied");
     }
-    let form = parse_form_body(&body);
-    let order_index = form_i64(&form, "orderIndex");
     let notes = form.get("notes").cloned();
     match video_repo::update_collection_entry(
         &state.video_db,
@@ -522,8 +581,12 @@ pub async fn reorder_collection_entries(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let collection = match video_repo::find_collection(&state.video_db, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return err(StatusCode::NOT_FOUND, "Collection not found"),
@@ -568,8 +631,19 @@ pub async fn play_collection(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
+    let form = parse_form_body(&body);
+    let requested = match form_i32(&form, "startIndex") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
     let entries = match video_repo::list_collection_entries(&state.video_db, id).await {
         Ok(rows) => rows,
         Err(e) => {
@@ -584,8 +658,6 @@ pub async fn play_collection(
     if video_ids.is_empty() {
         return api_error_200("No videos in collection");
     }
-    let form = parse_form_body(&body);
-    let requested = form_i64(&form, "startIndex").unwrap_or(0);
     let start_index = if requested < 0 || requested as usize >= video_ids.len() {
         0
     } else {
@@ -629,13 +701,31 @@ pub async fn update_collection_progress(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
-    let video_id = form_i64(&form, "videoId");
-    let entry_index = form_i64(&form, "entryIndex").unwrap_or(0);
-    let total_entries = form_i64(&form, "totalEntries").unwrap_or(0);
-    let completed_entries = form_i64(&form, "completedEntries").unwrap_or(0);
+    let video_id = match form_i64(&form, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let entry_index = match form_i32(&form, "entryIndex") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
+    let total_entries = match form_i32(&form, "totalEntries") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
+    let completed_entries = match form_i32(&form, "completedEntries") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
     if let Some(profile_id) = active_profile_id(&state, &ctx).await
         && let Err(e) = video_repo::update_collection_progress(
             &state.video_db,
@@ -709,7 +799,13 @@ pub async fn play_next_entry(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path((collection_id, entry_id)): Path<(i64, i64)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     queue_collection_entry(&state, &ctx, collection_id, entry_id, true).await
 }
 
@@ -718,7 +814,13 @@ pub async fn add_entry_to_queue(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path((collection_id, entry_id)): Path<(i64, i64)>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     queue_collection_entry(&state, &ctx, collection_id, entry_id, false).await
 }
 

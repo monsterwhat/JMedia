@@ -10,16 +10,19 @@ use std::sync::{Arc, Mutex};
 
 use jmedia_core::audio_preferences::{AudioPreferenceTrack, select_best_audio_track_index};
 use jmedia_core::video::{
-    MediaTechInfo, NamingResult, RawNamingHints, detect_names, detect_smart_names,
-    is_discoverable_subtitle_filename, is_sibling_inference_eligible, resolve_absolute_number,
-    sidecar_subtitle_metadata, subtitle_file_matches_video,
+    MediaTechInfo, NamingResult, RawNamingHints, SeasonLengthProvider, clean_show_name,
+    detect_names, detect_smart_names, is_discoverable_subtitle_filename, is_extras_file,
+    is_sibling_inference_eligible, resolve_absolute_number, sidecar_subtitle_metadata,
+    subtitle_file_matches_video,
 };
 use jmedia_db::music_repo::now_local_iso;
 use jmedia_db::scan_state_repo::{self, ScanStateRow};
 use jmedia_db::settings_repo;
-use jmedia_db::video_repo::{self, AudioTrackInput, MediaFileRow, SubtitleTrackInput, VideoRow};
+use jmedia_db::video_repo::{
+    self, AudioTrackInput, MediaFileRow, SeriesRow, SubtitleTrackInput, VideoRow,
+};
+use md5::{Digest, Md5};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tracing::{debug, error, info, warn};
 
@@ -31,6 +34,14 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 
 /// Java `VideoImportService.EXCLUDED_SCAN_DIRS` (path-component names).
 const EXCLUDED_SCAN_DIRS: &[&str] = &["hls", "mp4"];
+
+/// Java `VideoImportService.FEATURETTE_FOLDERS` (`applyContentType`).
+const FEATURETTE_FOLDERS: &[&str] = &[
+    "featurette",
+    "behind the scenes",
+    "behind-the-scenes",
+    "bts",
+];
 
 /// Java `VideoImportService.startScanState(..., 10)` batch size.
 const SCAN_STATE_BATCH_SIZE: i64 = 10;
@@ -206,7 +217,7 @@ impl ScanProgress {
         json!({
             "total": total,
             "current": current,
-            "status": if running { "scanning" } else if total > 0 && current >= total { "completed" } else { "idle" },
+            "status": if running { "RUNNING" } else { "IDLE" },
             "isRunning": running,
         })
     }
@@ -309,21 +320,40 @@ async fn file_size_and_mtime(path: &Path) -> Option<(i64, i64)> {
     Some((size, mtime))
 }
 
-/// Fast fingerprint: SHA-256 over size + first 64 KiB + last 64 KiB of the file.
+/// Java `MediaAnalysisService.generateFingerprint`: MD5 over the size as an
+/// 8-byte big-endian long, the first 1 MiB and, when the file is larger than
+/// 1 MiB, the last 1 MiB.
 async fn fingerprint(path: PathBuf, size: i64) -> Option<String> {
-    tokio::task::spawn_blocking(move || {
-        let mut file = std::fs::File::open(&path).ok()?;
-        let mut hasher = Sha256::new();
-        hasher.update(size.to_le_bytes());
-        let mut buf = vec![0u8; 64 * 1024];
-        let n = file.read(&mut buf).ok()?;
-        hasher.update(&buf[..n]);
-        if size > 64 * 1024 {
-            let start = (size as u64).saturating_sub(64 * 1024);
-            file.seek(SeekFrom::Start(start)).ok()?;
-            let mut tail = vec![0u8; 64 * 1024];
-            let n = file.read(&mut tail).ok()?;
-            hasher.update(&tail[..n]);
+    fn read_prefix(file: &mut std::fs::File, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut total = 0usize;
+        while total < buffer.len() {
+            match file.read(&mut buffer[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(total)
+    }
+
+    let display_path = path.clone();
+    let result = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        const BUFFER_LEN: usize = 1024 * 1024;
+        let mut file = std::fs::File::open(&path)?;
+        let mut hasher = Md5::new();
+        hasher.update(size.to_be_bytes());
+        let mut buf = vec![0u8; BUFFER_LEN];
+        let n = read_prefix(&mut file, &mut buf)?;
+        if n > 0 {
+            hasher.update(&buf[..n]);
+        }
+        if size > BUFFER_LEN as i64 {
+            file.seek(SeekFrom::Start((size as u64) - BUFFER_LEN as u64))?;
+            let n = read_prefix(&mut file, &mut buf)?;
+            if n > 0 {
+                hasher.update(&buf[..n]);
+            }
         }
         let digest = hasher.finalize();
         let mut hex = String::with_capacity(digest.len() * 2);
@@ -331,11 +361,28 @@ async fn fingerprint(path: PathBuf, size: i64) -> Option<String> {
             use std::fmt::Write;
             let _ = write!(hex, "{b:02x}");
         }
-        Some(hex)
+        Ok(hex)
     })
-    .await
-    .ok()
-    .flatten()
+    .await;
+    match result {
+        Ok(Ok(hash)) => Some(hash),
+        Ok(Err(e)) => {
+            warn!(
+                "Could not generate fingerprint for {}: {}",
+                display_path.display(),
+                e
+            );
+            None
+        }
+        Err(e) => {
+            warn!(
+                "Could not generate fingerprint for {}: {}",
+                display_path.display(),
+                e
+            );
+            None
+        }
+    }
 }
 
 fn calculate_display_resolution(resolution: &str) -> String {
@@ -354,10 +401,12 @@ fn calculate_display_resolution(resolution: &str) -> String {
 }
 
 fn container_from_filename(filename: &str) -> String {
-    filename
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_lowercase())
-        .unwrap_or_else(|| "mp4".to_string())
+    // Java `UnifiedVideoEntityCreationService.extractContainer`: only accept
+    // a dot with at least one character on both sides; otherwise "mp4".
+    match filename.rfind('.') {
+        Some(idx) if idx > 0 && idx + 1 < filename.len() => filename[idx + 1..].to_lowercase(),
+        _ => "mp4".to_string(),
+    }
 }
 
 fn apply_probe_to_media_file(mf: &mut MediaFileRow, info: &probe::ProbeInfo) {
@@ -409,6 +458,106 @@ fn apply_technical_fields(video: &mut VideoRow, mf: &MediaFileRow, filename: &st
         .unwrap_or(0.0);
 }
 
+/// Java `UnifiedVideoEntityCreationService.extractSeasonFromSeasonName`:
+/// fallback season extraction from a custom season folder name such as
+/// "Libro 1 Agua" or "Season 2". Returns `None` when no pattern matches.
+fn extract_season_from_season_name(season_name: &str) -> Option<i32> {
+    if season_name.is_empty() {
+        return None;
+    }
+    const KEYWORDS: &[&str] = &[
+        "season",
+        "libro",
+        "temporada",
+        "book",
+        "volume",
+        "chapter",
+        "episode",
+        "arco",
+        "saga",
+        "tome",
+        "series",
+        "s",
+    ];
+    let lower = season_name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for start in 0..bytes.len() {
+        for keyword in KEYWORDS {
+            let kw = keyword.as_bytes();
+            if !bytes[start..].starts_with(kw) {
+                continue;
+            }
+            let mut i = start + kw.len();
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && matches!(bytes[i], b'-' | b'_' | b'.' | b' ') {
+                i += 1;
+            }
+            let mut digits = String::new();
+            while i < bytes.len() && bytes[i].is_ascii_digit() && digits.len() < 3 {
+                digits.push(bytes[i] as char);
+                i += 1;
+            }
+            if !digits.is_empty()
+                && let Ok(value) = digits.parse::<i32>()
+            {
+                return Some(value);
+            }
+        }
+    }
+
+    // Second Java pattern: `^(\d{1,3})\s*[-–—]` (bare number at the start).
+    let original = season_name.as_bytes();
+    let mut i = 0;
+    let mut digits = String::new();
+    while i < original.len() && original[i].is_ascii_digit() && digits.len() < 3 {
+        digits.push(original[i] as char);
+        i += 1;
+    }
+    if digits.is_empty() {
+        return None;
+    }
+    while i < original.len() && original[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let rest = &original[i..];
+    let is_dash = rest.starts_with(b"-")
+        || rest.starts_with("\u{2013}".as_bytes())
+        || rest.starts_with("\u{2014}".as_bytes());
+    if is_dash {
+        digits.parse::<i32>().ok()
+    } else {
+        None
+    }
+}
+
+/// Java `VideoImportService.applyContentType`: folder/metadata-driven content
+/// type cleanup and season-number normalization after entity creation.
+fn apply_content_type(video: &mut VideoRow) {
+    if video.content_type.is_none() {
+        video.content_type = Some("episode".to_string());
+    }
+    if let Some(folder) = video.folder.as_deref() {
+        let folder_lower = folder.trim().to_lowercase();
+        if FEATURETTE_FOLDERS.contains(&folder_lower.as_str()) {
+            video.content_type = Some("featurette".to_string());
+        }
+    }
+    let content_type = video.content_type.clone().unwrap_or_default();
+    if content_type.eq_ignore_ascii_case("movie")
+        && video.season_number.is_some()
+        && video.folder.is_none()
+    {
+        video.season_number = None;
+    }
+    if (content_type.eq_ignore_ascii_case("extra") || content_type.eq_ignore_ascii_case("special"))
+        && video.season_number.is_none()
+    {
+        video.season_number = Some(0);
+    }
+}
+
 fn fallback_episode_title(video: &VideoRow) -> String {
     let show = video.series_title.as_deref().unwrap_or("Unknown");
     let season_label = match video.season_number {
@@ -429,10 +578,8 @@ fn fallback_episode_title(video: &VideoRow) -> String {
 /// assignments, honouring the manual-edit flags).
 fn apply_naming(video: &mut VideoRow, naming: &NamingResult) {
     video.video_type = Some(naming.media_type.clone());
-    if !video.title_manually_edited
-        && let Some(title) = naming.title.clone()
-    {
-        video.title = Some(title);
+    if !video.title_manually_edited {
+        video.title = naming.title.clone();
     }
     if !video.series_title_manually_edited {
         video.series_title = naming.show_name.clone();
@@ -445,8 +592,45 @@ fn apply_naming(video: &mut VideoRow, naming: &NamingResult) {
         video.episode_number = naming.episode.map(|e| e as i64);
     }
     video.folder = naming.folder.clone();
+
+    if naming.media_type.eq_ignore_ascii_case("episode")
+        && let Some(title) = naming.title.clone()
+    {
+        video.episode_title = Some(title);
+    }
+
+    // Java checks the content type that existed BEFORE assigning the naming
+    // result's contentType below. Preserve that ordering so the fallback matches.
+    if !video.season_manually_edited
+        && video.season_number.is_none()
+        && let Some(season_name) = video.season_name.as_deref().filter(|s| !s.is_empty())
+    {
+        let blocked = video
+            .content_type
+            .as_deref()
+            .map(|c| {
+                c.eq_ignore_ascii_case("extra")
+                    || c.eq_ignore_ascii_case("featurette")
+                    || c.eq_ignore_ascii_case("behind_the_scenes")
+            })
+            .unwrap_or(false);
+        if !blocked && let Some(season) = extract_season_from_season_name(season_name) {
+            video.season_number = Some(i64::from(season));
+        }
+    }
+
     video.release_year = naming.year.map(|y| y as i64);
     video.confidence_score = naming.confidence;
+
+    if naming.media_type.eq_ignore_ascii_case("episode")
+        && video.title.is_none()
+        && !video.title_manually_edited
+    {
+        video.title = Some(fallback_episode_title(video));
+    }
+
+    // Java assigns contentType after technical/naming fallbacks and before
+    // applyContentType runs in the caller.
     video.content_type = Some(
         naming
             .content_type
@@ -454,33 +638,87 @@ fn apply_naming(video: &mut VideoRow, naming: &NamingResult) {
             .unwrap_or_else(|| "episode".to_string()),
     );
     video.season_suffix = naming.season_suffix.clone();
-    if naming.media_type == "episode" {
-        if let Some(title) = naming.title.clone() {
-            video.episode_title = Some(title);
+}
+
+async fn apply_provider_hints(
+    pool: &SqlitePool,
+    series: &mut SeriesRow,
+    naming: &NamingResult,
+) -> Result<bool, sqlx::Error> {
+    let mut changed = false;
+    if let Some(tmdb_id) = naming.provider_tmdb_id {
+        let tmdb_id = i64::from(tmdb_id);
+        if series.tmdb_id != Some(tmdb_id) {
+            series.tmdb_id = Some(tmdb_id);
+            changed = true;
         }
-        if !video.title_manually_edited && video.title.is_none() {
-            video.title = Some(fallback_episode_title(video));
-        }
-    } else {
-        if !video.title_manually_edited && video.title.is_none() {
-            video.title = video.filename.clone();
-        }
-        video.content_type = naming.content_type.clone().or(Some("movie".to_string()));
-        video.season_suffix = naming.season_suffix.clone();
     }
+    if let Some(imdb_id) = naming.provider_imdb_id.as_deref() {
+        let differs = series
+            .imdb_id
+            .as_deref()
+            .map(|current| !current.eq_ignore_ascii_case(imdb_id))
+            .unwrap_or(true);
+        if differs {
+            series.imdb_id = Some(imdb_id.to_string());
+            changed = true;
+        }
+    }
+    if let Some(tvdb_id) = naming.provider_tvdb_id {
+        let tvdb_id = i64::from(tvdb_id);
+        if series.tvdb_id != Some(tvdb_id) {
+            series.tvdb_id = Some(tvdb_id);
+            changed = true;
+        }
+    }
+    if changed {
+        video_repo::update_series_provider_hints(
+            pool,
+            series.id,
+            series.tmdb_id,
+            series.imdb_id.as_deref(),
+            series.tvdb_id,
+        )
+        .await?;
+        info!(
+            "Pinned series '{}' to provider ids from the folder name: tmdb={:?} imdb={:?} tvdb={:?}",
+            series.title, series.tmdb_id, series.imdb_id, series.tvdb_id
+        );
+    }
+    Ok(changed)
 }
 
 async fn link_series(pool: &SqlitePool, video: &mut VideoRow, naming: &NamingResult) {
     let show = naming.show_name.as_deref().filter(|s| !s.is_empty());
-    if naming.media_type == "episode"
-        && video.season_number.is_some()
-        && let Some(show) = show
+    let standalone_movie = video
+        .video_type
+        .as_deref()
+        .map(|t| t.eq_ignore_ascii_case("movie"))
+        .unwrap_or(false)
+        && video.season_number.is_none();
+    if let Some(show) = show
+        && !standalone_movie
     {
         match video_repo::ensure_series(pool, show, naming.year.map(|y| y as i64)).await {
-            Ok(series) => {
+            Ok(mut series) => {
+                if let Err(e) = apply_provider_hints(pool, &mut series, naming).await {
+                    warn!(
+                        "Video scan: failed to pin provider ids on series '{}': {}",
+                        show, e
+                    );
+                }
                 video.series_id = Some(series.id);
                 if !video.series_title_manually_edited {
                     video.series_title = Some(series.title);
+                }
+                if let Some(tmdb_id) = naming.provider_tmdb_id
+                    && video
+                        .tmdb_id
+                        .as_deref()
+                        .map(|id| id.trim().is_empty())
+                        .unwrap_or(true)
+                {
+                    video.tmdb_id = Some(tmdb_id.to_string());
                 }
             }
             Err(e) => {
@@ -532,6 +770,119 @@ fn media_tech_info(mf: &MediaFileRow) -> MediaTechInfo {
         has_multiple_audio_tracks: mf.has_multiple_audio_tracks,
         has_embedded_subtitles: mf.has_embedded_subtitles,
     }
+}
+
+/// `VideoMetadataService.parseSeasonEpisodeCountsJson` used by the season
+/// length provider. Invalid/gapped entries are ignored (matching Java).
+fn parse_season_counts_json(raw: Option<&str>) -> Option<BTreeMap<i32, i32>> {
+    let raw = raw.filter(|s| !s.trim().is_empty())?;
+    let root: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("[SeasonLengths] Failed to parse season counts JSON: {}", e);
+            return None;
+        }
+    };
+    let obj = root.as_object()?;
+    let mut counts = BTreeMap::new();
+    for (key, value) in obj {
+        let Ok(season) = key.trim().parse::<i32>() else {
+            continue;
+        };
+        let count = match value {
+            Value::Number(n) => n.as_i64().unwrap_or(-1),
+            Value::String(s) => s.trim().parse::<i64>().unwrap_or(-1),
+            _ => -1,
+        };
+        if season > 0 && count > 0 {
+            counts.insert(season, count as i32);
+        }
+    }
+    if counts.is_empty() {
+        None
+    } else {
+        Some(counts)
+    }
+}
+
+/// `MetadataSeasonLengthProvider.parseAndValidateOverride`: seasons contiguous
+/// from 1 with positive counts.
+fn parse_validated_override(raw: &str) -> Option<BTreeMap<i32, i32>> {
+    let counts = parse_season_counts_json(Some(raw))?;
+    let size = counts.len() as i32;
+    for season in 1..=size {
+        if counts.get(&season).copied().unwrap_or(0) <= 0 {
+            warn!(
+                "[SeasonLengths] Override lengths not contiguous from 1: {}",
+                raw
+            );
+            return None;
+        }
+    }
+    Some(counts)
+}
+
+fn select_series_lengths(series: &SeriesRow) -> Option<BTreeMap<i32, i32>> {
+    if series.force_absolute_numbering == Some(true)
+        && let Some(raw) = series
+            .absolute_season_lengths
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+    {
+        if let Some(override_lengths) = parse_validated_override(raw) {
+            return Some(override_lengths);
+        }
+        warn!(
+            "[SeasonLengths] Invalid absoluteSeasonLengths override for '{}', falling through to enriched lengths",
+            series.title
+        );
+    }
+    parse_season_counts_json(series.season_episode_counts.as_deref())
+}
+
+/// Snapshot-backed port of `MetadataSeasonLengthProvider`: cleaned show title
+/// -> immutable per-season episode counts. Loaded once per scan/backfill so
+/// `detect_smart_names` can use the synchronous provider trait.
+#[derive(Default)]
+struct SeriesLengthSnapshot {
+    by_title: HashMap<String, BTreeMap<i32, i32>>,
+}
+
+impl SeasonLengthProvider for SeriesLengthSnapshot {
+    fn get_season_lengths(&self, show_key: &str) -> Option<BTreeMap<i32, i32>> {
+        if show_key.trim().is_empty() {
+            return None;
+        }
+        let cleaned = clean_show_name(show_key);
+        if cleaned.trim().is_empty() {
+            return None;
+        }
+        self.by_title.get(&cleaned).cloned()
+    }
+}
+
+async fn load_series_length_snapshot(pool: &SqlitePool) -> SeriesLengthSnapshot {
+    let all = match video_repo::list_all_series(pool).await {
+        Ok(list) => list,
+        Err(e) => {
+            warn!(
+                "[SeasonLengths] Could not load series for season-length provider: {}",
+                e
+            );
+            return SeriesLengthSnapshot::default();
+        }
+    };
+    let mut by_title = HashMap::new();
+    for series in all {
+        let cleaned = clean_show_name(&series.title);
+        if cleaned.trim().is_empty() {
+            continue;
+        }
+        if let Some(lengths) = select_series_lengths(&series) {
+            by_title.entry(cleaned).or_insert(lengths);
+        }
+    }
+    SeriesLengthSnapshot { by_title }
 }
 
 /// Java `VideoImportService.parseSeasonFolderName`: unambiguous season folder
@@ -785,6 +1136,7 @@ async fn process_file(
     root: &Path,
     abs: &Path,
     force_full: bool,
+    season_lengths: &dyn SeasonLengthProvider,
     summary: &mut ScanSummary,
 ) {
     let file_path_str = abs.to_string_lossy().to_string();
@@ -820,10 +1172,11 @@ async fn process_file(
         }
     };
 
+    // Java `processVideoFile` compares only the stored `lastModified`
+    // (a missing value counts as changed); size is not part of the check.
     if let (Some(mf), Some(_)) = (&existing_mf, &existing_video)
         && !force_full
         && mf.last_modified == mtime
-        && mf.size == size
     {
         summary.skipped += 1;
         return;
@@ -870,7 +1223,7 @@ async fn process_file(
             &filename,
             &rel,
             &RawNamingHints::default(),
-            None,
+            Some(season_lengths),
         ),
         existing_video.as_ref(),
     )
@@ -878,12 +1231,11 @@ async fn process_file(
 
     match existing_video {
         Some(mut video) => {
-            let preserve_metadata = force_full;
-            // Full scan keeps enriched metadata; incremental refresh updates naming/tech only.
-            let _ = preserve_metadata;
+            video.filename = Some(filename.clone());
             apply_naming(&mut video, &naming);
-            link_series(pool, &mut video, &naming).await;
             apply_technical_fields(&mut video, &mf, &filename);
+            link_series(pool, &mut video, &naming).await;
+            apply_content_type(&mut video);
             video.date_modified = Some(now_local_iso());
             if let Err(e) = video_repo::update_video(pool, &video).await {
                 warn!(
@@ -938,8 +1290,9 @@ async fn process_file(
             video.date_modified = video.date_added.clone();
             video.confidence_score = naming.confidence;
             apply_naming(&mut video, &naming);
-            link_series(pool, &mut video, &naming).await;
             apply_technical_fields(&mut video, &mf, &filename);
+            link_series(pool, &mut video, &naming).await;
+            apply_content_type(&mut video);
             if video.enrichment_status.is_none() {
                 video.enrichment_status = Some("NOT_ATTEMPTED".to_string());
             }
@@ -1135,6 +1488,7 @@ async fn execute_scan(
     let mut processed_count: i64 = 0;
     let mut completed: usize = 0;
     let mut cancelled = false;
+    let season_lengths = load_series_length_snapshot(pool).await;
 
     for abs in files_to_process {
         if progress.is_cancelled() {
@@ -1146,7 +1500,15 @@ async fn execute_scan(
             break;
         }
         let failed_before = summary.failed;
-        process_file(pool, library_root, abs, force_full, &mut summary).await;
+        process_file(
+            pool,
+            library_root,
+            abs,
+            force_full,
+            &season_lengths,
+            &mut summary,
+        )
+        .await;
         let succeeded = summary.failed == failed_before;
         if succeeded {
             let path_str = abs.to_string_lossy().to_string();
@@ -1280,7 +1642,16 @@ pub async fn scan_single_file(
         found: 1,
         ..ScanSummary::default()
     };
-    process_file(pool, library_root, file, true, &mut summary).await;
+    let season_lengths = load_series_length_snapshot(pool).await;
+    process_file(
+        pool,
+        library_root,
+        file,
+        true,
+        &season_lengths,
+        &mut summary,
+    )
+    .await;
     if summary.failed == 0 {
         summary
             .discovered_paths
@@ -1376,22 +1747,240 @@ pub async fn reload_video_metadata(
             .map_err(|e| e.to_string())?;
         apply_technical_fields(&mut video, &mf, &filename);
         let tech = media_tech_info(&mf);
+        let snapshot = load_series_length_snapshot(pool).await;
         naming = detect_smart_names(
             Some(&tech),
             &filename,
             &rel,
             &RawNamingHints::default(),
-            None,
+            Some(&snapshot),
         );
     }
     naming = maybe_apply_sibling_inference(&abs, naming, Some(&video)).await;
     apply_naming(&mut video, &naming);
     link_series(pool, &mut video, &naming).await;
+    apply_content_type(&mut video);
     video.date_modified = Some(now_local_iso());
     video_repo::update_video(pool, &video)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+const STEP_RECLASSIFY_EXTRAS: &str = "reclassify-imported-extras";
+const STEP_BACKFILL_ABSOLUTE: &str = "backfill-absolute-numbering";
+
+async fn migration_step_done(pool: &SqlitePool, step: &str) -> bool {
+    match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM migration_state WHERE step_name = ?1")
+        .bind(step)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(count) => count > 0,
+        Err(e) => {
+            debug!(
+                "Migration step check failed for '{}', will run backfill: {}",
+                step, e
+            );
+            false
+        }
+    }
+}
+
+async fn mark_migration_step_done(pool: &SqlitePool, step: &str) {
+    let now = now_local_iso();
+    if let Err(e) = sqlx::query(
+        "INSERT INTO migration_state (step_name, completed_at) VALUES (?1, ?2) \
+         ON CONFLICT(step_name) DO UPDATE SET completed_at = excluded.completed_at",
+    )
+    .bind(step)
+    .bind(&now)
+    .execute(pool)
+    .await
+    {
+        warn!(
+            "Could not record migration step '{}' as done, it will re-run next boot: {}",
+            step, e
+        );
+    }
+}
+
+/// `VideoService.reclassifyExtras`: one-time data backfill for Blu-ray extras
+/// imported before extras-keyword detection existed. Self-terminating and
+/// idempotent (only scans rows still marked as regular episodes).
+pub async fn reclassify_extras(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
+    let candidates: Vec<VideoRow> = video_repo::list_videos_by_type(pool, "episode")
+        .await?
+        .into_iter()
+        .filter(|v| {
+            v.content_type
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("episode"))
+                .unwrap_or(true)
+        })
+        .collect();
+    let total = candidates.len();
+    let mut reclassified = 0usize;
+    for mut video in candidates {
+        let filename = video.filename.clone().unwrap_or_default();
+        if !is_extras_file(&filename) {
+            continue;
+        }
+        video.content_type = Some("extra".to_string());
+        video.episode_number = Some(0);
+        match video_repo::update_video(pool, &video).await {
+            Ok(()) => {
+                reclassified += 1;
+                info!("Reclassified as extra: {} (id={})", filename, video.id);
+            }
+            Err(e) => {
+                warn!(
+                    "Extras reclassification skipped for {} (id={}): {}",
+                    filename, video.id, e
+                );
+            }
+        }
+    }
+    if reclassified > 0 {
+        info!(
+            "Extras backfill: reclassified {} of {} episode rows",
+            reclassified, total
+        );
+    }
+    Ok(reclassified)
+}
+
+/// `VideoService.backfillAbsoluteNumbering`: recompute season-relative numbers
+/// for eligible rows from the current provider-backed naming detection. Manual
+/// season/episode edits and null values are never touched.
+pub async fn backfill_absolute_numbering(
+    pool: &SqlitePool,
+    root_path: Option<&Path>,
+) -> Result<usize, sqlx::Error> {
+    let candidates: Vec<VideoRow> = video_repo::list_videos_by_type(pool, "episode")
+        .await?
+        .into_iter()
+        .filter(|v| {
+            v.content_type
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("episode"))
+                .unwrap_or(true)
+        })
+        .collect();
+    let snapshot = load_series_length_snapshot(pool).await;
+    let mut scanned = 0usize;
+    let mut changed = 0usize;
+    let mut skipped_manual = 0usize;
+    for mut video in candidates {
+        if video.season_number.is_none() || video.episode_number.is_none() {
+            continue;
+        }
+        if video.season_manually_edited || video.episode_manually_edited {
+            scanned += 1;
+            skipped_manual += 1;
+            continue;
+        }
+        scanned += 1;
+        let Some(path_str) = video.path.clone() else {
+            continue;
+        };
+        let Ok(mf) = video_repo::find_media_file_by_path(pool, &path_str).await else {
+            warn!(
+                "Absolute backfill skipped for row id={}: media file lookup failed",
+                video.id
+            );
+            continue;
+        };
+        let Some(mf) = mf else {
+            continue;
+        };
+        let path = PathBuf::from(&path_str);
+        let filename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .or_else(|| video.filename.clone());
+        let Some(filename) = filename else {
+            continue;
+        };
+        let relative = match root_path {
+            Some(root) if path.starts_with(root) => relative_path(root, &path),
+            _ => filename.clone(),
+        };
+        let tech = media_tech_info(&mf);
+        let res = detect_smart_names(
+            Some(&tech),
+            &filename,
+            &relative,
+            &RawNamingHints::default(),
+            Some(&snapshot),
+        );
+        let (Some(new_season), Some(new_episode)) = (res.season, res.episode) else {
+            continue;
+        };
+        let new_season = i64::from(new_season);
+        let new_episode = i64::from(new_episode);
+        if video.season_number == Some(new_season) && video.episode_number == Some(new_episode) {
+            continue;
+        }
+        video.season_number = Some(new_season);
+        video.episode_number = Some(new_episode);
+        match video_repo::update_video(pool, &video).await {
+            Ok(()) => {
+                changed += 1;
+                info!(
+                    "Absolute backfill: remapped {} (id={}) to S{}E{}",
+                    filename, video.id, new_season, new_episode
+                );
+            }
+            Err(e) => {
+                warn!("Absolute backfill skipped for row id={}: {}", video.id, e);
+            }
+        }
+    }
+    info!(
+        "Absolute backfill: scanned {} episode row(s), changed {}, skipped-manual {}",
+        scanned, changed, skipped_manual
+    );
+    Ok(changed)
+}
+
+/// Startup deferred data backfills (`Migrations/DatabaseMigration`):
+/// one-time extras reclassification and absolute-numbering backfill, tracked
+/// in `migration_state` so later boots skip them.
+pub async fn run_startup_backfills(pool: &SqlitePool, root_path: Option<&Path>) {
+    if migration_step_done(pool, STEP_RECLASSIFY_EXTRAS).await {
+        debug!("Extras backfill: already completed, skipping");
+    } else {
+        match reclassify_extras(pool).await {
+            Ok(reclassified) => {
+                if reclassified > 0 {
+                    info!(
+                        "Extras backfill: reclassified {} episode row(s) as extras",
+                        reclassified
+                    );
+                }
+                mark_migration_step_done(pool, STEP_RECLASSIFY_EXTRAS).await;
+            }
+            Err(e) => error!("Extras backfill failed: {}", e),
+        }
+    }
+
+    if migration_step_done(pool, STEP_BACKFILL_ABSOLUTE).await {
+        debug!("Absolute backfill: already completed, skipping");
+    } else {
+        match backfill_absolute_numbering(pool, root_path).await {
+            Ok(remapped) => {
+                if remapped > 0 {
+                    info!(
+                        "Absolute backfill: remapped {} episode row(s) to season-relative numbers",
+                        remapped
+                    );
+                }
+                mark_migration_step_done(pool, STEP_BACKFILL_ABSOLUTE).await;
+            }
+            Err(e) => error!("Absolute backfill failed: {}", e),
+        }
+    }
 }
 
 /// `FFprobeAudioService.LANGUAGE_MAP` (ISO 639-2 -> display name).
@@ -2067,5 +2656,233 @@ mod tests {
         tokio::fs::remove_dir_all(&dir)
             .await
             .expect("remove temp dir");
+    }
+
+    fn test_naming(media_type: &str, show_name: Option<&str>, season: Option<i32>) -> NamingResult {
+        NamingResult {
+            media_type: media_type.to_string(),
+            show_name: show_name.map(str::to_string),
+            title: Some("Title".to_string()),
+            season,
+            episode: Some(1),
+            season_name: None,
+            folder: None,
+            year: Some(2024),
+            confidence: 1.0,
+            reasoning: None,
+            content_type: None,
+            season_suffix: None,
+            detection_method: None,
+            provider_tmdb_id: None,
+            provider_imdb_id: None,
+            provider_tvdb_id: None,
+        }
+    }
+
+    #[test]
+    fn extract_season_from_season_name_matches_java_patterns() {
+        assert_eq!(extract_season_from_season_name("Libro 1 Agua"), Some(1));
+        assert_eq!(extract_season_from_season_name("Season 02"), Some(2));
+        assert_eq!(extract_season_from_season_name("S01"), Some(1));
+        assert_eq!(extract_season_from_season_name("Book 3 - Change"), Some(3));
+        assert_eq!(extract_season_from_season_name("3 - Title"), Some(3));
+        assert_eq!(extract_season_from_season_name("3 \u{2013} Title"), Some(3));
+        assert_eq!(extract_season_from_season_name("no number"), None);
+        assert_eq!(extract_season_from_season_name(""), None);
+    }
+
+    #[test]
+    fn apply_content_type_matches_java_folder_and_season_rules() {
+        let mut video = VideoRow {
+            content_type: Some("episode".to_string()),
+            folder: Some("Featurette".to_string()),
+            ..Default::default()
+        };
+        apply_content_type(&mut video);
+        assert_eq!(video.content_type.as_deref(), Some("featurette"));
+
+        let mut movie = VideoRow {
+            content_type: Some("movie".to_string()),
+            season_number: Some(2),
+            folder: None,
+            ..Default::default()
+        };
+        apply_content_type(&mut movie);
+        assert_eq!(movie.season_number, None);
+
+        let mut extra = VideoRow {
+            content_type: Some("extra".to_string()),
+            season_number: None,
+            ..Default::default()
+        };
+        apply_content_type(&mut extra);
+        assert_eq!(extra.season_number, Some(0));
+
+        let mut special = VideoRow {
+            content_type: Some("special".to_string()),
+            season_number: Some(1),
+            ..Default::default()
+        };
+        apply_content_type(&mut special);
+        assert_eq!(special.season_number, Some(1));
+
+        let mut missing = VideoRow::default();
+        apply_content_type(&mut missing);
+        assert_eq!(missing.content_type.as_deref(), Some("episode"));
+    }
+
+    #[tokio::test]
+    async fn link_series_applies_provider_hints_and_links_unseasoned_episodes() {
+        let pool = memory_video_pool().await;
+        let mut naming = test_naming("episode", Some("Pinned Show"), None);
+        naming.provider_tmdb_id = Some(12345);
+        naming.provider_imdb_id = Some("tt1234567".to_string());
+        naming.provider_tvdb_id = Some(678);
+        let mut video = VideoRow {
+            video_type: Some("episode".to_string()),
+            season_number: None,
+            ..Default::default()
+        };
+
+        link_series(&pool, &mut video, &naming).await;
+
+        let series_id = video.series_id.expect("episode should link to series");
+        let series = video_repo::find_series(&pool, series_id)
+            .await
+            .expect("series lookup")
+            .expect("series row");
+        assert_eq!(series.tmdb_id, Some(12345));
+        assert_eq!(series.imdb_id.as_deref(), Some("tt1234567"));
+        assert_eq!(series.tvdb_id, Some(678));
+        assert_eq!(video.tmdb_id.as_deref(), Some("12345"));
+        assert_eq!(video.series_title.as_deref(), Some("Pinned Show"));
+
+        // A standalone movie with no season must not be linked or seeded.
+        let mut movie_naming = test_naming("movie", Some("Pinned Movie"), None);
+        movie_naming.provider_tmdb_id = Some(999);
+        let mut movie = VideoRow {
+            video_type: Some("movie".to_string()),
+            season_number: None,
+            ..Default::default()
+        };
+        link_series(&pool, &mut movie, &movie_naming).await;
+        assert_eq!(movie.series_id, None);
+        assert_eq!(movie.tmdb_id, None);
+    }
+
+    #[test]
+    fn series_season_lengths_prefer_valid_forced_override() {
+        let mut series = SeriesRow {
+            title: "Show".to_string(),
+            season_episode_counts: Some(r#"{"1":10,"2":10}"#.to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_series_lengths(&series).map(|m| m.get(&1).copied()),
+            Some(Some(10))
+        );
+        series.force_absolute_numbering = Some(true);
+        series.absolute_season_lengths = Some(r#"{"1":25,"2":25}"#.to_string());
+        assert_eq!(
+            select_series_lengths(&series).map(|m| m.get(&1).copied()),
+            Some(Some(25))
+        );
+        // Invalid override falls through to the enriched counts.
+        series.absolute_season_lengths = Some(r#"{"1":25,"3":25}"#.to_string());
+        assert_eq!(
+            select_series_lengths(&series).map(|m| m.get(&1).copied()),
+            Some(Some(10))
+        );
+    }
+
+    #[tokio::test]
+    async fn reclassify_extras_marks_only_extra_rows() {
+        let pool = memory_video_pool().await;
+        let extra = VideoRow {
+            path: Some("/library/Show/Season 1/Show - NCED 25 - Last Moment.mkv".to_string()),
+            filename: Some("Show - NCED 25 - Last Moment.mkv".to_string()),
+            video_type: Some("episode".to_string()),
+            content_type: Some("episode".to_string()),
+            episode_number: Some(5),
+            ..Default::default()
+        };
+        let regular = VideoRow {
+            path: Some("/library/Show/Season 1/Show S01E02.mkv".to_string()),
+            filename: Some("Show S01E02.mkv".to_string()),
+            video_type: Some("episode".to_string()),
+            content_type: Some("episode".to_string()),
+            episode_number: Some(2),
+            ..Default::default()
+        };
+        let extra_id = video_repo::insert_video(&pool, &extra).await.unwrap();
+        let regular_id = video_repo::insert_video(&pool, &regular).await.unwrap();
+
+        assert_eq!(reclassify_extras(&pool).await.unwrap(), 1);
+        let extra_row = video_repo::find_video(&pool, extra_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(extra_row.content_type.as_deref(), Some("extra"));
+        assert_eq!(extra_row.episode_number, Some(0));
+        let regular_row = video_repo::find_video(&pool, regular_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(regular_row.content_type.as_deref(), Some("episode"));
+        assert_eq!(regular_row.episode_number, Some(2));
+    }
+
+    #[tokio::test]
+    async fn backfill_absolute_numbering_remaps_bare_number_episode() {
+        let pool = memory_video_pool().await;
+        let root = unique_temp_dir("abs-backfill");
+        let series = video_repo::ensure_series(&pool, "My Show", Some(2020))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE series SET season_episode_counts = ?2 WHERE id = ?1")
+            .bind(series.id)
+            .bind(r#"{"1":25,"2":25}"#)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let video_path = root
+            .join("TV Shows")
+            .join("My Show")
+            .join("Season 2")
+            .join("My Show - 026 - Big Fight.mkv");
+        let video_path_str = video_path.to_string_lossy().to_string();
+        let mut mf = MediaFileRow {
+            path: Some(video_path_str.clone()),
+            file_type: Some("video".to_string()),
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        };
+        video_repo::save_media_file(&pool, &mut mf).await.unwrap();
+        let video = VideoRow {
+            path: Some(video_path_str.clone()),
+            filename: Some("My Show - 026 - Big Fight.mkv".to_string()),
+            video_type: Some("episode".to_string()),
+            content_type: Some("episode".to_string()),
+            series_id: Some(series.id),
+            series_title: Some("My Show".to_string()),
+            season_number: Some(2),
+            episode_number: Some(26),
+            ..Default::default()
+        };
+        let video_id = video_repo::insert_video(&pool, &video).await.unwrap();
+
+        assert_eq!(
+            backfill_absolute_numbering(&pool, Some(&root))
+                .await
+                .unwrap(),
+            1
+        );
+        let updated = video_repo::find_video(&pool, video_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.season_number, Some(2));
+        assert_eq!(updated.episode_number, Some(1));
     }
 }

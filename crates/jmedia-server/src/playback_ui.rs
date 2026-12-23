@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::Extension;
 use axum::extract::{Query, State};
@@ -24,6 +25,11 @@ use crate::AppState;
 use crate::middleware::AuthContext;
 
 type Q = HashMap<String, String>;
+
+/// `@CacheResult(cacheName = "optimized-carousels-cache")` with a 30 s
+/// expire-after-write from Java `application.properties`.
+static OPTIMIZED_CAROUSELS_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+const OPTIMIZED_CAROUSELS_TTL: Duration = Duration::from_secs(30);
 
 /// `VideoUiApi.enrichmentTriggered`: one async IntroDB probe per episode per
 /// process lifetime (the Java set is never cleared).
@@ -74,10 +80,6 @@ fn html_ok(html: String) -> Response {
         html,
     )
         .into_response()
-}
-
-fn qopt_i64(q: &Q, key: &str) -> Option<i64> {
-    q.get(key).and_then(|v| v.trim().parse::<i64>().ok())
 }
 
 fn escape_html_p(t: &str) -> String {
@@ -476,16 +478,10 @@ async fn build_playback_fragment(
         .and_then(|s| s.mpaa_rating.clone())
         .or_else(|| item.mpaa_rating.clone())
         .unwrap_or_default();
-    let imdb_rating = s.and_then(|s| s.imdb_rating).or(if item.imdb_rating > 0.0 {
-        Some(item.imdb_rating)
-    } else {
-        None
-    });
-    let tmdb_rating = s.and_then(|s| s.tmdb_rating).or(if item.tmdb_rating > 0.0 {
-        Some(item.tmdb_rating)
-    } else {
-        None
-    });
+    // Java's Video.imdbRating/tmdbRating fields default to 0.0 (boxed but
+    // non-null), so an unrated title serializes 0.0 rather than null.
+    let imdb_rating = s.and_then(|s| s.imdb_rating).or(Some(item.imdb_rating));
+    let tmdb_rating = s.and_then(|s| s.tmdb_rating).or(Some(item.tmdb_rating));
     let metacritic = s
         .and_then(|s| s.metacritic_rating)
         .or(item.metacritic_rating);
@@ -571,7 +567,10 @@ pub async fn playback_fragment(
     headers: HeaderMap,
     Query(q): Query<Q>,
 ) -> Response {
-    let profile_param = qopt_i64(&q, "profileId");
+    let profile_param = match crate::http::query_long(&q, "profileId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let mut hls_streaming = false;
     if let Some(pid) = profile_param {
         let profile = match jmedia_db::repo::find_profile_by_id(&state.settings, pid).await {
@@ -587,16 +586,23 @@ pub async fn playback_fragment(
         }
         hls_streaming = profile.hls_streaming;
     }
-    let Some(video_id) = qopt_i64(&q, "videoId") else {
+    let video_id = match crate::http::query_long(&q, "videoId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let Some(video_id) = video_id else {
         return html_ok(
             "<div class='notification is-warning'>No video available for playback</div>"
                 .to_string(),
         );
     };
-    let collection_id = qopt_i64(&q, "collectionId");
+    let collection_id = match crate::http::query_long(&q, "collectionId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let cinema = q
         .get("cinema")
-        .map(|v| matches!(v.trim().to_lowercase().as_str(), "true" | "1"))
+        .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -917,6 +923,17 @@ pub async fn optimized_carousels(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
 ) -> Response {
+    {
+        let guard = OPTIMIZED_CAROUSELS_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_at, cached)) = guard.as_ref()
+            && stored_at.elapsed() < OPTIMIZED_CAROUSELS_TTL
+        {
+            return html_ok(cached.clone());
+        }
+    }
     let result: Result<String, String> = async {
         let profile_id = active_profile_id(&state, &ctx).await;
         let movies = video_repo::list_active_movies_by_date_added(&state.video_db, 100)
@@ -1106,15 +1123,21 @@ pub async fn optimized_carousels(
         Ok(html)
     }
     .await;
-    match result {
-        Ok(html) => html_ok(html),
+    let rendered = match result {
+        Ok(html) => html,
         Err(e) => {
             error!("Error getting optimized carousels: {}", e);
-            html_ok(
-                "<div class='notification is-danger'>Failed to load carousels</div>".to_string(),
-            )
+            "<div class='notification is-danger'>Failed to load carousels</div>".to_string()
         }
+    };
+    {
+        let mut guard = OPTIMIZED_CAROUSELS_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some((Instant::now(), rendered.clone()));
     }
+    html_ok(rendered)
 }
 
 #[cfg(test)]

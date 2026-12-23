@@ -6,7 +6,7 @@ use std::path::{Path as FsPath, PathBuf};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jmedia_db::music_repo::{self, SongRow};
 use jmedia_db::settings_repo;
@@ -252,7 +252,14 @@ pub async fn enrich_single_song(
     State(state): State<AppState>,
     Path(song_id): Path<i64>,
     Query(q): Query<Q>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    if crate::http::query_long(&q, "profileId").is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let profile_desc = q
         .get("profileId")
         .cloned()
@@ -372,9 +379,16 @@ pub async fn enrich_single_song(
 /// `POST /api/metadata/batch-enrich`
 pub async fn enrich_batch_songs(
     State(state): State<AppState>,
-    Query(_q): Query<Q>,
+    Query(q): Query<Q>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    if crate::http::query_long(&q, "profileId").is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let text = String::from_utf8_lossy(&body);
     let request: Value = match serde_json::from_str(&text) {
         Ok(value) => value,
@@ -466,8 +480,15 @@ pub async fn enrich_batch_songs(
 /// `POST /api/metadata/enrich-all-missing`
 pub async fn enrich_all_missing_songs(
     State(state): State<AppState>,
-    Query(_q): Query<Q>,
+    Query(q): Query<Q>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
+    if crate::http::query_long(&q, "profileId").is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let songs = match music_repo::find_all_songs(&state.music_db).await {
         Ok(songs) => songs,
         Err(e) => {
@@ -646,7 +667,13 @@ pub async fn get_library_status(State(state): State<AppState>) -> Response {
 }
 
 /// `POST /api/metadata/dj-enrichment/queue-all`
-pub async fn queue_all_dj_enrichment(State(state): State<AppState>) -> Response {
+pub async fn queue_all_dj_enrichment(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     state.dj_enrichment.queue_all_unenriched(&state).await;
     raw_json(
         StatusCode::OK,

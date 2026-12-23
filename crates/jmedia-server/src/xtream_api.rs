@@ -63,10 +63,6 @@ fn redact_query(raw_query: Option<&str>) -> Option<String> {
     })
 }
 
-fn param_i64(params: &HashMap<String, String>, key: &str) -> Option<i64> {
-    params.get(key).and_then(|v| v.trim().parse::<i64>().ok())
-}
-
 /// Host / port / scheme as seen in the request base URI (`uriInfo.getBaseUri()`).
 fn request_base_parts(headers: &HeaderMap, default_port: u16) -> (String, u16, String) {
     let host_header = headers
@@ -1165,9 +1161,18 @@ pub async fn handle_request(
     let action = params.get("action").cloned();
     let category_id = params.get("category_id").cloned();
     let series_id = params.get("series_id").cloned();
-    let vod_id = param_i64(&params, "vod_id");
-    let stream_id = param_i64(&params, "stream_id");
-    let epg_limit = param_i64(&params, "limit");
+    let vod_id = match crate::http::query_long(&params, "vod_id") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let stream_id = match crate::http::query_long(&params, "stream_id") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    let epg_limit = match crate::http::query_int(&params, "limit") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let redacted = redact_query(raw_query.as_deref());
     info!(
         "Xtream request: username={:?}, password=***, action={:?}, category_id={:?}, series_id={:?}, vod_id={:?}, stream_id={:?}, limit={:?}, rawQuery={:?}",

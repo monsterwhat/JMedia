@@ -414,8 +414,12 @@ pub async fn land(State(state): State<AppState>, Path(code): Path<String>) -> Re
 pub async fn claim(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let parsed: Option<Value> = if body.trim().is_empty() {
         None
     } else {
@@ -480,6 +484,9 @@ pub async fn redeem(
     headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let parsed: Option<Value> = if body.trim().is_empty() {
         None
     } else {

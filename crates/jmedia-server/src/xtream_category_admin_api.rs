@@ -404,16 +404,14 @@ pub async fn list_titles(
         .map(|q| q.trim().to_lowercase())
         .unwrap_or_default();
     let genre_id = params.get("genreId").map(String::as_str);
-    let offset = params
-        .get("offset")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(0)
-        .max(0);
-    let limit = params
-        .get("limit")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(48)
-        .clamp(1, 200);
+    let offset = match crate::http::query_int(&params, "offset") {
+        Ok(value) => value.unwrap_or(0).max(0),
+        Err(resp) => return resp,
+    };
+    let limit = match crate::http::query_int(&params, "limit") {
+        Ok(value) => value.unwrap_or(48).clamp(1, 200),
+        Err(resp) => return resp,
+    };
     let result = if kind.eq_ignore_ascii_case("series") {
         list_series_titles(&state, &query, genre_id, offset, limit).await
     } else {

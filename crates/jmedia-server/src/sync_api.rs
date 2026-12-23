@@ -157,7 +157,11 @@ pub async fn trigger_sync(State(state): State<AppState>, Json(data): Json<Value>
 pub async fn trigger_sync_by_type(
     State(state): State<AppState>,
     Path(sync_type): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     trigger_response(&state, &json!({ "type": sync_type }))
 }
 
@@ -256,7 +260,11 @@ pub async fn update_sync_settings(
 pub async fn generate_api_key(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if !ctx.is_admin {
         return forbidden();
     }
@@ -280,10 +288,10 @@ pub async fn generate_api_key(
 
 /// `GET /api/sync/logs?limit=20`
 pub async fn get_sync_logs(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(20);
+    let limit = match crate::http::query_int(&q, "limit") {
+        Ok(value) => value.unwrap_or(20),
+        Err(resp) => return resp,
+    };
     match sync_repo::list_sync_logs(&state.settings, limit).await {
         Ok(logs) => ok(logs),
         Err(e) => {
@@ -509,6 +517,9 @@ pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> Response
 
 /// `POST /api/sync/exchange`
 pub async fn exchange(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     if let Err(resp) = validate_api_key(&state, &headers).await {
         return resp;
     }

@@ -839,9 +839,19 @@ impl VActor {
     }
 
     async fn on_client_disconnect(&mut self, profile_id: i64) -> Result<(), String> {
-        let mut st = match self.get_state(profile_id).await {
-            Ok(st) => st,
-            Err(_) => return Ok(()),
+        // Java `onClientDisconnect` reads the existing row directly and
+        // returns when there is none (it does not create or save state).
+        let mut st = match video_repo::load_profile_session_state(&self.pool, profile_id).await {
+            Ok(Some(st)) => st,
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                tracing::warn!(
+                    "onClientDisconnect: state lookup failed for profile {}: {}",
+                    profile_id,
+                    e
+                );
+                return Ok(());
+            }
         };
         st.last_update_time = now_ms();
         if let Some(vid) = st.current_video_id
@@ -850,7 +860,6 @@ impl VActor {
             let _ = video_repo::update_video_progress(&self.pool, profile_id, vid, st.current_time)
                 .await;
         }
-        let _ = self.update_state(st, false).await;
         Ok(())
     }
 
@@ -920,7 +929,6 @@ impl VActor {
         {
             st.current_time = seconds;
             st.playing = playing;
-            st.last_update_time = now_ms();
             self.update_state(st, true).await?;
         }
         Ok(())
@@ -937,7 +945,6 @@ impl VActor {
         }
         let mut st = self.get_state(profile_id).await?;
         queue_add(&mut st, &video_ids, play_next);
-        st.last_update_time = now_ms();
         self.update_state(st, true).await?;
         Ok(())
     }
@@ -945,7 +952,6 @@ impl VActor {
     async fn remove_from_queue(&mut self, video_id: i64, profile_id: i64) -> Result<(), String> {
         let mut st = self.get_state(profile_id).await?;
         queue_remove(&mut st, video_id);
-        st.last_update_time = now_ms();
         self.update_state(st, true).await?;
         Ok(())
     }
@@ -953,7 +959,6 @@ impl VActor {
     async fn clear_queue(&mut self, profile_id: i64) -> Result<(), String> {
         let mut st = self.get_state(profile_id).await?;
         queue_clear(&mut st);
-        st.last_update_time = now_ms();
         self.update_state(st, true).await?;
         Ok(())
     }
@@ -1012,7 +1017,6 @@ impl VActor {
         } else if from > current_index && to <= current_index {
             st.cue_index = current_index + 1;
         }
-        st.last_update_time = now_ms();
         self.update_state(st, true).await?;
         Ok(())
     }
@@ -1032,7 +1036,6 @@ impl VActor {
         if let Some(cur) = st.current_video_id {
             let _ = video_repo::add_history_for_video(&self.pool, cur, profile_id).await;
         }
-        st.last_update_time = now_ms();
         self.update_state(st, true).await?;
         Ok(())
     }

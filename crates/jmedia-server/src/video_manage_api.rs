@@ -22,7 +22,7 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::OnceLock;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use jmedia_db::settings_repo;
@@ -109,39 +109,27 @@ fn query_bool(q: &Q, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn qi64(q: &Q, key: &str, default: i64) -> i64 {
-    q.get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
-}
-
-fn parse_opt_i64(form: &Form, key: &str) -> Result<Option<i64>, String> {
+fn parse_opt_i64(form: &Form, key: &str) -> Result<Option<i64>, ()> {
     match form.get(key) {
         None => Ok(None),
-        Some(raw) => {
-            let t = raw.trim();
-            if t.is_empty() {
-                return Ok(None);
-            }
-            t.parse::<i64>()
-                .map(Some)
-                .map_err(|_| format!("Invalid numeric value for {key}"))
-        }
+        Some(raw) => raw.parse::<i64>().map(Some).map_err(|_| ()),
     }
 }
 
-fn parse_opt_f64(form: &Form, key: &str) -> Result<Option<f64>, String> {
+fn parse_opt_i32(form: &Form, key: &str) -> Result<Option<i64>, ()> {
     match form.get(key) {
         None => Ok(None),
-        Some(raw) => {
-            let t = raw.trim();
-            if t.is_empty() {
-                return Ok(None);
-            }
-            t.parse::<f64>()
-                .map(Some)
-                .map_err(|_| format!("Invalid numeric value for {key}"))
-        }
+        Some(raw) => raw
+            .parse::<i32>()
+            .map(|v| Some(i64::from(v)))
+            .map_err(|_| ()),
+    }
+}
+
+fn parse_opt_f64(form: &Form, key: &str) -> Result<Option<f64>, ()> {
+    match form.get(key) {
+        None => Ok(None),
+        Some(raw) => raw.parse::<f64>().map(Some).map_err(|_| ()),
     }
 }
 
@@ -628,7 +616,16 @@ async fn update_series_absolute_override(
 // ---------------------------------------------------------------- handlers
 
 /// `POST /api/video/manage/series/update` (form-urlencoded)
-pub async fn update_series(State(state): State<AppState>, body: String) -> Response {
+pub async fn update_series(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let pool = &state.video_db;
     let mut current_title = form.get("seriesTitle").cloned();
@@ -855,20 +852,26 @@ pub async fn get_edit_series_fragment(
 pub async fn update_video(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let pool = &state.video_db;
     let title = form.get("title").cloned();
     let series_title = form.get("seriesTitle").cloned();
     let episode_title = form.get("episodeTitle").cloned();
-    let season_number = match parse_opt_i64(&form, "seasonNumber") {
+    let season_number = match parse_opt_i32(&form, "seasonNumber") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
-    let episode_number = match parse_opt_i64(&form, "episodeNumber") {
+    let episode_number = match parse_opt_i32(&form, "episodeNumber") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
     let video_type = form.get("type").cloned();
     let show_imdb_id = form.get("showImdbId").cloned();
@@ -876,19 +879,19 @@ pub async fn update_video(
     let tmdb_id = form.get("tmdbId").cloned();
     let intro_start = match parse_opt_f64(&form, "introStart") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
     let intro_end = match parse_opt_f64(&form, "introEnd") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
     let outro_start = match parse_opt_f64(&form, "outroStart") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
     let outro_end = match parse_opt_f64(&form, "outroEnd") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
 
     // updateMetadata
@@ -1042,7 +1045,11 @@ pub async fn clean_bracketed_titles(
             .into_response();
     }
     let dry_run = query_bool(&q, "dryRun");
-    let page_size = qi64(&q, "limit", 5000).clamp(1, 5000);
+    let limit = match crate::http::query_int(&q, "limit") {
+        Ok(value) => value.unwrap_or(5000),
+        Err(resp) => return resp,
+    };
+    let page_size = limit.clamp(1, 5000);
     let pool = &state.video_db;
     let candidates = match video_repo::list_bracket_title_candidates(pool, page_size).await {
         Ok(v) => v,
@@ -1104,7 +1111,16 @@ pub async fn clean_bracketed_titles(
 }
 
 /// `POST /api/video/manage/prune-missing` (form-urlencoded `type`)
-pub async fn prune_missing(State(state): State<AppState>, body: String) -> Response {
+pub async fn prune_missing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let media_type = match form.get("type").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(t) => t.to_lowercase(),
@@ -1148,7 +1164,16 @@ pub async fn prune_missing(State(state): State<AppState>, body: String) -> Respo
 }
 
 /// `POST /api/video/manage/ignore` (form-urlencoded `ids`, `ignored`)
-pub async fn set_metadata_ignored(State(state): State<AppState>, body: String) -> Response {
+pub async fn set_metadata_ignored(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let Some(ids_raw) = form.get("ids").filter(|s| !s.trim().is_empty()) else {
         return text(StatusCode::BAD_REQUEST, "No video ids given");
@@ -1187,7 +1212,16 @@ pub async fn set_metadata_ignored(State(state): State<AppState>, body: String) -
 }
 
 /// `POST /api/video/manage/ignore-series` (form-urlencoded `seriesTitle`, `ignored`)
-pub async fn set_series_metadata_ignored(State(state): State<AppState>, body: String) -> Response {
+pub async fn set_series_metadata_ignored(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let Some(series_title) = form.get("seriesTitle").filter(|s| !s.trim().is_empty()) else {
         return text(StatusCode::BAD_REQUEST, "No series title given");
@@ -1221,7 +1255,16 @@ pub async fn set_series_metadata_ignored(State(state): State<AppState>, body: St
 }
 
 /// `POST /api/video/manage/rename-series` (form-urlencoded `oldTitle`, `newTitle`)
-pub async fn rename_series(State(state): State<AppState>, body: String) -> Response {
+pub async fn rename_series(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let old_title = form.get("oldTitle").cloned();
     let new_title = form.get("newTitle").cloned();
@@ -1257,7 +1300,14 @@ async fn update_video_title(
 }
 
 /// `POST /api/video/manage/mass-rename-episodes` (JSON `[{id, newTitle}]`)
-pub async fn mass_rename_episodes(State(state): State<AppState>, body: String) -> Response {
+pub async fn mass_rename_episodes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let requests: Vec<EpisodeRenameDto> = match serde_json::from_str(&body) {
         Ok(v) => v,
         Err(e) => {
@@ -1332,8 +1382,14 @@ pub async fn unlock_title(
 pub async fn unlock_series(
     State(state): State<AppState>,
     Query(q): Query<Q>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let series_title = form.get("seriesTitle").cloned();
     let clear_series_title = query_bool(&q, "unlockSeriesTitle");
@@ -1780,7 +1836,16 @@ fn common_show_folder(
 }
 
 /// `POST /api/video/manage/series/rescan` (form-urlencoded `seriesTitle`)
-pub async fn rescan_series(State(state): State<AppState>, body: String) -> Response {
+pub async fn rescan_series(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let series_title = form.get("seriesTitle").cloned().unwrap_or_default();
     let pool = &state.video_db;
@@ -1836,11 +1901,20 @@ pub async fn rescan_series(State(state): State<AppState>, body: String) -> Respo
 }
 
 /// `POST /api/video/manage/movie/force-refresh` (form-urlencoded `videoId`)
-pub async fn force_refresh_movie(State(state): State<AppState>, body: String) -> Response {
+pub async fn force_refresh_movie(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let video_id = match parse_opt_i64(&form, "videoId") {
         Ok(v) => v,
-        Err(msg) => return text(StatusCode::BAD_REQUEST, msg),
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
     let Some(video_id) = video_id else {
         return text(StatusCode::BAD_REQUEST, "videoId is required");
@@ -1892,7 +1966,16 @@ pub async fn force_refresh_movie(State(state): State<AppState>, body: String) ->
 }
 
 /// `POST /api/video/manage/series/force-refresh` (form-urlencoded `seriesTitle`)
-pub async fn force_refresh_series(State(state): State<AppState>, body: String) -> Response {
+pub async fn force_refresh_series(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let series_title = form.get("seriesTitle").cloned().unwrap_or_default();
     let pool = &state.video_db;
@@ -1968,8 +2051,14 @@ async fn resolve_split_file(raw: Option<&str>) -> Option<PathBuf> {
 pub async fn split_analyze(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     if !ctx.is_admin {
         return (
             StatusCode::FORBIDDEN,
@@ -2041,8 +2130,14 @@ pub async fn split_analyze(
 pub async fn split_apply(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     if !ctx.is_admin {
         return (
             StatusCode::FORBIDDEN,
@@ -2133,13 +2228,6 @@ fn form_nonblank(form: &Form, key: &str) -> Option<String> {
     form.get(key).filter(|v| !v.trim().is_empty()).cloned()
 }
 
-fn form_opt_i64(form: &Form, key: &str) -> Option<i64> {
-    form.get(key)
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .and_then(|v| v.parse::<i64>().ok())
-}
-
 fn parse_force_absolute(form: &Form) -> Option<bool> {
     form.get("forceAbsoluteNumbering").map(|raw| {
         let trimmed = raw.trim().to_lowercase();
@@ -2148,7 +2236,16 @@ fn parse_force_absolute(form: &Form) -> Option<bool> {
 }
 
 /// `POST /api/video/manage/series/update-and-refetch`
-pub async fn update_series_and_refetch(State(state): State<AppState>, body: String) -> Response {
+pub async fn update_series_and_refetch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let pool = &state.video_db;
     let mut series_title = form.get("seriesTitle").cloned();
@@ -2217,7 +2314,16 @@ pub async fn update_series_and_refetch(State(state): State<AppState>, body: Stri
 }
 
 /// `POST /api/video/manage/series/refetch-images`
-pub async fn refetch_series_images(State(state): State<AppState>, body: String) -> Response {
+pub async fn refetch_series_images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
     let series_title = form.get("seriesTitle").map(String::as_str).unwrap_or("");
     let result = crate::video_metadata::refetch_series_images(&state, series_title).await;
@@ -2256,16 +2362,30 @@ pub async fn re_enrich_video(State(state): State<AppState>, Path(id): Path<i64>)
 pub async fn search_enrich_video(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) =
+        crate::http::require_content_type(&headers, "application/x-www-form-urlencoded")
+    {
+        return resp;
+    }
     let form = parse_form_body(&body);
+    let season_number = match parse_opt_i32(&form, "seasonNumber") {
+        Ok(value) => value,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let episode_number = match parse_opt_i32(&form, "episodeNumber") {
+        Ok(value) => value,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
     let result = crate::video_metadata::apply_search_enrich_overrides(
         &state,
         id,
         form_nonblank(&form, "title").as_deref(),
         form_nonblank(&form, "seriesTitle").as_deref(),
-        form_opt_i64(&form, "seasonNumber"),
-        form_opt_i64(&form, "episodeNumber"),
+        season_number,
+        episode_number,
         form_nonblank(&form, "imdbId").as_deref(),
         form_nonblank(&form, "showImdbId").as_deref(),
         form_nonblank(&form, "tmdbId").as_deref(),
@@ -2377,8 +2497,12 @@ pub async fn get_verification_preview(
 pub async fn apply_verification(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let selections: Value = match serde_json::from_str(&body) {
         Ok(v) => v,
         Err(e) => {
@@ -2463,7 +2587,14 @@ struct BatchConversionRequest {
 }
 
 /// `POST /api/video/manage/convert/batch`
-pub async fn start_batch_conversion(State(state): State<AppState>, body: String) -> Response {
+pub async fn start_batch_conversion(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let request: BatchConversionRequest = match serde_json::from_str(&body) {
         Ok(r) => r,
         Err(e) => {
@@ -2529,8 +2660,12 @@ pub async fn get_batch_status(
 pub async fn start_conversion(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(resp) = crate::http::require_content_type(&headers, "application/json") {
+        return resp;
+    }
     let options = if body.trim().is_empty() {
         crate::video_conversion::ConversionOptions::defaults()
     } else {

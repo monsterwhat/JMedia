@@ -1992,8 +1992,15 @@ impl Actor {
     }
 
     async fn change_volume(&mut self, level: f64, profile_id: i64) -> Result<(), String> {
-        // Java Math.max(0, Math.min(1, level)) leaves NaN as NaN; f64::clamp does too.
-        let level = level.clamp(0.0, 1.0);
+        // Java PlaybackController.changeVolume maps negatives and NaN to 0.0,
+        // then caps values above 1.0.
+        let level = if level < 0.0 || level.is_nan() {
+            0.0
+        } else if level > 1.0 {
+            1.0
+        } else {
+            level
+        };
         let mut st = self.get_state(profile_id).await?;
         st.volume = level;
         self.update_state(profile_id, st, true).await?;

@@ -439,17 +439,16 @@ pub async fn stream_mode(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let audio_track = q
-        .get("audioTrack")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(-1);
-    let quality = q
-        .get("quality")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-    let codecs_param = q.get("codecs").cloned();
+    let audio_track = match crate::http::query_int(&q, "audioTrack") {
+        Ok(value) => value.unwrap_or(-1),
+        Err(resp) => return resp,
+    };
+    let quality = match crate::http::query_int(&q, "quality") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
     let audio_codecs_param = q.get("audioCodecs").cloned();
-    let mut client_codecs = parse_client_codecs(codecs_param.as_deref());
+    let mut client_codecs = parse_client_codecs(q.get("codecs").map(String::as_str));
     if is_truthy(q.get("nativeHevc").map(String::as_str)) {
         push_unique(&mut client_codecs, "hevc");
     }
@@ -497,9 +496,16 @@ pub async fn stream_video(
     Query(q): Query<Q>,
 ) -> Response {
     let target = target.as_str();
-    let id_part = target.strip_suffix(".mp4").unwrap_or(target);
+    // Java routes only `/stream/{videoId:[0-9]+}.mp4`; other shapes never
+    // reach the handler and answer 404.
+    let Some(id_part) = target.strip_suffix(".mp4") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if id_part.is_empty() || !id_part.bytes().all(|b| b.is_ascii_digit()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Ok(video_id) = id_part.parse::<i64>() else {
-        return plain(StatusCode::BAD_REQUEST, "Invalid video ID");
+        return StatusCode::NOT_FOUND.into_response();
     };
     if video_id <= 0 {
         return plain(StatusCode::BAD_REQUEST, "Invalid video ID");
@@ -507,24 +513,25 @@ pub async fn stream_video(
     let native_hevc = is_truthy(q.get("nativeHevc").map(String::as_str));
     let native_av1 = is_truthy(q.get("nativeAv1").map(String::as_str));
     let force_transcode = is_truthy(q.get("forceTranscode").map(String::as_str));
-    let audio_track = q
-        .get("audioTrack")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(-1);
-    let mut quality = q
-        .get("quality")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-    let requested_start = q
-        .get("start")
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
+    let audio_track = match crate::http::query_int(&q, "audioTrack") {
+        Ok(value) => value.unwrap_or(-1),
+        Err(resp) => return resp,
+    };
+    let mut quality = match crate::http::query_int(&q, "quality") {
+        Ok(value) => value.unwrap_or(0),
+        Err(resp) => return resp,
+    };
+    let requested_start = match crate::http::query_double(&q, "start") {
+        Ok(value) => value.unwrap_or(0.0),
+        Err(resp) => return resp,
+    };
+    let profile_id = match crate::http::query_long(&q, "profileId") {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
     let codecs_param = q.get("codecs").cloned();
     let audio_codecs_param = q.get("audioCodecs").cloned();
     let trace = q.get("trace").cloned();
-    let profile_id = q
-        .get("profileId")
-        .and_then(|v| v.trim().parse::<i64>().ok());
     let range_header = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -2670,9 +2677,17 @@ fn parse_download_range(range_header: Option<&str>, len: i64) -> Result<(i64, i6
 /// `GET /api/video/download/{videoId}` — file download with Range support.
 pub async fn download_video(
     State(state): State<AppState>,
-    AxPath(video_id): AxPath<i64>,
+    AxPath(target): AxPath<String>,
     headers: HeaderMap,
 ) -> Response {
+    // JAX-RS matches `{videoId:[0-9]+}`, so non-numeric paths are 404 rather
+    // than a 400 path-extraction error.
+    if target.is_empty() || !target.bytes().all(|b| b.is_ascii_digit()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(video_id) = target.parse::<i64>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if video_id <= 0 {
         return plain(StatusCode::BAD_REQUEST, "Invalid video ID");
     }
