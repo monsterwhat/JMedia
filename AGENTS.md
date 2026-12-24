@@ -154,3 +154,6 @@ SQLite databases, logs, downloaded media, or generated artwork.
   middleware: Quarkus serves `META-INF/resources` (including active
   `views/*.html` SPA fragments) through Vert.x before JAX-RS filters, so `/views/`
   must remain in `STATIC_RESOURCES` and be served by `ServeDir`.
+- 2026-12-24: Width-variant caches must treat zero-byte files as invalid and be
+  written through a temp file then renamed; a reboot during FFmpeg otherwise
+  leaves a fresh-mtime empty `*_288.webp` that gets served as a 0-byte image.

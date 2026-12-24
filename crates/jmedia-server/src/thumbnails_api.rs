@@ -71,6 +71,10 @@ async fn serve_image_file(path: &Path, w: i64) -> Response {
             return StatusCode::NOT_FOUND.into_response();
         }
     };
+    if bytes.is_empty() {
+        warn!("Refusing to serve empty image file {}", path.display());
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -746,6 +750,13 @@ async fn serve_series_image(
         }
     };
     let (served_bytes, content_type) = to_jpeg_for_serving(bytes).await;
+    if served_bytes.is_empty() {
+        warn!(
+            "Refusing to serve empty series artwork for series {} ({})",
+            series_id, image_type
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     Response::builder()
         .status(StatusCode::OK)

@@ -175,6 +175,41 @@ async fn file_exists(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A cached resized variant is reusable only when it exists, is non-empty and
+/// is at least as new as its source. A zero-byte file left behind by an
+/// interrupted FFmpeg run must never be served as an image.
+async fn cached_variant_is_usable(variant: &Path, source: &Path) -> bool {
+    let (Ok(vm), Ok(sm)) = (
+        tokio::fs::metadata(variant).await,
+        tokio::fs::metadata(source).await,
+    ) else {
+        return false;
+    };
+    if !vm.is_file() || vm.len() == 0 {
+        return false;
+    }
+    match (vm.modified(), sm.modified()) {
+        (Ok(vt), Ok(st)) => vt >= st,
+        _ => false,
+    }
+}
+
+/// Move a completed temp output into place, replacing an older destination
+/// when the platform's rename does not overwrite it (Windows).
+async fn replace_file(temp: &Path, destination: &Path) -> std::io::Result<()> {
+    match tokio::fs::rename(temp, destination).await {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            if tokio::fs::metadata(destination).await.is_ok() {
+                tokio::fs::remove_file(destination).await?;
+                tokio::fs::rename(temp, destination).await
+            } else {
+                Err(first)
+            }
+        }
+    }
+}
+
 /// Convert any image file ffmpeg can decode to WebP at `output`.
 async fn convert_image_to_webp(source: &Path, output: &Path) -> bool {
     let mut cmd = Command::new("ffmpeg");
@@ -479,14 +514,26 @@ impl ThumbnailService {
         };
         let _guard = lock.lock().await;
 
-        if let (Ok(vm), Ok(sm)) = (
-            tokio::fs::metadata(&variant).await,
-            tokio::fs::metadata(&source_path).await,
-        ) && vm.is_file()
-            && let (Ok(vt), Ok(st)) = (vm.modified(), sm.modified())
-            && vt >= st
-        {
+        if cached_variant_is_usable(&variant, &source_path).await {
             return variant;
+        }
+        if let Ok(vm) = tokio::fs::metadata(&variant).await
+            && vm.is_file()
+            && vm.len() == 0
+        {
+            warn!(
+                "Removing empty cached width variant for source {} (width={}): {}",
+                source_path.display(),
+                width,
+                variant.display()
+            );
+            if let Err(e) = tokio::fs::remove_file(&variant).await {
+                warn!(
+                    "Failed to remove empty cached width variant {}: {}",
+                    variant.display(),
+                    e
+                );
+            }
         }
 
         let Some((src_w, src_h)) = probe_image_dimensions(&source_path).await else {
@@ -496,6 +543,11 @@ impl ThumbnailService {
             return source_path;
         }
         let target_h = (((src_h as f64) * (width as f64) / (src_w as f64)).round() as i64).max(1);
+        let temp = parent.join(format!(
+            "{base}_{width}.tmp-{}.{}",
+            std::process::id(),
+            normalized_ext
+        ));
         let mut cmd = Command::new("ffmpeg");
         cmd.arg("-v")
             .arg("error")
@@ -513,15 +565,45 @@ impl ThumbnailService {
             }
             _ => {}
         }
-        cmd.arg(&variant)
+        cmd.arg(&temp)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
-            Ok(Ok(out)) if out.status.success() && file_exists(&variant).await => variant,
+            Ok(Ok(out)) if out.status.success() => {
+                let temp_ready = tokio::fs::metadata(&temp)
+                    .await
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false);
+                if !temp_ready {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    warn!(
+                        "Failed to create width variant for source {} (width={}): empty output ({}): {}",
+                        source_path.display(),
+                        width,
+                        temp.display(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                    return source_path;
+                }
+                match replace_file(&temp, &variant).await {
+                    Ok(()) => variant,
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&temp).await;
+                        warn!(
+                            "Failed to store width variant {} for source {} (width={}): {}",
+                            variant.display(),
+                            source_path.display(),
+                            width,
+                            e
+                        );
+                        source_path
+                    }
+                }
+            }
             Ok(Ok(out)) => {
-                let _ = tokio::fs::remove_file(&variant).await;
+                let _ = tokio::fs::remove_file(&temp).await;
                 warn!(
                     "Failed to create width variant for source {} (width={}): {}",
                     source_path.display(),
@@ -531,6 +613,7 @@ impl ThumbnailService {
                 source_path
             }
             Ok(Err(e)) => {
+                let _ = tokio::fs::remove_file(&temp).await;
                 debug!(
                     "Width variant generation could not start for {}: {}",
                     source_path.display(),
@@ -539,7 +622,7 @@ impl ThumbnailService {
                 source_path
             }
             Err(_) => {
-                let _ = tokio::fs::remove_file(&variant).await;
+                let _ = tokio::fs::remove_file(&temp).await;
                 warn!(
                     "Width variant timed out for source {} (width={})",
                     source_path.display(),
@@ -2644,5 +2727,47 @@ pub fn series_image_field(series: &SeriesRow, image_type: &str) -> Option<String
         "backdrop" => series.backdrop_path.clone(),
         "hero" => series.hero_path.clone(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cached_variant_requires_non_empty_file() {
+        let dir = std::env::temp_dir().join(format!("jmedia-variant-cache-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .expect("create temp dir");
+        let source = dir.join("series_1_poster.webp");
+        let variant = dir.join("series_1_poster_288.webp");
+        tokio::fs::write(&source, b"source-bytes")
+            .await
+            .expect("write source");
+        tokio::fs::write(&variant, b"resized-bytes")
+            .await
+            .expect("write variant");
+        assert!(cached_variant_is_usable(&variant, &source).await);
+
+        tokio::fs::write(&variant, b"")
+            .await
+            .expect("truncate variant");
+        assert!(!cached_variant_is_usable(&variant, &source).await);
+
+        let temp = dir.join("series_1_poster_288.tmp.webp");
+        tokio::fs::write(&temp, b"new-bytes")
+            .await
+            .expect("write temp");
+        replace_file(&temp, &variant)
+            .await
+            .expect("replace destination");
+        assert!(!temp.exists());
+        assert_eq!(
+            tokio::fs::read(&variant).await.expect("read variant"),
+            b"new-bytes"
+        );
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
