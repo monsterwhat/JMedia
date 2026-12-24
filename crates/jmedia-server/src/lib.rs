@@ -116,6 +116,7 @@ pub mod video_stream_api;
 pub mod video_ui;
 pub mod video_ws;
 pub mod wasm_api;
+pub mod weekly_import;
 pub mod ws_sessions;
 pub mod xtream_api;
 pub mod xtream_catalog;
@@ -192,6 +193,8 @@ pub struct AppState {
     pub installation: Arc<crate::installation::InstallationService>,
     /// Import job lifecycle + music download pipeline.
     pub import: Arc<crate::import_service::ImportService>,
+    /// Weekly automatic music import coordinator (keyless Deezer discovery + yt-dlp).
+    pub weekly_import: Arc<crate::weekly_import::WeeklyImportService>,
     /// Parakeet/NLLB subtitle sidecar wrapper (availability, generation, translation).
     pub parakeet: Arc<crate::parakeet::ParakeetService>,
     /// AI subtitle batch job service (listings/jobs behind `/api/ai-subtitles/*`).
@@ -817,6 +820,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/music/history/{profile_id}",
             get(queue_api::get_history),
+        )
+        .route(
+            "/api/music/weekly-import",
+            get(weekly_import::get_weekly_import).put(weekly_import::update_weekly_import),
+        )
+        .route(
+            "/api/music/weekly-import/run",
+            post(weekly_import::run_weekly_import_now),
         )
         .route(
             "/api/music/queue/similar/{profile_id}/{song_id}",

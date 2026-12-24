@@ -444,7 +444,8 @@
                             'user-management': 'Users',
                             'activity': 'Activity',
                             'xtream-categories': 'Xtream Categories',
-                            'ai-subtitle-generator': 'AI Subtitles', 'sync-configuration': 'Sync'
+                            'ai-subtitle-generator': 'AI Subtitles', 'weekly-import': 'Weekly Import',
+                            'sync-configuration': 'Sync'
                         };
                         window.Breadcrumbs.set([
                             { label: 'Settings', navigate: function() { window.app.navigate('/settings'); } },
@@ -461,6 +462,11 @@
                             });
                         } else {
                             console.error('[Settings] window.ActivityDashboard is not defined!');
+                        }
+                    }
+                    if (target === 'weekly-import') {
+                        if (JMedia.WeeklyImport && JMedia.WeeklyImport.load) {
+                            JMedia.WeeklyImport.load();
                         }
                     }
                     if (target === 'sync-configuration') {

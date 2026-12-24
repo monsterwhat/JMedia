@@ -1000,6 +1000,7 @@ pub fn spawn_all(state: &AppState) -> Vec<JoinHandle<()>> {
         spawn_scheduled_stream_check(state.clone()),
         crate::listening_presence::spawn(state.clone()),
         crate::network_stats::spawn(),
+        crate::weekly_import::spawn(state.clone()),
     ]
 }
 

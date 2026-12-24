@@ -123,6 +123,19 @@ The static UI, templates, and `run_parakeet.py` live in
   `recording_ids` query), Deezer, and TheAudioDB (current free API key `123`,
   track lookup with artist-art fallback), controlled by settings toggles and a
   persistent cache. Requests are async, rate-limited, and sanitized in logs.
+- **Weekly auto-import:** `weekly_import.rs` runs a minute-ticking scheduler
+  around one ISO-week run (`weekly_import_config/run/item` tables, migration
+  0019). Seeds combine aggregate playback history/playlists with rotating
+  keyless Deezer chart artists; Deezer related-artist/top-track expansion
+  fills an overflow pool, owned tracks are filtered with the importer's fuzzy
+  matcher, and `ImportService::import_youtube_candidates` downloads through
+  `DownloadService::download_youtube` (yt-dlp only) until the target count of
+  new library additions is reached. Runs are one per ISO week, record
+  per-candidate outcomes, defer while a manual import is active or Deezer is
+  unavailable, recover interrupted runs on startup, and never create a
+  playlist or queue entry. Admin API: `GET/PUT /api/music/weekly-import` and
+  `POST /api/music/weekly-import/run`; Settings UI lives in the Weekly Import
+  admin tab.
 - **Streaming:** Range-capable audio streaming; FLAC is transcoded/cached to AAC
   for iOS clients.
 

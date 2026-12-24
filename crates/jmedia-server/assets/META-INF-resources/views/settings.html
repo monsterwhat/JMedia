@@ -926,6 +926,117 @@
                     </div>
                 </div>
 
+                <!-- Weekly Import Tab -->
+                <div id="weekly-import" class="tab-pane">
+                    <div class="glass-box p-6">
+                        <div class="level mb-4">
+                            <div class="level-left">
+                                <div>
+                                    <h6 class="title is-6 mb-1">Weekly Auto-Import</h6>
+                                    <p class="help">Adds 5–15 new songs straight into the global library every week using keyless Deezer discovery and yt-dlp. Already-owned tracks are skipped and backfilled. No playlist or queue changes.</p>
+                                </div>
+                            </div>
+                            <div class="level-right">
+                                <button id="wiRefreshBtn" type="button" class="button is-info is-small" onclick="JMedia.WeeklyImport.load()"><i class="pi pi-refresh mr-1"></i> Refresh</button>
+                            </div>
+                        </div>
+
+                        <div id="weeklyImportForm">
+                            <div class="field">
+                                <label class="checkbox">
+                                    <input type="checkbox" id="wiEnabled"> Enable weekly auto-import
+                                </label>
+                                <p class="help">When disabled, the schedule and manual Run Now are paused (manual runs still work).</p>
+                            </div>
+
+                            <hr>
+
+                            <div class="columns is-multiline">
+                                <div class="column is-one-third">
+                                    <div class="field">
+                                        <label class="label is-small" for="wiCount">Songs per week</label>
+                                        <div class="control">
+                                            <input id="wiCount" class="input is-small" type="number" min="5" max="15" step="1" value="10" style="max-width: 120px;">
+                                        </div>
+                                        <p class="help">5–15, default 10.</p>
+                                    </div>
+                                </div>
+                                <div class="column is-two-thirds">
+                                    <div class="field">
+                                        <label class="label is-small">&nbsp;</label>
+                                        <label class="checkbox">
+                                            <input type="checkbox" id="wiRandomize"> Pick a random number between 5 and 15 each week
+                                        </label>
+                                        <p class="help">When checked, the fixed count above is ignored for new weekly runs.</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="columns is-multiline">
+                                <div class="column is-one-quarter">
+                                    <div class="field">
+                                        <label class="label is-small" for="wiDay">Day</label>
+                                        <div class="control">
+                                            <div class="select is-small is-fullwidth">
+                                                <select id="wiDay">
+                                                    <option value="1">Monday</option>
+                                                    <option value="2">Tuesday</option>
+                                                    <option value="3">Wednesday</option>
+                                                    <option value="4">Thursday</option>
+                                                    <option value="5">Friday</option>
+                                                    <option value="6">Saturday</option>
+                                                    <option value="7">Sunday</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="column is-one-quarter">
+                                    <div class="field">
+                                        <label class="label is-small" for="wiHour">Hour (0–23)</label>
+                                        <div class="control">
+                                            <input id="wiHour" class="input is-small" type="number" min="0" max="23" step="1" value="3">
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="column is-one-quarter">
+                                    <div class="field">
+                                        <label class="label is-small" for="wiMinute">Minute (0–59)</label>
+                                        <div class="control">
+                                            <input id="wiMinute" class="input is-small" type="number" min="0" max="59" step="1" value="0">
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="column is-one-quarter">
+                                    <div class="field">
+                                        <label class="label is-small">&nbsp;</label>
+                                        <label class="checkbox">
+                                            <input type="checkbox" id="wiCatchUp"> Catch up after downtime
+                                        </label>
+                                        <p class="help">Run on next startup if a scheduled week was missed.</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="field">
+                                <div class="control">
+                                    <button id="wiSaveBtn" type="button" class="button is-success is-small" onclick="JMedia.WeeklyImport.save()"><i class="pi pi-save mr-1"></i> Save Settings</button>
+                                    <button id="wiRunBtn" type="button" class="button is-primary is-small ml-2" onclick="JMedia.WeeklyImport.runNow()"><i class="pi pi-play mr-1"></i> Run Now</button>
+                                    <span id="wiSaveStatus" class="ml-3 help" style="display: none;"></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <hr>
+
+                        <div class="level mb-2">
+                            <div class="level-left"><h6 class="title is-6">Status</h6></div>
+                        </div>
+                        <div id="wiStatusSummary" class="mb-3 has-text-grey">Loading weekly import status...</div>
+                        <div id="wiLastRun" class="mb-2"></div>
+                    </div>
+                </div>
+
                 <!-- System Tab -->
                 <div id="system" class="tab-pane">
                     <div class="glass-box p-6 admin-only">

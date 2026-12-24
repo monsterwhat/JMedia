@@ -38,6 +38,34 @@ struct DownloadedFileResolution {
     resolved_path: Option<PathBuf>,
 }
 
+/// Outcome of one candidate in a weekly background import batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchItemStatus {
+    Imported,
+    AlreadyExists,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchItemResult {
+    pub query: String,
+    pub status: BatchItemStatus,
+    pub song_id: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BatchImportResult {
+    pub items: Vec<BatchItemResult>,
+    pub imported: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum BatchImportError {
+    Busy,
+    Failed(String),
+}
+
 pub struct ImportService {
     installation: Arc<InstallationService>,
     hub: Arc<ImportStatusHub>,
@@ -202,6 +230,160 @@ impl ImportService {
         self.is_importing.store(false, Ordering::Release);
         self.is_cancelled.store(false, Ordering::Release);
         self.broadcast("[IMPORT_FINISHED]", profile_id);
+    }
+
+    /// Background batch import used by the weekly auto-import job.
+    ///
+    /// Each query is downloaded through yt-dlp only. Already-owned songs are
+    /// skipped, failed downloads are recorded, and the loop stops as soon as
+    /// `target_imports` new songs have been added to the library. Nothing is
+    /// added to a playlist or the playback queue.
+    pub async fn import_youtube_candidates(
+        &self,
+        queries: Vec<String>,
+        target_imports: usize,
+        profile_id: Option<i64>,
+    ) -> Result<BatchImportResult, BatchImportError> {
+        if target_imports == 0 || queries.is_empty() {
+            return Ok(BatchImportResult::default());
+        }
+        if self
+            .is_importing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(BatchImportError::Busy);
+        }
+        self.is_cancelled.store(false, Ordering::Release);
+        self.download.reset_cancelled();
+        self.replace_current_urls(queries.clone());
+
+        let result = self
+            .import_youtube_candidates_inner(&queries, target_imports, profile_id)
+            .await;
+
+        self.replace_current_urls(Vec::new());
+        self.finish_import(profile_id);
+        result.map_err(BatchImportError::Failed)
+    }
+
+    async fn import_youtube_candidates_inner(
+        &self,
+        queries: &[String],
+        target_imports: usize,
+        profile_id: Option<i64>,
+    ) -> Result<BatchImportResult, String> {
+        let settings = self.load_settings().await?;
+        let library_root = self.library_root_from_settings(&settings);
+        let download_path = library_root.join("import");
+        tokio::fs::create_dir_all(&download_path)
+            .await
+            .map_err(|e| format!("Could not create import folder: {e}"))?;
+
+        self.broadcast(
+            format!(
+                "Starting weekly import: up to {target_imports} new song(s) from {} candidate(s).\n",
+                queries.len()
+            ),
+            profile_id,
+        );
+
+        let mut batch = BatchImportResult::default();
+        for query in queries {
+            if batch.imported >= target_imports {
+                break;
+            }
+            if self.is_cancelled.load(Ordering::Acquire) {
+                self.broadcast("Weekly import cancelled.\n", profile_id);
+                break;
+            }
+
+            if let Some(existing) = self.find_existing_song(query).await {
+                batch.items.push(BatchItemResult {
+                    query: query.clone(),
+                    status: BatchItemStatus::AlreadyExists,
+                    song_id: Some(existing.id),
+                    error: None,
+                });
+                continue;
+            }
+
+            self.broadcast(format!("Weekly import candidate: {query}\n"), profile_id);
+            let download_result = self
+                .download
+                .download_youtube(query, None, None, None, &download_path, profile_id)
+                .await;
+
+            match download_result {
+                Ok(download_result) => {
+                    match self
+                        .process_download_result(&download_result, &download_path, None, profile_id)
+                        .await
+                    {
+                        Ok(songs) => {
+                            let only_skipped_existing = download_result.downloaded_files.is_empty()
+                                && !download_result.skipped_songs.is_empty();
+                            match songs.first() {
+                                Some(song) if only_skipped_existing => {
+                                    batch.items.push(BatchItemResult {
+                                        query: query.clone(),
+                                        status: BatchItemStatus::AlreadyExists,
+                                        song_id: Some(song.id),
+                                        error: None,
+                                    });
+                                }
+                                Some(song) => {
+                                    batch.imported += 1;
+                                    batch.items.push(BatchItemResult {
+                                        query: query.clone(),
+                                        status: BatchItemStatus::Imported,
+                                        song_id: Some(song.id),
+                                        error: None,
+                                    });
+                                }
+                                None => {
+                                    batch.items.push(BatchItemResult {
+                                        query: query.clone(),
+                                        status: BatchItemStatus::Failed,
+                                        song_id: None,
+                                        error: Some(
+                                            "Download completed but no song was imported"
+                                                .to_string(),
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            batch.items.push(BatchItemResult {
+                                query: query.clone(),
+                                status: BatchItemStatus::Failed,
+                                song_id: None,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    batch.items.push(BatchItemResult {
+                        query: query.clone(),
+                        status: BatchItemStatus::Failed,
+                        song_id: None,
+                        error: Some(e),
+                    });
+                }
+            }
+        }
+
+        self.broadcast(
+            format!(
+                "Weekly import finished: {} new song(s) imported from {} attempt(s).\n",
+                batch.imported,
+                batch.items.len()
+            ),
+            profile_id,
+        );
+        Ok(batch)
     }
 
     /// `ImportService.startDownload` (single URL / REST download endpoint).
@@ -692,13 +874,14 @@ impl ImportService {
         download_path: &Path,
         file_extension: &str,
     ) -> Vec<DownloadedFileResolution> {
+        let canonical_root = tokio::fs::canonicalize(download_path).await.ok();
         let mut resolutions = Vec::with_capacity(download_result.downloaded_files.len());
-        for sanitized in &download_result.downloaded_files {
+        for (index, sanitized) in download_result.downloaded_files.iter().enumerate() {
             // Java `processDownloadResult` only checks
             // `normalizedDownloadPath.resolve(filename + fileExtension)` where
             // `filename` is already `sanitizeFilename`-processed.
             let java_exact_path = download_path.join(format!("{sanitized}{file_extension}"));
-            let resolved_path = match tokio::fs::metadata(&java_exact_path).await {
+            let mut resolved_path = match tokio::fs::metadata(&java_exact_path).await {
                 Ok(meta) if meta.is_file() => Some(java_exact_path.clone()),
                 Ok(_) => None,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -711,6 +894,37 @@ impl ImportService {
                     None
                 }
             };
+
+            // Modern yt-dlp reports the real destination path (including its
+            // extension). Prefer that exact path when it resolves inside the
+            // import directory; the historical sanitized-name branch above is
+            // kept for SpotDL/legacy formats.
+            if resolved_path.is_none()
+                && let Some(raw) = download_result.raw_downloaded_files.get(index)
+            {
+                let raw_trimmed = raw.trim();
+                if !raw_trimmed.is_empty() {
+                    let raw_candidate = if Path::new(raw_trimmed).is_absolute() {
+                        PathBuf::from(raw_trimmed)
+                    } else {
+                        download_path.join(raw_trimmed)
+                    };
+                    let inside_root = match (
+                        &canonical_root,
+                        tokio::fs::canonicalize(&raw_candidate).await,
+                    ) {
+                        (Some(root), Ok(canonical)) => {
+                            let ok = canonical.starts_with(root);
+                            if ok { Some(canonical) } else { None }
+                        }
+                        _ => None,
+                    };
+                    if inside_root.is_some() {
+                        resolved_path = Some(raw_candidate);
+                    }
+                }
+            }
+
             if resolved_path.is_none() {
                 debug!(
                     "Downloaded file could not be resolved on disk: {}",

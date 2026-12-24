@@ -161,3 +161,10 @@ SQLite databases, logs, downloaded media, or generated artwork.
   JASSUB adds `timeOffset` to mediaTime, so use `streamStartOffset - correction`.
   HLS `data.startTime` and `X-Stream-Origin` are authoritative (`exact=1`), and
   recreating an HLS session must rebuild active subtitles for the new offset.
+- 2026-12-24: Weekly auto-import (`weekly_import.rs`, migration 0019) is keyless:
+  Deezer public API + yt-dlp only. It runs one ISO-week job (5–15 new songs,
+  default 10), backfills owned/failed candidates, writes straight to the global
+  library (no playlist/queue), and exposes admin API `GET/PUT
+  /api/music/weekly-import` + `POST /api/music/weekly-import/run`. Tests:
+  `cargo test -p jmedia-server weekly_import --lib --locked` and
+  `cargo test -p jmedia-db weekly_import_repo --lib --locked`.

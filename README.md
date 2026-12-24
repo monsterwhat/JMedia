@@ -19,6 +19,13 @@ data model as the legacy Java/Quarkus JMedia application.
   produces a fresh ordering each time it is applied.
 - **Music enrichment**: MusicBrainz, AcousticBrainz, Deezer, and TheAudioDB
   lookups with per-provider toggles and cached results.
+- **Weekly auto-import**: an admin-configurable background job adds 5–15 new
+  songs per week (default 10; optional weekly random count) to the global music
+  library. It expands JMedia listening/playlist seed artists plus a weekly
+  rotating seed from Deezer's keyless chart (library fallback) through Deezer
+  related artists/top tracks, then downloads through yt-dlp via the existing
+  import pipeline. Already-owned tracks and failed downloads are backfilled so
+  the target counts only new additions. No API key is required.
 - **Video library**: movie, show, season, and episode organization with
   SmartNaming, watch progress, resume, collections, history, watchlists, and
   metadata from TMDb, OMDb, TVMaze, IntroDB, and other configured providers.

@@ -179,6 +179,7 @@ async fn main() -> anyhow::Result<()> {
         video_conversion: Arc::new(jmedia_server::video_conversion::VideoConversionService::new()),
         installation,
         import,
+        weekly_import: Arc::new(jmedia_server::weekly_import::WeeklyImportService::new()),
         parakeet,
         ai_subtitles,
         music_enrichment: Arc::new(jmedia_server::music_enrichment::MusicEnrichmentService::new()),

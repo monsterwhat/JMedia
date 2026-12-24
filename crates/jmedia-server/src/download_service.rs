@@ -75,6 +75,9 @@ static YTDLP_MERGING_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 static YTDLP_AUDIO_EXTRACTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\[ExtractAudio\] Destination: "([^"]+)""#).expect("valid regex")
 });
+static YTDLP_AUDIO_EXTRACTION_UNQUOTED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[ExtractAudio\] Destination:\s*(.+?)\s*$").expect("valid regex")
+});
 static YOUTUBE_RATE_LIMIT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"too many 429 error responses|rate.*limit|429|Your application has reached a rate/request limit\. Retry will occur after: (\d+) s",
@@ -442,6 +445,16 @@ pub fn parse_line_effect(line: &str) -> Option<LineEffect> {
             sanitized: sanitize_filename(raw),
             raw: raw.to_string(),
         });
+    }
+    // yt-dlp commonly logs the destination without surrounding quotes.
+    if let Some(caps) = YTDLP_AUDIO_EXTRACTION_UNQUOTED_PATTERN.captures(line) {
+        let raw = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if !raw.is_empty() {
+            return Some(LineEffect::DownloadedFile {
+                sanitized: sanitize_filename(raw),
+                raw: raw.to_string(),
+            });
+        }
     }
     None
 }
@@ -1322,6 +1335,73 @@ impl DownloadService {
         result
     }
 
+    /// Download a song through yt-dlp only, ignoring the configured primary
+    /// source and never falling back to SpotDL. Used by the weekly auto-import
+    /// job; manual imports keep using [`Self::download`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_youtube(
+        &self,
+        url: &str,
+        format: Option<&str>,
+        download_threads: Option<i64>,
+        search_threads: Option<i64>,
+        download_path: &Path,
+        profile_id: Option<i64>,
+    ) -> Result<DownloadResult, String> {
+        if self
+            .is_downloading
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("A download is already in progress.".to_string());
+        }
+        let result = self
+            .download_youtube_inner(
+                url,
+                format,
+                download_threads,
+                search_threads,
+                download_path,
+                profile_id,
+            )
+            .await;
+        self.is_downloading.store(false, Ordering::Release);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_youtube_inner(
+        &self,
+        url: &str,
+        format: Option<&str>,
+        download_threads: Option<i64>,
+        search_threads: Option<i64>,
+        download_path: &Path,
+        profile_id: Option<i64>,
+    ) -> Result<DownloadResult, String> {
+        let settings = self.load_settings().await;
+        if !skip_validation_enabled() {
+            self.installation
+                .validate_installation()
+                .await
+                .map_err(|e| {
+                    warn!("Weekly import installation validation failed: {}", e);
+                    e
+                })?;
+        }
+        self.execute_download_with_retry(
+            url,
+            format,
+            download_threads,
+            search_threads,
+            download_path,
+            profile_id,
+            &settings,
+            true,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn download_inner(
         &self,
@@ -1352,6 +1432,7 @@ impl DownloadService {
             download_path,
             profile_id,
             &settings,
+            false,
         )
         .await
     }
@@ -1394,8 +1475,21 @@ impl DownloadService {
         download_path: &Path,
         profile_id: Option<i64>,
         settings: &SettingsRow,
+        force_youtube: bool,
     ) -> Result<DownloadResult, String> {
-        let strategy = determine_download_strategy(url, settings)?;
+        let strategy = if force_youtube {
+            if !(is_song_search_query(url) || is_youtube_url(url)) {
+                return Err(
+                    "Weekly import only accepts yt-dlp search queries or YouTube URLs".to_string(),
+                );
+            }
+            DownloadStrategy {
+                source: SettingsDownloadSource::Youtube,
+                has_fallback: false,
+            }
+        } else {
+            determine_download_strategy(url, settings)?
+        };
         let mut result = DownloadResult::default();
         let mut retry_count: i32 = 0;
         let mut should_retry = true;
@@ -1973,6 +2067,13 @@ mod tests {
             Some(LineEffect::DownloadedFile {
                 sanitized: "tmpimportArtist - Song.mp3".to_string(),
                 raw: "/tmp/import/Artist - Song.mp3".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_line_effect("[ExtractAudio] Destination: C:\\music\\import\\Artist - Song.mp3"),
+            Some(LineEffect::DownloadedFile {
+                sanitized: "CmusicimportArtist - Song.mp3".to_string(),
+                raw: "C:\\music\\import\\Artist - Song.mp3".to_string(),
             })
         );
         assert_eq!(parse_line_effect("plain output line"), None);

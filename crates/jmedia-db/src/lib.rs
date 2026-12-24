@@ -40,6 +40,9 @@ pub mod media_directory_repo;
 /// Playback state + playback history repositories.
 pub mod playback_repo;
 
+/// Weekly automatic music import config/runs/items (`weekly_import_*` tables).
+pub mod weekly_import_repo;
+
 /// Persisted video scan lifecycle + processed paths (`scan_state` table).
 pub mod scan_state_repo;
 
