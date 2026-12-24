@@ -200,7 +200,35 @@ class SubtitleManager {
             bottom: 60,
             correction: 0
         };
-        return { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
+        const style = { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
+        // Correction is stored in its own key so the WebVTT and ASS paths can
+        // read it without going through the style JSON. Always expose the live
+        // value here so the settings UI does not show 0.0s for a nonzero offset.
+        style.correction = this.getCorrection();
+        return style;
+    }
+
+    getCorrection() {
+        try {
+            const value = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
+            return Number.isFinite(value) ? value : 0;
+        } catch (e) {
+            console.warn('[SubtitleManager] Could not read subtitle correction:', e);
+            return 0;
+        }
+    }
+
+    formatCorrection(value) {
+        const numeric = Number(value);
+        const correction = Number.isFinite(numeric) ? numeric : 0;
+        return (correction > 0 ? '+' : '') + correction.toFixed(1) + 's';
+    }
+
+    updateCorrectionDisplays(value) {
+        const text = this.formatCorrection(value);
+        document.querySelectorAll('#subCorrectionVal, #subtitleCorrectionVal').forEach((el) => {
+            el.textContent = text;
+        });
     }
 
     applySavedStyle() {
@@ -531,6 +559,11 @@ class SubtitleManager {
     }
 
     applyGlobalStyle(style) {
+        style = Object.assign({}, style, {
+            correction: Number.isFinite(Number(style && style.correction))
+                ? Number(style.correction)
+                : this.getCorrection()
+        });
         this.baseBottomOffset = parseInt(style.bottom) || 60;
         this.currentStyle = style;
 
@@ -774,22 +807,25 @@ class SubtitleManager {
     }
 
     initCorrectionUI() {
-        const correction = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
-        const valEl = document.getElementById('subCorrectionVal');
-        if (valEl) valEl.textContent = correction.toFixed(1) + 's';
+        this.updateCorrectionDisplays(this.getCorrection());
     }
 
     adjustCorrection(delta) {
-        let correction = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
-        correction = Math.round((correction + delta) * 10) / 10;
-        localStorage.setItem('jmedia_subtitle_correction', correction);
-        
-        const valEl = document.getElementById('subCorrectionVal');
-        if (valEl) {
-            valEl.textContent = (correction >= 0 ? '+' : '') + correction.toFixed(1) + 's';
+        const step = Number(delta);
+        if (!Number.isFinite(step)) {
+            console.warn('[SubtitleManager] Ignoring non-finite subtitle correction step:', delta);
+            return;
         }
-        
-        if (window.currentPlayerInstance) {
+        const correction = Math.round((this.getCorrection() + step) * 10) / 10;
+        try {
+            localStorage.setItem('jmedia_subtitle_correction', String(correction));
+        } catch (e) {
+            console.warn('[SubtitleManager] Could not persist subtitle correction:', e);
+            return;
+        }
+        this.updateCorrectionDisplays(correction);
+
+        if (window.currentPlayerInstance && window.currentPlayerInstance.loadSubtitles) {
             window.currentPlayerInstance.loadSubtitles(true); // true = keep menu open
         }
     }

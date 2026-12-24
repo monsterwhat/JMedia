@@ -625,12 +625,11 @@ if (typeof window.SimplePlayer === 'undefined') {
                         try { stillCurrent = this.video.src === new URL(streamUrl, window.location.href).href; } catch (e) { window.__jmediaDbg('[SimplePlayer] Could not compare the current stream url:', e); }
                         if (!stillCurrent) return;
                         if (origin === null) return;
-                        this._streamOriginAuthoritative = true;
-                        if (Math.abs(origin - (this.streamStartOffset || 0)) < 0.05) return;
-                        this.streamStartOffset = origin;
-                        // Subtitles were requested with the requested offset; rebuild
-                        // them on the real content start.
-                        this.subtitleController.loadSubtitles();
+                        // Marks the offset authoritative (exact=1) and rebuilds
+                        // the active subtitle surface even when the origin equals
+                        // the requested offset, because exact=false was used for
+                        // the initial track fetch.
+                        this.streamMgr._applyResolvedStreamOrigin(origin);
                     });
                 };
                 setupStream(savedTime);
@@ -1120,6 +1119,26 @@ if (typeof window.SimplePlayer === 'undefined') {
                             // raw element seek — native-seeks in-buffer, reloads
                             // via ?start= past-buffer (prevents stall on past-buffer targets).
                             this.performServerSeek(t);
+                        }
+                    } else if (ctype === 'set-subtitle-offset') {
+                        if (this._destroyed) return;
+                        const rawOffset = cmd.payload && cmd.payload.offset;
+                        const parsed = typeof rawOffset === 'number' ? rawOffset : parseFloat(rawOffset);
+                        if (!Number.isFinite(parsed)) return;
+                        const offset = Math.round(parsed * 10) / 10;
+                        try {
+                            localStorage.setItem('jmedia_subtitle_correction', String(offset));
+                        } catch (e) {
+                            console.warn('[SimplePlayer] Could not persist remote subtitle offset:', e);
+                            return;
+                        }
+                        if (window.subtitleManager && typeof window.subtitleManager.updateCorrectionDisplays === 'function') {
+                            window.subtitleManager.updateCorrectionDisplays(offset);
+                        } else if (this.subtitleSettingsUI && typeof this.subtitleSettingsUI._updateCorrectionUI === 'function') {
+                            this.subtitleSettingsUI._updateCorrectionUI(offset);
+                        }
+                        if (this.lastSelectedTrackId && this.lastSelectedTrackId !== 'off' && this.loadSubtitles) {
+                            this.loadSubtitles(true);
                         }
                     }
                     } finally {

@@ -864,6 +864,49 @@ pub async fn select_audio(
     body_json(StatusCode::OK, json!({ "success": true }))
 }
 
+/// `POST /api/video/playback/set-subtitle-offset` (body JSON: `{offset}`)
+pub async fn set_subtitle_offset(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if crate::http::require_content_type(&headers, "application/json").is_err() {
+        tracing::warn!("set-subtitle-offset rejected: Content-Type must be application/json");
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("set-subtitle-offset invalid JSON body: {}", e);
+            return body_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "success": false, "error": "Invalid JSON body" }),
+            );
+        }
+    };
+    let raw_offset = match parsed.get("offset") {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let Some(offset) = raw_offset.filter(|v| v.is_finite()) else {
+        tracing::warn!("set-subtitle-offset rejected: missing or non-finite offset");
+        return body_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "success": false, "error": "offset required" }),
+        );
+    };
+    let offset = (offset.clamp(-5.0, 5.0) * 10.0).round() / 10.0;
+    if let Some(pid) = command_profile(&state, &ctx).await {
+        state
+            .video_ctrl
+            .broadcast_command(pid, "set-subtitle-offset", json!({ "offset": offset }))
+            .await;
+    }
+    body_json(StatusCode::OK, json!({ "success": true, "offset": offset }))
+}
+
 /// `GET /api/video/playback/subtitle-tracks?videoId=`
 pub async fn get_subtitle_tracks(State(state): State<AppState>, Query(q): Query<Q>) -> Response {
     let video_id = match crate::http::query_long(&q, "videoId") {

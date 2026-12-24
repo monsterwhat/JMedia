@@ -74,29 +74,58 @@
         }
 
         _updateCorrectionUI(val) {
-            const el = document.getElementById('subtitleCorrectionVal');
-            if (el) el.textContent = (val > 0 ? '+' : '') + val.toFixed(1) + 's';
+            const numeric = Number(val);
+            const correction = Number.isFinite(numeric) ? numeric : 0;
+            if (window.subtitleManager && typeof window.subtitleManager.updateCorrectionDisplays === 'function') {
+                window.subtitleManager.updateCorrectionDisplays(correction);
+                return;
+            }
+            const text = (correction > 0 ? '+' : '') + correction.toFixed(1) + 's';
+            document.querySelectorAll('#subtitleCorrectionVal, #subCorrectionVal').forEach((el) => {
+                el.textContent = text;
+            });
         }
 
         adjustCorrection(delta) {
-            let current = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || 0);
-            current += delta;
-            localStorage.setItem('jmedia_subtitle_correction', current);
-            this._updateCorrectionUI(current);
+            const step = Number(delta);
+            if (!Number.isFinite(step)) {
+                console.warn('[SubtitleSettings] Ignoring non-finite subtitle correction step:', delta);
+                return;
+            }
+            const mgr = window.subtitleManager;
+            const current = mgr && typeof mgr.getCorrection === 'function'
+                ? mgr.getCorrection()
+                : (() => {
+                    const parsed = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
+                    return Number.isFinite(parsed) ? parsed : 0;
+                })();
+            const next = Math.round((current + step) * 10) / 10;
+            try {
+                localStorage.setItem('jmedia_subtitle_correction', String(next));
+            } catch (e) {
+                console.warn('[SubtitleSettings] Could not persist subtitle correction:', e);
+                return;
+            }
+            this._updateCorrectionUI(next);
 
             const p = this.player || window.currentPlayerInstance;
             if (p && p.loadSubtitles) {
-                p.loadSubtitles();
+                p.loadSubtitles(true);
             }
         }
 
         resetCorrection() {
-            localStorage.setItem('jmedia_subtitle_correction', 0);
+            try {
+                localStorage.setItem('jmedia_subtitle_correction', '0');
+            } catch (e) {
+                console.warn('[SubtitleSettings] Could not reset subtitle correction:', e);
+                return;
+            }
             this._updateCorrectionUI(0);
 
             const p = this.player || window.currentPlayerInstance;
             if (p && p.loadSubtitles) {
-                p.loadSubtitles();
+                p.loadSubtitles(true);
             }
         }
 
@@ -287,9 +316,6 @@
                     lineHeight: 1.4,
                     bottom: parseInt(bottomEl.value)
                 });
-            }
-            if (typeof window.reapplyAssSubtitleStyles === 'function') {
-                window.reapplyAssSubtitleStyles();
             }
             this.toggle();
         }

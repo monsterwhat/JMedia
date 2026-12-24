@@ -157,3 +157,7 @@ SQLite databases, logs, downloaded media, or generated artwork.
 - 2026-12-24: Width-variant caches must treat zero-byte files as invalid and be
   written through a temp file then renamed; a reboot during FFmpeg otherwise
   leaves a fresh-mtime empty `*_288.webp` that gets served as a 0-byte image.
+- 2026-12-24: Subtitle timing: `jmedia_subtitle_correction` is positive = later;
+  JASSUB adds `timeOffset` to mediaTime, so use `streamStartOffset - correction`.
+  HLS `data.startTime` and `X-Stream-Origin` are authoritative (`exact=1`), and
+  recreating an HLS session must rebuild active subtitles for the new offset.

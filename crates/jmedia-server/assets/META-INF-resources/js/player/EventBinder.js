@@ -485,9 +485,16 @@
 
             const correctionVal = p.container.querySelector('#subCorrectionVal');
             if (correctionVal) {
+                // The panel is built after subtitle-manager's constructor ran, so
+                // initialise the visible correction from storage here.
+                if (window.subtitleManager && typeof window.subtitleManager.getCorrection === 'function'
+                        && typeof window.subtitleManager.updateCorrectionDisplays === 'function') {
+                    window.subtitleManager.updateCorrectionDisplays(window.subtitleManager.getCorrection());
+                }
                 correctionVal.onclick = (e) => {
                     e.stopPropagation();
-                    const currentVal = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
+                    let currentVal = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
+                    if (!Number.isFinite(currentVal)) currentVal = 0;
                     const input = document.createElement('input');
                     input.type = 'number';
                     input.step = '0.1';
@@ -496,11 +503,21 @@
                     input.style.cssText = 'width: 70px; text-align: center; background: #333; color: white; border: 1px solid #48c774; border-radius: 4px; padding: 4px; font-family: monospace; font-size: 0.9rem;';
 
                     const saveValue = () => {
-                        let val = parseFloat(input.value) || 0;
+                        const parsed = parseFloat(input.value);
+                        let val = Number.isFinite(parsed) ? parsed : 0;
                         val = Math.round(val * 10) / 10;
-                        localStorage.setItem('jmedia_subtitle_correction', val);
-                        correctionVal.textContent = (val >= 0 ? '+' : '') + val.toFixed(1) + 's';
-                        if (window.currentPlayerInstance) {
+                        try {
+                            localStorage.setItem('jmedia_subtitle_correction', String(val));
+                        } catch (err) {
+                            console.warn('[SimplePlayer] Could not persist subtitle correction:', err);
+                            return;
+                        }
+                        if (window.subtitleManager && typeof window.subtitleManager.updateCorrectionDisplays === 'function') {
+                            window.subtitleManager.updateCorrectionDisplays(val);
+                        } else {
+                            correctionVal.textContent = (val > 0 ? '+' : '') + val.toFixed(1) + 's';
+                        }
+                        if (window.currentPlayerInstance && window.currentPlayerInstance.loadSubtitles) {
                             window.currentPlayerInstance.loadSubtitles(true);
                         }
                     };
@@ -531,10 +548,19 @@
 
             p.container.querySelector('#subResetBtn').onclick = (e) => {
                 e.stopPropagation();
-                localStorage.setItem('jmedia_subtitle_correction', 0);
-                const valEl = document.getElementById('subCorrectionVal');
-                if (valEl) valEl.textContent = '0.0s';
-                if (window.currentPlayerInstance) {
+                try {
+                    localStorage.setItem('jmedia_subtitle_correction', '0');
+                } catch (err) {
+                    console.warn('[SimplePlayer] Could not reset subtitle correction:', err);
+                    return;
+                }
+                if (window.subtitleManager && typeof window.subtitleManager.updateCorrectionDisplays === 'function') {
+                    window.subtitleManager.updateCorrectionDisplays(0);
+                } else {
+                    const valEl = document.getElementById('subCorrectionVal');
+                    if (valEl) valEl.textContent = '0.0s';
+                }
+                if (window.currentPlayerInstance && window.currentPlayerInstance.loadSubtitles) {
                     window.currentPlayerInstance.loadSubtitles(true);
                 }
             };

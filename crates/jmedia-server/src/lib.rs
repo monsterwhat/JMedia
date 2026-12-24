@@ -1159,6 +1159,10 @@ pub fn app(state: AppState) -> Router {
             post(video_playback_api::select_audio),
         )
         .route(
+            "/api/video/playback/set-subtitle-offset",
+            post(video_playback_api::set_subtitle_offset),
+        )
+        .route(
             "/api/video/playback/subtitle-tracks",
             get(video_playback_api::get_subtitle_tracks),
         )

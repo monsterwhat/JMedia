@@ -492,14 +492,22 @@
                 // before the request. Use the server-reported value everywhere
                 // the clock/subtitles are derived, or both are off by the GOP
                 // distance (~1 s) and it changes on every seek.
-                const effectiveStart = (typeof data.startTime === 'number' && data.startTime > 0)
-                    ? data.startTime : savedTime;
-                if (Math.abs(effectiveStart - (p.streamStartOffset || 0)) > 0.05) {
+                const previousOffset = p.streamStartOffset || 0;
+                const hasServerStart = typeof data.startTime === 'number'
+                    && Number.isFinite(data.startTime) && data.startTime >= 0;
+                const effectiveStart = hasServerStart ? data.startTime : savedTime;
+                if (hasServerStart) {
+                    if (Math.abs(effectiveStart - previousOffset) > 0.05) {
+                        dbg('[SimplePlayer] HLS content starts at ' + effectiveStart +
+                            's (requested ' + savedTime + 's); realigning clock and subtitles');
+                    }
+                    this._applyResolvedStreamOrigin(effectiveStart);
+                } else if (Math.abs(effectiveStart - previousOffset) > 0.05) {
                     dbg('[SimplePlayer] HLS content starts at ' + effectiveStart +
                         's (requested ' + savedTime + 's); realigning clock and subtitles');
                     p.streamStartOffset = effectiveStart;
-                    if (p.subtitleController) {
-                        p.subtitleController.loadSubtitles();
+                    if (p.lastSelectedTrackId && p.lastSelectedTrackId !== 'off' && p.loadSubtitles) {
+                        p.loadSubtitles(true);
                     }
                 }
                 p._hlsSessionPending = false;
@@ -851,6 +859,7 @@
                 : Math.max(0, p.streamStartOffset > 0 ? p.lastKnownGoodPosition + p.streamStartOffset : p.lastKnownGoodPosition);
             p.initialResumeTime = 0;
             p.streamStartOffset = absTime;
+            p._streamOriginAuthoritative = false;
 
             const setupFallback = () => {
                 // Escalate, don't repeat: a fallback means the copy/HLS path already
@@ -881,6 +890,27 @@
             // loadedmetadata (see setupFallback). There used to be a second,
             // parallel <track> writer here for iOS.
             setupFallback();
+
+            // Resolve the real stream origin for this forced transcode too: the
+            // loadedmetadata subtitle surface may have been built with exact=false
+            // before the server reported where element time 0 actually begins.
+            const fallbackUrl = p.video.src;
+            if (fallbackUrl) {
+                const probeVideoId = p.videoId;
+                const originGen = (p._originGen = (p._originGen || 0) + 1);
+                this.resolveStreamOrigin(fallbackUrl).then((origin) => {
+                    if (p._destroyed || p.videoId !== probeVideoId || originGen !== p._originGen) return;
+                    if (origin === null) return;
+                    let stillCurrent = false;
+                    try {
+                        stillCurrent = p.video.src === new URL(fallbackUrl, window.location.href).href;
+                    } catch (e) {
+                        window.__jmediaDbg('[SimplePlayer] Could not compare the current stream url:', e);
+                    }
+                    if (!stillCurrent) return;
+                    this._applyResolvedStreamOrigin(origin);
+                });
+            }
         }
 
         /**
@@ -1037,10 +1067,13 @@
 
             this._beginSwapGuard();
             this._teardownSource({ keepHlsSession: false });
+            p._streamOriginAuthoritative = false;
 
+            let transcodeUrl = null;
             if (p.needsTranscode) {
                 p.streamStartOffset = Math.max(0, savedTime);
-                p.video.src = this.buildStreamUrl(Math.max(0, savedTime));
+                transcodeUrl = this.buildStreamUrl(Math.max(0, savedTime));
+                p.video.src = transcodeUrl;
             } else {
                 p.streamStartOffset = 0;
                 p.video.src = this.buildStreamUrl(null);
@@ -1055,6 +1088,22 @@
                 }, { once: true });
             }
             p.video.load();
+            if (transcodeUrl) {
+                const originGen = (p._originGen = (p._originGen || 0) + 1);
+                this.resolveStreamOrigin(transcodeUrl).then((origin) => {
+                    if (p._destroyed || p.videoId !== swapVideoId
+                            || (p._swapGen || 0) !== swapGen || originGen !== p._originGen) return;
+                    if (origin === null) return;
+                    let stillCurrent = false;
+                    try {
+                        stillCurrent = p.video.src === new URL(transcodeUrl, window.location.href).href;
+                    } catch (e) {
+                        window.__jmediaDbg('[SimplePlayer] Could not compare the current stream url:', e);
+                    }
+                    if (!stillCurrent) return;
+                    this._applyResolvedStreamOrigin(origin);
+                });
+            }
             if (p.recovery) p.recovery.begin('audio-switch');
 
             // On playing, clear the swap guard and send ONE confirmation broadcast so
@@ -1241,6 +1290,18 @@
             this._resetStreamBookkeeping();
 
             this.initLocalHlsStream(Math.max(0, time));
+
+            // The session restarts at `time`; rebuild the active subtitle surface
+            // when the stream offset changed (or its build state is unknown).
+            // The response path above also rebuilds when the authoritative origin
+            // differs from `time`.
+            if (p.lastSelectedTrackId && p.lastSelectedTrackId !== 'off'
+                    && p.subtitleController
+                    && typeof p.subtitleController.rebuildNeededForSeek === 'function'
+                    && p.subtitleController.rebuildNeededForSeek()
+                    && p.loadSubtitles) {
+                p.loadSubtitles(true);
+            }
 
             // On playing, clear the swap guard and send ONE confirmation broadcast
             // so the server records the new absolute position.
@@ -1577,6 +1638,30 @@
             return null;
         }
 
+        /**
+         * Apply a server-confirmed content origin to the clock and subtitle
+         * surface. Marks the offset authoritative so WebVTT requests use
+         * exact=1 instead of being keyframe-snapped a second time.
+         */
+        _applyResolvedStreamOrigin(origin) {
+            const p = this.player;
+            const previousOffset = p.streamStartOffset || 0;
+            const offsetChanged = Math.abs(origin - previousOffset) >= 0.05;
+            p._streamOriginAuthoritative = true;
+            if (offsetChanged) {
+                p.streamStartOffset = origin;
+                dbg(`[SimplePlayer] Stream origin resolved: ${origin}s (was ${previousOffset}s)`);
+            }
+            const subtitleBuildChanged = p.subtitleController
+                && typeof p.subtitleController.rebuildNeededForSeek === 'function'
+                && p.subtitleController.rebuildNeededForSeek();
+            if ((offsetChanged || subtitleBuildChanged)
+                    && p.lastSelectedTrackId && p.lastSelectedTrackId !== 'off'
+                    && p.loadSubtitles) {
+                p.loadSubtitles(true);
+            }
+        }
+
         _doServerSeek(time) {
             const p = this.player;
             if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
@@ -1644,13 +1729,7 @@
             this.resolveStreamOrigin(seekUrl).then((origin) => {
                 if (p._destroyed || seekGen !== p._seekGen) return;
                 if (origin === null) return;
-                if (Math.abs(origin - (p.streamStartOffset || 0)) < 0.05) return;
-                p.streamStartOffset = origin;
-                p._streamOriginAuthoritative = true;
-                dbg('[SimplePlayer] Seek origin from stream:', origin);
-                // Subtitles were requested with the pre-probe offset; rebuild them now
-                // that the real content start is known.
-                if (p.loadSubtitles) p.loadSubtitles();
+                this._applyResolvedStreamOrigin(origin);
             });
 
             // On playing, clear the swap guard and send ONE confirmation broadcast so
@@ -1667,6 +1746,10 @@
                 if (Math.abs(base - p.streamStartOffset) > 0.1) {
                     dbg(`[SimplePlayer] Correcting streamStartOffset from ${p.streamStartOffset} to ${base} (keyframe gap: ${ct}s)`);
                     p.streamStartOffset = base;
+                    // The corrected start is derived from the actual element
+                    // timeline; mark it authoritative so subtitle requests
+                    // (exact=1) are not keyframe-snapped yet again.
+                    p._streamOriginAuthoritative = true;
                 }
                 // Rebuild the active subtitle track after EVERY server seek, not only
                 // when the keyframe correction is large. The <track> element keeps the

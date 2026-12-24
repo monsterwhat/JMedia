@@ -24,6 +24,16 @@
     // accordingly instead of copying the pixel value verbatim.
     const ASS_REFERENCE_HEIGHT = 720;
 
+    function readSubtitleCorrection() {
+        try {
+            const value = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
+            return Number.isFinite(value) ? value : 0;
+        } catch (e) {
+            console.warn('[Subtitles] Could not read subtitle correction:', e);
+            return 0;
+        }
+    }
+
     function warnSubtitleApiOnce() {
         if (!window.__subtitleApiMissingWarned) {
             window.__subtitleApiMissingWarned = true;
@@ -40,16 +50,28 @@
             const p = this.player;
             dbg('[SimplePlayer] Selecting subtitle track:', trackId);
 
-            p.container.querySelectorAll('.subtitle-option').forEach(el => el.classList.remove('active'));
-            if (element) element.classList.add('active');
             p.subtitleMenu.classList.remove('active');
 
             if (trackId === 'off') {
+                if (element) {
+                    p.container.querySelectorAll('.subtitle-option').forEach(el => el.classList.remove('active'));
+                    element.classList.add('active');
+                }
                 this.turnOffSubtitles();
+                return;
             }
 
-            localStorage.setItem('jmedia_last_track_' + p.videoId, trackId);
+            // Non-off selections are applied through loadSubtitles(), which
+            // creates the <track> / JASSUB renderer and re-clicks the matching
+            // option. Updating only local state here left subtitles off when a
+            // caller (e.g. the sidebar fallback) had no option element to click.
+            try {
+                localStorage.setItem('jmedia_last_track_' + p.videoId, trackId);
+            } catch (e) {
+                console.warn('[SimplePlayer] Could not persist selected subtitle track:', e);
+            }
             p.lastSelectedTrackId = trackId;
+            this.loadSubtitles();
         }
 
         turnOffSubtitles() {
@@ -74,6 +96,18 @@
                     }
                 }
             }
+            // Persist/reflect Off here too, not only in the option click handler:
+            // remote and sidebar callers go straight through this method, and a
+            // stale non-off id made the next loadSubtitles() resurrect the track.
+            try {
+                localStorage.setItem('jmedia_last_track_' + p.videoId, 'off');
+            } catch (e) {
+                console.warn('[SimplePlayer] Could not persist subtitle off state:', e);
+            }
+            p.lastSelectedTrackId = 'off';
+            p.container.querySelectorAll('.subtitle-option').forEach(el => {
+                el.classList.toggle('active', el.id === 'sub-off' || el.dataset.id === 'off');
+            });
         }
 
         /**
@@ -122,14 +156,14 @@
             const p = this.player;
             const track = document.createElement('track');
             track.kind = 'subtitles';
-            const correction = localStorage.getItem('jmedia_subtitle_correction') || 0;
+            const correction = readSubtitleCorrection();
             const startOffset = p.streamStartOffset || 0;
             let src;
             if (window.SubtitleApi) {
                 src = window.SubtitleApi.trackSrc(p.videoId, t, {
                     start: startOffset,
                     exact: !!p._streamOriginAuthoritative,
-                    correction: parseFloat(correction) !== 0 ? correction : undefined
+                    correction: correction !== 0 ? correction : undefined
                 });
             } else {
                 warnSubtitleApiOnce();
@@ -138,7 +172,7 @@
                 // already where the picture begins (a fragment boundary). Re-snapping
                 // it to a keyframe would shift the cues by the gap between the two.
                 if (p._streamOriginAuthoritative) src += '&exact=1';
-                if (parseFloat(correction) !== 0) src += `&correction=${correction}`;
+                if (correction !== 0) src += `&correction=${correction}`;
             }
             track.src = src;
             track.srclang = t.language || 'en';
@@ -260,8 +294,11 @@
                 canvas.className = 'ass-canvas';
                 (wrapper || p.container).appendChild(canvas);
 
-                const userCorrection = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0');
-                const totalOffset = (p.streamStartOffset || 0) + userCorrection;
+                const userCorrection = readSubtitleCorrection();
+                // JASSUB adds timeOffset to mediaTime, while the user-facing
+                // correction contract is positive = later. Subtract it so the
+                // ASS/SSA direction matches the server-shifted WebVTT tracks.
+                const totalOffset = (p.streamStartOffset || 0) - userCorrection;
 
                 // JASSUB matches defaultFont against the *internal* family name of
                 // the bundled woff2 (Liberation Sans), not against the key in
@@ -426,12 +463,7 @@
          */
         _subtitleBuildKey() {
             const p = this.player;
-            let correction = 0;
-            try {
-                correction = parseFloat(localStorage.getItem('jmedia_subtitle_correction') || '0') || 0;
-            } catch (e) {
-                correction = 0;
-            }
+            const correction = readSubtitleCorrection();
             return [
                 p.lastSelectedTrackId == null ? '' : String(p.lastSelectedTrackId),
                 (Number(p.streamStartOffset) || 0).toFixed(2),
