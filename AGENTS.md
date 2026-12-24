@@ -150,3 +150,7 @@ SQLite databases, logs, downloaded media, or generated artwork.
   (greedy template parameter), rejecting ids containing dots/empty ext. TheAudioDB
   enrichment intentionally uses the current public key `123` endpoints (legacy
   keys 1/2 are 404 upstream).
+- 2026-12-23: Never port `JMediaAuthFilter` `/views/` blocking into the Axum
+  middleware: Quarkus serves `META-INF/resources` (including active
+  `views/*.html` SPA fragments) through Vert.x before JAX-RS filters, so `/views/`
+  must remain in `STATIC_RESOURCES` and be served by `ServeDir`.

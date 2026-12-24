@@ -52,6 +52,7 @@ const STATIC_RESOURCES: &[&str] = &[
     "/lib/",
     "/images/",
     "/icons/",
+    "/views/",
     "/logo.png",
     "/manifest.json",
     "/login.html",
@@ -78,10 +79,6 @@ const PASSWORD_CHANGE_ALLOWED: &[&str] = &[
     "/logo.png",
     "/manifest.json",
 ];
-
-fn is_retired_view_path(path: &str) -> bool {
-    path.starts_with("/views/")
-}
 
 fn starts_any(path: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|p| path.starts_with(p))
@@ -339,19 +336,6 @@ pub async fn auth_middleware(
             .into_response();
     }
 
-    // Retired standalone views still live under the static web root
-    // (`views/video.html` and its cinema bundle). They must stay unreachable so a
-    // stale bookmark cannot mount the old player integration
-    // (`JMediaAuthFilter` step 0).
-    if is_retired_view_path(&path) {
-        tracing::info!(
-            "Blocking retired standalone view '{}' requested by {}",
-            path,
-            ip
-        );
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
     // JMediaAuthFilter blocks a rate-limited login IP before JAX-RS parses the
     // request body, with a raw JSON error object.
     if method == Method::POST
@@ -605,10 +589,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retired_views_are_blocked_like_jmedia_auth_filter() {
-        assert!(is_retired_view_path("/views/video.html"));
-        assert!(is_retired_view_path("/views/cinema/player.js"));
-        assert!(!is_retired_view_path("/views"));
-        assert!(!is_retired_view_path("/api/video/ui/hero-fragment"));
+    fn views_are_served_as_static_resources() {
+        // Quarkus serves META-INF/resources through Vert.x before the JAX-RS
+        // JMediaAuthFilter runs, so `/views/*.html` are reachable without a
+        // session and must not be blocked by the auth middleware. The SPA
+        // fetches these fragments for music, video, settings and import.
+        assert!(starts_any("/views/music.html", STATIC_RESOURCES));
+        assert!(starts_any("/views/video.html", STATIC_RESOURCES));
+        assert!(starts_any("/views/settings.html", STATIC_RESOURCES));
+        assert!(starts_any("/views/import.html", STATIC_RESOURCES));
+        assert!(starts_any("/views/video-classic.html", STATIC_RESOURCES));
+        assert!(!starts_any("/views", STATIC_RESOURCES));
     }
 }
