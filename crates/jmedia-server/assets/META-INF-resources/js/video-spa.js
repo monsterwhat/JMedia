@@ -46,6 +46,7 @@ class VideoSPA {
             suggestion: '/api/video/ui/suggestion-fragment',
             adminSuggestions: '/api/video/ui/admin-suggestions-fragment',
             manage: '/api/video/manage',
+            optimize: '/api/video/manage/optimize',
             manageSeries: '/api/video/manage/series/{seriesTitle}',
             needsAttention: '/api/video/manage/needs-attention',
             verification: '/api/video/manage/verification',
@@ -475,6 +476,7 @@ class VideoSPA {
         if (section === 'history') navId = 'nav-video-history';
         if (section === 'watchlist') navId = 'nav-video-watchlist';
         if (section === 'collections' || section === 'collectionEntries') navId = 'nav-collections';
+        if (section === 'optimize') navId = 'nav-manage';
         
         const activeNav = document.getElementById(navId) || document.getElementById('nav-' + section);
         if (activeNav) activeNav.classList.add('active');
@@ -686,6 +688,7 @@ class VideoSPA {
         const labelMap = {
             movies: 'Movies', shows: 'TV Shows',
             history: 'History', watchlist: 'Watchlist', manage: 'Manage Library',
+            optimize: 'Optimize Library',
             needsAttention: 'Needs Attention', verification: 'Verification',
             details: 'Details', external: 'External Link',
             collections: 'Collections', adminHistory: 'All History',
@@ -803,6 +806,7 @@ class VideoSPA {
             watchlist: '<div class="standard-grid">' + cardGrid + '</div>',
             collections: '<div class="standard-grid">' + cardGrid + '</div>',
             manage: '<div class="library-header is-flex is-justify-content-between is-align-items-center" style="flex-wrap:wrap;gap:1rem;"><div><div class="skeleton-block is-skeleton" style="height:1.8rem;width:160px;margin-bottom:0.5rem;"></div><div class="skeleton-block is-skeleton" style="height:1rem;width:80px;"></div></div><div class="is-flex is-align-items-center" style="gap:0.75rem;"><div class="skeleton-block is-skeleton" style="height:2.2em;width:250px;border-radius:999px;"></div><div class="skeleton-block is-skeleton" style="height:2.2em;width:90px;border-radius:999px;"></div></div></div><div class="columns is-multiline mt-4">' + wideCardGrid + '</div>',
+        optimize: '<div class="library-header is-flex is-justify-content-between is-align-items-center" style="flex-wrap:wrap;gap:1rem;"><div><div class="skeleton-block is-skeleton" style="height:1.8rem;width:200px;margin-bottom:0.5rem;"></div><div class="skeleton-block is-skeleton" style="height:1rem;width:340px;"></div></div><div class="is-flex is-align-items-center" style="gap:0.75rem;"><div class="skeleton-block is-skeleton" style="height:2.2em;width:140px;border-radius:999px;"></div><div class="skeleton-block is-skeleton" style="height:2.2em;width:110px;border-radius:999px;"></div></div></div><div class="columns is-multiline mt-4">' + wideCardGrid + '</div>',
             needsAttention: '<div class="library-header is-flex is-justify-content-between is-align-items-center"><div><div class="skeleton-block is-skeleton" style="height:1.8rem;width:180px;margin-bottom:0.5rem;"></div></div><div class="skeleton-block is-skeleton" style="height:2.2em;width:250px;border-radius:999px;"></div></div><div class="columns is-multiline mt-4">' + wideCardGrid + '</div>',
             collectionEntries: '<div style="margin:0 2rem 2rem;border-radius:16px;height:40vh;background:#1a1a1a;display:flex;align-items:flex-end;padding:3rem;"><div><div class="skeleton-block is-skeleton mb-3" style="height:1rem;width:120px;border-radius:4px;"></div><div class="skeleton-block is-skeleton" style="height:3.5rem;width:350px;border-radius:6px;margin-bottom:0.75rem;"></div><div class="skeleton-block is-skeleton" style="height:1.2rem;width:200px;border-radius:4px;"></div></div></div><div style="padding:0 2rem;"><div class="skeleton-block is-skeleton" style="height:2em;width:300px;border-radius:999px;margin-bottom:1.5rem;"></div>' + Array(5).fill('<div class="is-flex is-align-items-center mb-3" style="gap:1rem;"><div class="skeleton-block is-skeleton" style="width:100px;height:56px;border-radius:8px;flex-shrink:0;"></div><div style="flex:1;"><div class="skeleton-lines"><div style="width:60%;"></div><div style="width:40%;"></div></div></div><div class="skeleton-block is-skeleton" style="width:32px;height:32px;border-radius:50%;"></div></div>').join('') + '</div>',
             seasons: heroSkel + '<div class="standard-grid" style="padding:0 1rem;">' + seasonCardGrid + '</div>',

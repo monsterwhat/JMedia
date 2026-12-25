@@ -168,6 +168,26 @@ Use certbot or your certificate manager to manage TLS certificates. Settings
 paths and `JMEDIA_LOCAL_NETWORK_CIDRS` determine whether local clients receive
 non-`Secure` session cookies.
 
+## Video library optimizer
+
+The optimizer re-encodes eligible H.264/legacy videos to HEVC (or H.264/MP4
+with the Compatibility preset) using the installed FFmpeg/FFprobe (`libx265`
+or `libx264` must be available). It runs inside `jmedia.service` one file at a
+time and stores its config, queue, and history in `jmedia-video.db`
+(migration `0020_video_optimization.sql`).
+
+- Enable or pause background conversion and choose a preset from **Manage
+  Library → Optimize Library**; the toggle is persisted and defaults to off.
+- Temporary outputs are written next to the source file, so the video library
+  filesystem needs free space for at least one re-encoded file. Logs are written
+  through the normal `tracing` daily rolling log.
+- Status and inventory are available at `GET /api/video/manage/optimize/status`
+  and `GET /api/video/manage/optimize/inventory`. Mutating optimizer endpoints
+  require an admin session and `Content-Type: application/json`.
+- Cancel active/queued work with `POST /api/video/manage/optimize/cancel`
+  (`{"clearQueued":true}` clears the queue; `false` stops only the active job).
+  Failed or cancelled jobs leave the original file untouched.
+
 ## GitHub Actions and releases
 
 The release workflow is [`.github/workflows/rust.yml`](../.github/workflows/rust.yml).

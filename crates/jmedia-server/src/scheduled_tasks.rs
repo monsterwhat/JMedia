@@ -1001,6 +1001,7 @@ pub fn spawn_all(state: &AppState) -> Vec<JoinHandle<()>> {
         crate::listening_presence::spawn(state.clone()),
         crate::network_stats::spawn(),
         crate::weekly_import::spawn(state.clone()),
+        crate::video_optimizer::spawn(state.clone()),
     ]
 }
 

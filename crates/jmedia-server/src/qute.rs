@@ -2128,6 +2128,7 @@ mod tests {
             "collectionEntriesContent.html",
             "editVideoFragment.html",
             "manageFragment.html",
+            "optimizeFragment.html",
             "seriesEpisodesFragment.html",
             "needsAttentionFragment.html",
             "externalVideoFragment.html",

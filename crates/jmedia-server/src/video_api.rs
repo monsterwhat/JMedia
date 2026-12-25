@@ -110,6 +110,7 @@ pub(crate) fn spawn_video_scan(state: &AppState, force_full: bool, queue_enrichm
                 .await;
         }
         spawn_thumbnail_regeneration(&state_clone);
+        crate::video_optimizer::kick(state_clone.clone());
     });
 }
 
@@ -1441,6 +1442,7 @@ pub async fn scan_movies(
         .await;
         tracing::info!("Movies scan completed. Created {} videos.", summary.created);
         spawn_thumbnail_regeneration(&state_clone);
+        crate::video_optimizer::kick(state_clone.clone());
     });
     ok("Movies scan started (prune missing, find new).")
 }
@@ -1488,6 +1490,7 @@ pub async fn scan_tv_shows(
             summary.created
         );
         spawn_thumbnail_regeneration(&state_clone);
+        crate::video_optimizer::kick(state_clone.clone());
     });
     ok("TV shows scan started (prune missing, find new).")
 }

@@ -168,3 +168,13 @@ SQLite databases, logs, downloaded media, or generated artwork.
   /api/music/weekly-import` + `POST /api/music/weekly-import/run`. Tests:
   `cargo test -p jmedia-server weekly_import --lib --locked` and
   `cargo test -p jmedia-db weekly_import_repo --lib --locked`.
+- 2026-12-25: Video library optimizer (workspace 2.2.0) lives in
+  `video_optimizer.rs` / `video_optimizer_api.rs` with migration
+  `0020_video_optimization.sql` + `video_optimization_repo.rs`; classic UI is
+  `optimizeFragment.html` + `video-optimize.js` (Manage Library → Optimize
+  Library). Tests: `cargo test -p jmedia-db video_optimization_repo --locked`,
+  `cargo test -p jmedia-server video_optimizer --locked`,
+  `cargo test -p jmedia-server video_conversion --locked`, and
+  `node --check` on the new JS. Server deploys require building on Linux
+  (copy source bundle to the server, build with `$HOME/.cargo/bin` on PATH);
+  the Windows release binary is not deployable.

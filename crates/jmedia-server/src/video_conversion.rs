@@ -29,7 +29,6 @@ const TEXT_SUBTITLE_CODECS: &[&str] = &["subrip", "ass", "ssa", "mov_text", "tex
 const AUDIO_REMUX_COPY_CODECS: &[&str] = &["aac", "mp3", "flac"];
 const AUDIO_REMUX_FAILED_COOLDOWN_MS: i64 = 30 * 60 * 1000;
 const FFMPEG_STALL_TIMEOUT_MS: u64 = 15 * 60 * 1000;
-const FFMPEG_STALL_POLL_MS: u64 = 30_000;
 const QUEUED_JOB_TTL_MS: i64 = 60 * 60 * 1000;
 const PENDING_FINALIZE_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const BATCH_TTL_MS: i64 = 30 * 60 * 1000;
@@ -45,6 +44,9 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+pub const DEFAULT_MIN_SAVINGS_PERCENT: i64 = 5;
+pub const DEFAULT_MIN_SAVINGS_BYTES: i64 = 25 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConversionOptions {
     pub target_codec: String,
@@ -54,6 +56,11 @@ pub struct ConversionOptions {
     pub preset: Option<String>,
     pub max_height: i64,
     pub keep_original: bool,
+    /// When true, validate the produced file (streams, duration, colour/HDR,
+    /// packet scan and size savings) before replacing the input.
+    pub verify_output: bool,
+    pub min_savings_percent: i64,
+    pub min_savings_bytes: i64,
 }
 
 impl Default for ConversionOptions {
@@ -72,6 +79,9 @@ impl ConversionOptions {
             preset: None,
             max_height: 0,
             keep_original: true,
+            verify_output: false,
+            min_savings_percent: DEFAULT_MIN_SAVINGS_PERCENT,
+            min_savings_bytes: DEFAULT_MIN_SAVINGS_BYTES,
         }
     }
 }
@@ -132,6 +142,7 @@ pub struct ConversionJob {
     pub video_id: i64,
     pub start_time: i64,
     state: Mutex<JobState>,
+    cancelled: AtomicBool,
 }
 
 impl ConversionJob {
@@ -148,7 +159,16 @@ impl ConversionJob {
                 end_time: 0,
                 options: ConversionOptions::defaults(),
             }),
+            cancelled: AtomicBool::new(false),
         }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     fn lock(&self) -> MutexGuard<'_, JobState> {
@@ -278,6 +298,7 @@ struct PendingFinalize {
     temp_output: PathBuf,
     output_path: PathBuf,
     keep_original: bool,
+    target_container: Option<String>,
     created_at: i64,
 }
 
@@ -317,6 +338,8 @@ pub struct VideoConversionService {
     finalize_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     pending_queue: Mutex<VecDeque<i64>>,
     pending_batch_options: Mutex<HashMap<i64, ConversionOptions>>,
+    cancelled_queue_videos: Mutex<HashSet<i64>>,
+    workflow_pending_cleanup: Mutex<Vec<PathBuf>>,
     queue_processing: AtomicBool,
     conversion_lock: tokio::sync::Mutex<()>,
     job_create_lock: tokio::sync::Mutex<()>,
@@ -340,6 +363,8 @@ impl VideoConversionService {
             finalize_locks: Mutex::new(HashMap::new()),
             pending_queue: Mutex::new(VecDeque::new()),
             pending_batch_options: Mutex::new(HashMap::new()),
+            cancelled_queue_videos: Mutex::new(HashSet::new()),
+            workflow_pending_cleanup: Mutex::new(Vec::new()),
             queue_processing: AtomicBool::new(false),
             conversion_lock: tokio::sync::Mutex::new(()),
             job_create_lock: tokio::sync::Mutex::new(()),
@@ -388,6 +413,50 @@ impl VideoConversionService {
             Ok(g) => g.get(batch_id).cloned(),
             Err(poisoned) => poisoned.into_inner().get(batch_id).cloned(),
         }
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> bool {
+        if let Some(job) = self.get_job_status(job_id) {
+            job.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_video_job(&self, video_id: i64) -> Option<String> {
+        let job_id = match self.video_to_job.lock() {
+            Ok(g) => g.get(&video_id).cloned(),
+            Err(poisoned) => poisoned.into_inner().get(&video_id).cloned(),
+        }?;
+        self.cancel_job(&job_id);
+        Some(job_id)
+    }
+
+    /// Cancel a batch and all of its active/queued jobs. Returns true when the
+    /// batch exists.
+    pub fn cancel_batch(&self, batch_id: &str) -> bool {
+        let Some(batch) = self.get_batch_info(batch_id) else {
+            return false;
+        };
+        batch.cancelled.store(true, Ordering::SeqCst);
+        match self.cancelled_queue_videos.lock() {
+            Ok(mut q) => {
+                for id in &batch.video_ids {
+                    q.insert(*id);
+                }
+            }
+            Err(poisoned) => {
+                let mut q = poisoned.into_inner();
+                for id in &batch.video_ids {
+                    q.insert(*id);
+                }
+            }
+        }
+        for video_id in &batch.video_ids {
+            self.cancel_video_job(*video_id);
+        }
+        true
     }
 
     fn is_mp4_file(video: &VideoRow) -> bool {
@@ -579,6 +648,25 @@ impl VideoConversionService {
                 }
                 break;
             };
+            let cancelled_queued = match self.cancelled_queue_videos.lock() {
+                Ok(mut g) => g.remove(&video_id),
+                Err(poisoned) => poisoned.into_inner().remove(&video_id),
+            };
+            if cancelled_queued {
+                match self.pending_batch_options.lock() {
+                    Ok(mut g) => {
+                        g.remove(&video_id);
+                    }
+                    Err(poisoned) => {
+                        poisoned.into_inner().remove(&video_id);
+                    }
+                }
+                info!(
+                    "Skipping cancelled queued conversion for video {}",
+                    video_id
+                );
+                continue;
+            }
             let options = match self.pending_batch_options.lock() {
                 Ok(mut g) => g.remove(&video_id),
                 Err(poisoned) => poisoned.into_inner().remove(&video_id),
@@ -778,7 +866,10 @@ impl VideoConversionService {
         }
     }
 
-    async fn resolve_input_path(state: &AppState, video: &VideoRow) -> Result<PathBuf, String> {
+    pub(crate) async fn resolve_video_input_path(
+        state: &AppState,
+        video: &VideoRow,
+    ) -> Result<PathBuf, String> {
         let library_path = Self::license_path_value(state).await;
         let Some(raw_path) = video.path.as_deref() else {
             return Err("Video has no file path".to_string());
@@ -799,6 +890,38 @@ impl VideoConversionService {
             return Err(format!("Input file not found: {}", input_path.display()));
         }
         Ok(input_path)
+    }
+
+    /// Compute the input, final output and hidden temp-output paths for a
+    /// conversion. Shared with the optimizer job planner so persisted paths
+    /// match what `run_conversion` actually uses.
+    pub(crate) async fn plan_conversion_paths(
+        state: &AppState,
+        video: &VideoRow,
+        options: &ConversionOptions,
+    ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        let input_path = Self::resolve_video_input_path(state, video).await?;
+        let input_file_name = input_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let base_name = match video.filename.as_deref() {
+            Some(filename) => Self::strip_extension(filename),
+            None => Self::strip_extension(&input_file_name),
+        };
+        let output_ext = options.target_container.to_lowercase();
+        let parent = input_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut output_path = parent.join(format!("{base_name}.{output_ext}"));
+        if tokio::fs::metadata(&output_path).await.is_ok()
+            && Self::normalize_key(&output_path) != Self::normalize_key(&input_path)
+        {
+            output_path = parent.join(format!("{base_name}-{}.{output_ext}", video.id));
+        }
+        let temp_output = parent.join(format!(".{base_name}.tmp.{output_ext}"));
+        Ok((input_path, output_path, temp_output))
     }
 
     fn strip_extension(name: &str) -> String {
@@ -908,17 +1031,17 @@ impl VideoConversionService {
         Ok(())
     }
 
-    async fn delete_old_file_with_retry(path: &Path) {
+    async fn delete_file_with_retry(path: &Path) -> bool {
         let max_attempts = 3;
         for attempt in 0..max_attempts {
             match tokio::fs::remove_file(path).await {
                 Ok(()) => {
                     info!("Deleted original file: {}", path.display());
-                    return;
+                    return true;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     info!("Deleted original file: {}", path.display());
-                    return;
+                    return true;
                 }
                 Err(e) => {
                     warn!(
@@ -938,6 +1061,7 @@ impl VideoConversionService {
             max_attempts,
             path.display()
         );
+        false
     }
 
     // ---------------------------------------------------------------- probing helpers
@@ -1392,6 +1516,7 @@ impl VideoConversionService {
         ));
         if is_mkv {
             command.extend(["-map", "0:s?", "-c:s", "copy"].map(String::from));
+            command.extend(mkv_attachment_args(is_mkv));
         } else if !text_subtitle_streams.is_empty() {
             for idx in text_subtitle_streams {
                 command.push("-map".to_string());
@@ -1609,7 +1734,22 @@ impl VideoConversionService {
                         }
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(FFMPEG_STALL_POLL_MS)) => {
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                    if job.is_cancelled() {
+                        warn!(
+                            "Conversion job {} for video {} cancelled; terminating FFmpeg",
+                            job.job_id, video.id
+                        );
+                        if let Err(e) = child.kill().await {
+                            warn!("Failed to kill cancelled FFmpeg process: {}", e);
+                        }
+                        match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(e)) => warn!("Failed waiting for cancelled FFmpeg process: {}", e),
+                            Err(_) => warn!("Timed out waiting for cancelled FFmpeg process to exit"),
+                        }
+                        return Err("Conversion cancelled".to_string());
+                    }
                     if last_progress.elapsed() > Duration::from_millis(FFMPEG_STALL_TIMEOUT_MS) {
                         if let Err(e) = child.kill().await {
                             warn!("Failed to kill stalled FFmpeg process: {}", e);
@@ -1619,6 +1759,11 @@ impl VideoConversionService {
                             Ok(Err(e)) => warn!("Failed waiting for stalled FFmpeg process: {}", e),
                             Err(_) => warn!("Timed out waiting for stalled FFmpeg process to exit"),
                         }
+                        error!(
+                            "FFmpeg conversion stalled for video {} after {} minutes",
+                            video.id,
+                            FFMPEG_STALL_TIMEOUT_MS / 60_000
+                        );
                         return Err(format!(
                             "FFmpeg stalled (no progress output for {} minutes) and was terminated",
                             FFMPEG_STALL_TIMEOUT_MS / 60_000
@@ -1806,7 +1951,9 @@ impl VideoConversionService {
     ) -> Result<(), String> {
         job.start("Starting conversion...");
         let ffmpeg_path = Self::ffmpeg_path(state).await?;
-        let input_path = Self::resolve_input_path(state, video).await?;
+        let options = job.options();
+        let (input_path, output_path, temp_output) =
+            Self::plan_conversion_paths(state, video, &options).await?;
         // Check disk space (conservative: input size + 1 GB free), matching Java.
         if let Some(parent_dir) = input_path.parent()
             && tokio::fs::metadata(parent_dir).await.is_ok()
@@ -1825,27 +1972,6 @@ impl VideoConversionService {
                 ));
             }
         }
-        let input_file_name = input_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let base_name = match video.filename.as_deref() {
-            Some(filename) => Self::strip_extension(filename),
-            None => Self::strip_extension(&input_file_name),
-        };
-        let options = job.options();
-        let output_ext = options.target_container.clone();
-        let parent = input_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        let mut output_path = parent.join(format!("{base_name}.{output_ext}"));
-        if tokio::fs::metadata(&output_path).await.is_ok()
-            && Self::normalize_key(&output_path) != Self::normalize_key(&input_path)
-        {
-            output_path = parent.join(format!("{base_name}-{}.{output_ext}", video.id));
-        }
-        let temp_output = parent.join(format!(".{base_name}.tmp.{output_ext}"));
 
         let use_hardware = Self::is_hardware_acceleration_enabled(state).await;
         let hardware_decoder = if use_hardware {
@@ -1980,7 +2106,7 @@ impl VideoConversionService {
     ) -> Result<(), String> {
         job.start("Starting audio remux...");
         let ffmpeg_path = Self::ffmpeg_path(state).await?;
-        let input_path = Self::resolve_input_path(state, video).await?;
+        let input_path = Self::resolve_video_input_path(state, video).await?;
         let input_file_name = input_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2047,7 +2173,26 @@ impl VideoConversionService {
         let meta = tokio::fs::metadata(temp_output).await;
         let temp_ok = meta.map(|m| m.len() > 0).unwrap_or(false);
         if !temp_ok {
+            warn!(
+                "Conversion for video {} produced an empty or missing temp output: {}",
+                video.id,
+                temp_output.display()
+            );
+            Self::cleanup_temp_file(temp_output).await;
             return Err("Conversion produced an empty or missing output file".to_string());
+        }
+        let options = job.options();
+        if options.verify_output
+            && let Err(e) =
+                Self::verify_converted_output(state, &options, input_path, temp_output, ffmpeg_path)
+                    .await
+        {
+            warn!(
+                "Converted output verification failed for video {}: {}",
+                video.id, e
+            );
+            Self::cleanup_temp_file(temp_output).await;
+            return Err(e);
         }
         if !image_subtitle_streams.is_empty() {
             job.set_message("Extracting subtitles...");
@@ -2059,7 +2204,8 @@ impl VideoConversionService {
             )
             .await;
         }
-        let keep_original = job.options().keep_original;
+        let keep_original = options.keep_original;
+        let target_container = Some(options.target_container.clone());
         job.set_progress(98, "Updating database...");
         let streaming = state.transcoding.has_active_transcodes_for_video(video.id);
         if streaming {
@@ -2075,6 +2221,7 @@ impl VideoConversionService {
                         temp_output: temp_output.to_path_buf(),
                         output_path: output_path.to_path_buf(),
                         keep_original,
+                        target_container,
                         created_at: now_ms(),
                     },
                 );
@@ -2086,15 +2233,28 @@ impl VideoConversionService {
             );
             return Ok(());
         }
-        self.swap_in_converted_file(
-            state,
-            &video.id,
-            input_path,
-            temp_output,
-            output_path,
-            keep_original,
-        )
-        .await?;
+        let cleanup_pending = self
+            .swap_in_converted_file(
+                state,
+                &video.id,
+                input_path,
+                temp_output,
+                output_path,
+                keep_original,
+                target_container.as_deref(),
+            )
+            .await?;
+        let cleanup_note = if let Some(path) = cleanup_pending {
+            warn!(
+                "Conversion completed for video {} but original cleanup is pending: {}",
+                video.id,
+                path.display()
+            );
+            self.queue_cleanup_retry(path);
+            true
+        } else {
+            false
+        };
         let input_name = input_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2103,11 +2263,38 @@ impl VideoConversionService {
             format!(
                 "Conversion completed successfully! Original kept as {input_name}{ORIGINAL_SUFFIX}"
             )
+        } else if cleanup_note {
+            "Conversion completed successfully; original cleanup pending".to_string()
         } else {
             "Conversion completed successfully!".to_string()
         };
         job.complete(&message);
         Ok(())
+    }
+
+    fn queue_cleanup_retry(&self, path: PathBuf) {
+        match self.workflow_pending_cleanup.lock() {
+            Ok(mut g) => g.push(path),
+            Err(poisoned) => poisoned.into_inner().push(path),
+        }
+    }
+
+    async fn cleanup_temp_file(path: &Path) {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {
+                debug!("Removed converted temp file: {}", path.display());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                debug!("Converted temp file already absent: {}", path.display());
+            }
+            Err(e) => {
+                warn!(
+                    "Could not remove converted temp file {}: {}",
+                    path.display(),
+                    e
+                );
+            }
+        }
     }
 
     fn finalize_lock_for(&self, video_id: i64) -> Arc<tokio::sync::Mutex<()>> {
@@ -2121,6 +2308,117 @@ impl VideoConversionService {
             .clone()
     }
 
+    async fn verify_converted_output(
+        state: &AppState,
+        options: &ConversionOptions,
+        input_path: &Path,
+        temp_output: &Path,
+        ffmpeg_path: &str,
+    ) -> Result<(), String> {
+        let input_meta = tokio::fs::metadata(input_path)
+            .await
+            .map_err(|e| format!("Could not stat original input: {e}"))?;
+        let temp_meta = tokio::fs::metadata(temp_output)
+            .await
+            .map_err(|e| format!("Could not stat converted temp output: {e}"))?;
+        validate_savings(
+            input_meta.len() as i64,
+            temp_meta.len() as i64,
+            options.min_savings_percent,
+            options.min_savings_bytes,
+        )?;
+        let source_probe = jmedia_video::probe::ffprobe(input_path)
+            .await
+            .ok_or_else(|| "FFprobe could not read the original input".to_string())?;
+        let output_probe = jmedia_video::probe::ffprobe(temp_output)
+            .await
+            .ok_or_else(|| "FFprobe could not read the converted output".to_string())?;
+        let ffprobe_bin = state
+            .ffmpeg
+            .find_ffprobe_executable()
+            .await
+            .unwrap_or_else(|| "ffprobe".to_string());
+        let source_color = Self::probe_source_video(&ffprobe_bin, input_path).await;
+        let output_color = Self::probe_source_video(&ffprobe_bin, temp_output).await;
+        validate_probe_metadata(
+            options,
+            &source_probe,
+            &output_probe,
+            &source_color,
+            &output_color,
+        )?;
+        Self::verify_packet_scan(ffmpeg_path, temp_output).await?;
+        info!(
+            "Converted output verified: {} -> {} ({} -> {} bytes)",
+            input_path.display(),
+            temp_output.display(),
+            input_meta.len(),
+            temp_meta.len()
+        );
+        Ok(())
+    }
+
+    async fn verify_packet_scan(ffmpeg_path: &str, temp_output: &Path) -> Result<(), String> {
+        let mut command = Command::new(ffmpeg_path);
+        command
+            .args(["-nostdin", "-hide_banner", "-v", "error", "-i"])
+            .arg(temp_output)
+            .args([
+                "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-f", "null", "-",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = match tokio::time::timeout(Duration::from_secs(300), command.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                warn!("FFmpeg output packet-scan could not start: {}", e);
+                return Err(format!("Could not run packet-scan verification: {e}"));
+            }
+            Err(_) => {
+                warn!("FFmpeg output packet-scan timed out");
+                return Err("Packet-scan verification timed out".to_string());
+            }
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let bad_lines: Vec<&str> = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !is_benign_ffmpeg_verify_line(line))
+            .collect();
+        if !output.status.success() {
+            let detail = if bad_lines.is_empty() {
+                format!("exit code {}", output.status.code().unwrap_or(-1))
+            } else {
+                bad_lines.join(" | ")
+            };
+            warn!("FFmpeg packet-scan verification failed: {}", detail);
+            return Err(format!("Converted output packet scan failed: {detail}"));
+        }
+        if !bad_lines.is_empty() {
+            let detail = bad_lines.join(" | ");
+            warn!("FFmpeg packet-scan reported output errors: {}", detail);
+            return Err(format!(
+                "Converted output packet scan reported errors: {detail}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rollback_path_for(input_path: &Path, video_id: i64) -> PathBuf {
+        let file_name = input_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let parent = input_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        parent.join(format!(".{file_name}.rollback-{video_id}.tmp"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn swap_in_converted_file(
         &self,
         state: &AppState,
@@ -2129,16 +2427,26 @@ impl VideoConversionService {
         temp_output: &Path,
         output_path: &Path,
         keep_original: bool,
-    ) -> Result<(), String> {
+        target_container: Option<&str>,
+    ) -> Result<Option<PathBuf>, String> {
         let video_id = *video_id;
-        let same_path = Self::normalize_key(input_path) == Self::normalize_key(output_path);
+        let _same_path = Self::normalize_key(input_path) == Self::normalize_key(output_path);
         let lock = self.finalize_lock_for(video_id);
         let _guard = lock.lock().await;
         if keep_original {
             let mut backup: Option<PathBuf> = None;
             if tokio::fs::metadata(input_path).await.is_ok() {
                 let backup_path = Self::backup_path_for(input_path).await;
-                Self::move_with_retry(input_path, &backup_path).await?;
+                if let Err(e) = Self::move_with_retry(input_path, &backup_path).await {
+                    warn!(
+                        "Could not back up original {} for video {}: {}",
+                        input_path.display(),
+                        video_id,
+                        e
+                    );
+                    Self::cleanup_temp_file(temp_output).await;
+                    return Err(e);
+                }
                 info!(
                     "Kept original for video {} as {}",
                     video_id,
@@ -2147,6 +2455,11 @@ impl VideoConversionService {
                 backup = Some(backup_path);
             }
             if let Err(e) = Self::move_temp_to_final(temp_output, output_path).await {
+                warn!(
+                    "Could not move converted output into place for video {}: {}",
+                    video_id, e
+                );
+                Self::cleanup_temp_file(temp_output).await;
                 if let Some(backup_path) = backup
                     && let Err(restore_error) =
                         Self::move_with_retry(&backup_path, input_path).await
@@ -2160,19 +2473,118 @@ impl VideoConversionService {
                 }
                 return Err(e);
             }
-        } else {
-            Self::move_temp_to_final(temp_output, output_path).await?;
-            if !same_path {
-                Self::delete_old_file_with_retry(input_path).await;
-            } else {
-                info!(
-                    "Input and output paths are identical, nothing to delete: {}",
-                    input_path.display()
+            if let Err(e) = self
+                .update_video_record(state, video_id, output_path, target_container)
+                .await
+            {
+                error!(
+                    "Could not update database after conversion for video {}: {}; restoring original",
+                    video_id, e
+                );
+                match tokio::fs::remove_file(output_path).await {
+                    Ok(()) => {}
+                    Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(remove_err) => warn!(
+                        "Could not remove new output {} during rollback: {}",
+                        output_path.display(),
+                        remove_err
+                    ),
+                }
+                if let Some(backup_path) = backup
+                    && let Err(restore_error) =
+                        Self::move_with_retry(&backup_path, input_path).await
+                {
+                    error!(
+                        "Could not restore original {} from {}: {}",
+                        input_path.display(),
+                        backup_path.display(),
+                        restore_error
+                    );
+                }
+                return Err(e);
+            }
+            return Ok(None);
+        }
+
+        let rollback_path = Self::rollback_path_for(input_path, video_id);
+        if tokio::fs::metadata(&rollback_path).await.is_ok() {
+            let msg = format!(
+                "Rollback file already exists for video {}: {}",
+                video_id,
+                rollback_path.display()
+            );
+            warn!("{}", msg);
+            Self::cleanup_temp_file(temp_output).await;
+            return Err(msg);
+        }
+        if let Err(e) = Self::move_with_retry(input_path, &rollback_path).await {
+            error!(
+                "Could not stage original {} to rollback path {}: {}",
+                input_path.display(),
+                rollback_path.display(),
+                e
+            );
+            Self::cleanup_temp_file(temp_output).await;
+            return Err(e);
+        }
+        if let Err(e) = Self::move_temp_to_final(temp_output, output_path).await {
+            error!(
+                "Could not install converted output for video {}: {}; restoring original",
+                video_id, e
+            );
+            Self::cleanup_temp_file(temp_output).await;
+            if let Err(restore_error) = Self::move_with_retry(&rollback_path, input_path).await {
+                error!(
+                    "Could not restore original {} from {}: {}",
+                    input_path.display(),
+                    rollback_path.display(),
+                    restore_error
                 );
             }
+            return Err(e);
         }
-        self.update_video_record(state, video_id, output_path, input_path)
+        if let Err(e) = self
+            .update_video_record(state, video_id, output_path, target_container)
             .await
+        {
+            error!(
+                "Database update failed after conversion for video {}: {}; restoring original",
+                video_id, e
+            );
+            match tokio::fs::remove_file(output_path).await {
+                Ok(()) => {}
+                Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(remove_err) => warn!(
+                    "Could not remove new output {} during rollback: {}",
+                    output_path.display(),
+                    remove_err
+                ),
+            }
+            Self::cleanup_temp_file(temp_output).await;
+            if let Err(restore_error) = Self::move_with_retry(&rollback_path, input_path).await {
+                error!(
+                    "Could not restore original {} from {}: {}",
+                    input_path.display(),
+                    rollback_path.display(),
+                    restore_error
+                );
+            }
+            return Err(e);
+        }
+        if Self::delete_file_with_retry(&rollback_path).await {
+            info!(
+                "Deleted original file after verified replacement: {}",
+                rollback_path.display()
+            );
+            Ok(None)
+        } else {
+            warn!(
+                "Converted video {} committed but rollback original cleanup failed: {}; scheduling retry",
+                video_id,
+                rollback_path.display()
+            );
+            Ok(Some(rollback_path))
+        }
     }
 
     pub async fn finalize_pending_if_idle(&self, state: &AppState, video_id: i64) -> bool {
@@ -2227,10 +2639,19 @@ impl VideoConversionService {
                 &pending.temp_output,
                 &pending.output_path,
                 pending.keep_original,
+                pending.target_container.as_deref(),
             )
             .await
         {
-            Ok(()) => {
+            Ok(cleanup_pending) => {
+                if let Some(path) = cleanup_pending {
+                    warn!(
+                        "Deferred finalize completed for video {} but original cleanup is pending: {}",
+                        video_id,
+                        path.display()
+                    );
+                    self.queue_cleanup_retry(path);
+                }
                 info!(
                     "Completed deferred finalize for video {}: path={}",
                     video_id,
@@ -2258,7 +2679,7 @@ impl VideoConversionService {
         state: &AppState,
         video_id: i64,
         output_path: &Path,
-        _old_input_path: &Path,
+        target_container: Option<&str>,
     ) -> Result<(), String> {
         let Ok(Some(mut managed)) = video_repo::find_video(&state.video_db, video_id).await else {
             return Ok(());
@@ -2317,51 +2738,83 @@ impl VideoConversionService {
                 managed.primary_audio_language = Some(lang.clone());
             }
         }
-        managed.container = Some("mp4".to_string());
-        managed.format = Some("mp4".to_string());
+        let container = target_container
+            .map(|c| c.trim().to_lowercase())
+            .filter(|c| !c.is_empty())
+            .or_else(|| {
+                output_path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .filter(|e| !e.is_empty())
+            })
+            .or_else(|| {
+                probe_info
+                    .as_ref()
+                    .and_then(|i| i.container_format.clone())
+                    .map(|c| c.to_lowercase())
+            })
+            .unwrap_or_else(|| "unknown".to_string());
+        managed.container = Some(container.clone());
+        managed.format = Some(container.clone());
         video_repo::update_video(&state.video_db, &managed)
             .await
             .map_err(|e| e.to_string())?;
-        if let Some(old_path) = old_path
-            && old_path != new_path
-        {
-            match video_repo::find_media_file_by_path(&state.video_db, &old_path).await {
-                Ok(Some(mut mf)) => {
-                    mf.path = Some(new_path.clone());
-                    if let Some(info) = &probe_info {
-                        mf.size = size;
-                        mf.last_modified = mtime;
-                        mf.duration_seconds = info.duration_seconds;
-                        mf.width = info.width;
-                        mf.height = info.height;
-                        mf.video_codec = info.video_codec.clone();
-                        mf.audio_codec = info.audio_codec.clone();
-                        mf.container_format = info.container_format.clone();
-                        mf.bitrate = info.bitrate;
-                        mf.frame_rate = info.frame_rate;
-                        mf.pixel_format = info.pixel_format.clone();
-                        mf.audio_channels = info.audio_channels;
-                        mf.audio_language = info.audio_language.clone();
-                        mf.subtitle_languages = info.subtitle_languages.clone();
-                        mf.aspect_ratio = info.aspect_ratio.clone();
-                        mf.has_multiple_audio_tracks = info.has_multiple_audio_tracks;
-                        mf.has_embedded_subtitles = info.has_embedded_subtitles;
-                    }
-                    match video_repo::save_media_file(&state.video_db, &mut mf).await {
-                        Ok(_) => info!("Updated MediaFile {}: path={}", mf.id, new_path),
-                        Err(e) => warn!(
-                            "Could not re-analyze MediaFile {} after conversion: {}",
-                            mf.id, e
-                        ),
-                    }
-                }
-                Ok(None) => debug!("No MediaFile found for old path: {}", old_path),
-                Err(e) => warn!("Could not re-analyze MediaFile after conversion: {}", e),
+
+        // Refresh the matching MediaFile for both moved and same-path
+        // replacements (e.g. in-place MKV -> HEVC MKV).
+        let mut media_file = None;
+        if let Some(old) = old_path.as_deref() {
+            match video_repo::find_media_file_by_path(&state.video_db, old).await {
+                Ok(Some(mf)) => media_file = Some(mf),
+                Ok(None) => debug!("No MediaFile found for old path: {}", old),
+                Err(e) => warn!(
+                    "Could not look up MediaFile for old path {} after conversion: {}",
+                    old, e
+                ),
+            }
+        }
+        if media_file.is_none() {
+            match video_repo::find_media_file_by_path(&state.video_db, &new_path).await {
+                Ok(Some(mf)) => media_file = Some(mf),
+                Ok(None) => debug!("No MediaFile found for new path: {}", new_path),
+                Err(e) => warn!(
+                    "Could not look up MediaFile for new path {} after conversion: {}",
+                    new_path, e
+                ),
+            }
+        }
+        if let Some(mut mf) = media_file {
+            mf.path = Some(new_path.clone());
+            mf.size = size;
+            mf.last_modified = mtime;
+            if let Some(info) = &probe_info {
+                mf.duration_seconds = info.duration_seconds;
+                mf.width = info.width;
+                mf.height = info.height;
+                mf.video_codec = info.video_codec.clone();
+                mf.audio_codec = info.audio_codec.clone();
+                mf.container_format = info.container_format.clone();
+                mf.bitrate = info.bitrate;
+                mf.frame_rate = info.frame_rate;
+                mf.pixel_format = info.pixel_format.clone();
+                mf.audio_channels = info.audio_channels;
+                mf.audio_language = info.audio_language.clone();
+                mf.subtitle_languages = info.subtitle_languages.clone();
+                mf.aspect_ratio = info.aspect_ratio.clone();
+                mf.has_multiple_audio_tracks = info.has_multiple_audio_tracks;
+                mf.has_embedded_subtitles = info.has_embedded_subtitles;
+            }
+            match video_repo::save_media_file(&state.video_db, &mut mf).await {
+                Ok(_) => info!("Updated MediaFile {}: path={}", mf.id, new_path),
+                Err(e) => warn!(
+                    "Could not re-analyze MediaFile {} after conversion: {}",
+                    mf.id, e
+                ),
             }
         }
         info!(
-            "Updated video record {}: path={}, container=mp4, size={}",
-            video_id, new_path, size
+            "Updated video record {}: path={}, container={}, size={}",
+            video_id, new_path, container, size
         );
         Ok(())
     }
@@ -2371,6 +2824,31 @@ impl VideoConversionService {
     pub async fn cleanup_old_jobs(&self, state: &AppState) {
         let _ = state;
         let now = now_ms();
+        let cleanup_paths: Vec<PathBuf> = match self.workflow_pending_cleanup.lock() {
+            Ok(mut g) => g.drain(..).collect(),
+            Err(poisoned) => poisoned.into_inner().drain(..).collect(),
+        };
+        let mut retry_paths = Vec::new();
+        for path in cleanup_paths {
+            if Self::delete_file_with_retry(&path).await {
+                info!(
+                    "Completed delayed cleanup of converted original: {}",
+                    path.display()
+                );
+            } else {
+                warn!(
+                    "Delayed cleanup of converted original still failing: {}",
+                    path.display()
+                );
+                retry_paths.push(path);
+            }
+        }
+        if !retry_paths.is_empty() {
+            match self.workflow_pending_cleanup.lock() {
+                Ok(mut g) => g.extend(retry_paths),
+                Err(poisoned) => poisoned.into_inner().extend(retry_paths),
+            }
+        }
         {
             let mut jobs = match self.jobs.lock() {
                 Ok(g) => g,
@@ -2502,6 +2980,19 @@ pub struct ConversionAudioTrack {
 
 pub fn keeps_high_bit_depth(target_codec: &str, source: &SourceVideoInfo) -> bool {
     source.is_high_bit_depth() && !target_codec.starts_with("h264")
+}
+
+/// MKV keeps fonts/attachments (ASS fonts, cover attachments) by copying the
+/// Matroska attachment streams. MP4 cannot carry arbitrary attachments.
+pub fn mkv_attachment_args(is_mkv: bool) -> Vec<String> {
+    if is_mkv {
+        ["-map", "0:t?", "-c:t", "copy"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn needs_tone_map(target_codec: &str, source: &SourceVideoInfo) -> bool {
@@ -2677,6 +3168,275 @@ pub fn audio_args(
         args.push(bitrate.to_string());
     }
     args
+}
+
+/// Validate the optimizer's minimum savings thresholds. Returns saved bytes.
+pub fn validate_savings(
+    source_size: i64,
+    output_size: i64,
+    min_percent: i64,
+    min_bytes: i64,
+) -> Result<i64, String> {
+    if source_size <= 0 {
+        return Err("Original input size is unknown or zero".to_string());
+    }
+    if output_size <= 0 {
+        return Err("Converted output size is zero".to_string());
+    }
+    if output_size >= source_size {
+        return Err(format!(
+            "Converted output is not smaller ({} -> {} bytes)",
+            source_size, output_size
+        ));
+    }
+    let saved = source_size - output_size;
+    if min_percent > 0
+        && (saved as i128) * 100 < (source_size as i128) * (min_percent.max(0) as i128)
+    {
+        return Err(format!(
+            "Converted output savings too small: {:.1}% saved, minimum is {}%",
+            saved as f64 * 100.0 / source_size as f64,
+            min_percent
+        ));
+    }
+    if min_bytes > 0 && saved < min_bytes {
+        return Err(format!(
+            "Converted output savings too small: {} bytes saved, minimum is {} bytes",
+            saved, min_bytes
+        ));
+    }
+    Ok(saved)
+}
+
+/// Expected codec of an audio track after conversion, mirroring `audio_args`.
+pub fn expected_audio_codec_for_conversion(
+    source_codec: Option<&str>,
+    target_audio_codec: &str,
+    is_mkv: bool,
+) -> Option<String> {
+    let source = source_codec?.trim().to_lowercase();
+    if source.is_empty() {
+        return None;
+    }
+    let target = target_audio_codec.trim().to_lowercase();
+    let encoder = if target == "copy" {
+        "aac".to_string()
+    } else {
+        target.clone()
+    };
+    let copy = if target == "copy" {
+        is_mkv || is_audio_codec_mp4_compatible(Some(&source))
+    } else if is_mkv {
+        source == target
+    } else {
+        is_audio_codec_mp4_compatible(Some(&source))
+    };
+    Some(if copy { source } else { encoder })
+}
+
+/// The only FFmpeg `-v error` line tolerated by output verification is the
+/// known benign Opus packet-header message emitted on otherwise valid files.
+pub fn is_benign_ffmpeg_verify_line(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("[opus @ ") && line.ends_with("] Error parsing Opus packet header.")
+}
+
+/// Validate probed metadata of the converted output against the source.
+pub fn validate_probe_metadata(
+    options: &ConversionOptions,
+    source: &jmedia_video::probe::ProbeInfo,
+    output: &jmedia_video::probe::ProbeInfo,
+    source_color: &SourceVideoInfo,
+    output_color: &SourceVideoInfo,
+) -> Result<(), String> {
+    let target = options.target_codec.trim().to_lowercase();
+    let expected_video = if target.starts_with("hevc") || target.starts_with("h265") {
+        "hevc"
+    } else if target.starts_with("av1") {
+        "av1"
+    } else {
+        "h264"
+    };
+    let actual_video = output
+        .video_codec
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let codec_ok = actual_video == expected_video
+        || (expected_video == "h264" && actual_video == "avc")
+        || (expected_video == "hevc" && actual_video == "h265");
+    if !codec_ok {
+        return Err(format!(
+            "Video codec mismatch: expected {}, got {}",
+            expected_video,
+            if actual_video.is_empty() {
+                "<missing>"
+            } else {
+                &actual_video
+            }
+        ));
+    }
+
+    if source.duration_seconds > 0 {
+        if output.duration_seconds <= 0 {
+            return Err("Converted output has no duration".to_string());
+        }
+        let tolerance = (2i64).max((source.duration_seconds as f64 * 0.02).round() as i64);
+        let diff = (source.duration_seconds - output.duration_seconds).abs();
+        if diff > tolerance {
+            return Err(format!(
+                "Duration mismatch: source={}s output={}s (tolerance {}s)",
+                source.duration_seconds, output.duration_seconds, tolerance
+            ));
+        }
+    }
+
+    if source.width > 0 && source.height > 0 {
+        if options.max_height <= 0 {
+            if output.width != source.width || output.height != source.height {
+                return Err(format!(
+                    "Resolution changed: {}x{} -> {}x{}",
+                    source.width, source.height, output.width, output.height
+                ));
+            }
+        } else if output.width <= 0
+            || output.height <= 0
+            || output.width > source.width
+            || output.height > source.height
+            || output.height > options.max_height + 2
+        {
+            return Err(format!(
+                "Resolution violates max height {}: source={}x{} output={}x{}",
+                options.max_height, source.width, source.height, output.width, output.height
+            ));
+        }
+    }
+
+    if source.frame_rate > 0.0 {
+        if output.frame_rate <= 0.0 {
+            return Err("Converted output frame rate is missing".to_string());
+        }
+        let tol = (source.frame_rate * 0.005).max(0.1);
+        if (source.frame_rate - output.frame_rate).abs() > tol {
+            return Err(format!(
+                "Frame rate changed: {:.3} -> {:.3}",
+                source.frame_rate, output.frame_rate
+            ));
+        }
+    }
+
+    if source.audio_tracks.len() != output.audio_tracks.len() {
+        return Err(format!(
+            "Audio track count changed: {} -> {}",
+            source.audio_tracks.len(),
+            output.audio_tracks.len()
+        ));
+    }
+    let is_mkv = options.target_container.eq_ignore_ascii_case("mkv");
+    for (i, (src_track, out_track)) in source
+        .audio_tracks
+        .iter()
+        .zip(output.audio_tracks.iter())
+        .enumerate()
+    {
+        if let Some(expected) = expected_audio_codec_for_conversion(
+            src_track.codec.as_deref(),
+            &options.target_audio_codec,
+            is_mkv,
+        ) {
+            let actual = out_track.codec.as_deref().unwrap_or("").trim();
+            if !actual.eq_ignore_ascii_case(&expected) {
+                return Err(format!(
+                    "Audio track {} codec mismatch: expected {}, got {}",
+                    i,
+                    expected,
+                    if actual.is_empty() {
+                        "<missing>"
+                    } else {
+                        actual
+                    }
+                ));
+            }
+        }
+    }
+
+    if is_mkv {
+        if source.subtitle_tracks.len() != output.subtitle_tracks.len() {
+            return Err(format!(
+                "Subtitle track count changed: {} -> {}",
+                source.subtitle_tracks.len(),
+                output.subtitle_tracks.len()
+            ));
+        }
+    } else {
+        let expected_text = source
+            .subtitle_tracks
+            .iter()
+            .filter(|t| {
+                t.codec
+                    .as_deref()
+                    .map(|c| {
+                        let c = c.to_lowercase();
+                        TEXT_SUBTITLE_CODECS.contains(&c.as_str())
+                    })
+                    .unwrap_or(false)
+            })
+            .count();
+        if output.subtitle_tracks.len() != expected_text {
+            return Err(format!(
+                "MP4 text subtitle track count mismatch: expected {} got {}",
+                expected_text,
+                output.subtitle_tracks.len()
+            ));
+        }
+    }
+
+    if source_color.is_hdr()
+        && !needs_tone_map(&options.target_codec, source_color)
+        && !output_color.is_hdr()
+    {
+        return Err("HDR colour transfer was not preserved in converted output".to_string());
+    }
+    if source_color.is_high_bit_depth()
+        && keeps_high_bit_depth(&options.target_codec, source_color)
+        && !output_color.is_high_bit_depth()
+    {
+        return Err("High bit depth was not preserved in converted output".to_string());
+    }
+    if !(options.target_codec.starts_with("h264") && source_color.is_hdr()) {
+        let comparisons = [
+            (
+                "color_transfer",
+                source_color.color_transfer.as_deref(),
+                output_color.color_transfer.as_deref(),
+            ),
+            (
+                "color_primaries",
+                source_color.color_primaries.as_deref(),
+                output_color.color_primaries.as_deref(),
+            ),
+            (
+                "color_space",
+                source_color.color_space.as_deref(),
+                output_color.color_space.as_deref(),
+            ),
+        ];
+        for (name, src, out) in comparisons {
+            if let Some(src) = src.filter(|s| !s.trim().is_empty()) {
+                let out = out.unwrap_or("").trim();
+                if !out.eq_ignore_ascii_case(src.trim()) {
+                    return Err(format!(
+                        "Colour metadata {} mismatch: source={}, output={}",
+                        name,
+                        src,
+                        if out.is_empty() { "<missing>" } else { out }
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Free bytes available to the current process on the filesystem containing
@@ -3008,6 +3768,125 @@ mod tests {
         assert_eq!(
             hardware_quality_args("h264_vaapi", 23, "medium", false),
             vec!["-rc_mode", "CQP", "-qp", "23"]
+        );
+    }
+
+    #[test]
+    fn optimizer_conversion_defaults_are_backward_compatible() {
+        let opts = ConversionOptions::defaults();
+        assert!(!opts.verify_output);
+        assert_eq!(opts.min_savings_percent, DEFAULT_MIN_SAVINGS_PERCENT);
+        assert_eq!(opts.min_savings_bytes, DEFAULT_MIN_SAVINGS_BYTES);
+        assert!(opts.keep_original);
+    }
+
+    #[test]
+    fn savings_validation_and_attachment_flags() {
+        let saved = validate_savings(1_000_000_000, 700_000_000, 5, 25 * 1024 * 1024)
+            .expect("30% saving passes");
+        assert_eq!(saved, 300_000_000);
+        assert!(validate_savings(1_000_000_000, 980_000_000, 5, 25 * 1024 * 1024).is_err());
+        assert!(validate_savings(1_000_000_000, 1_100_000_000, 5, 25 * 1024 * 1024).is_err());
+        assert!(validate_savings(0, 100, 5, 25 * 1024 * 1024).is_err());
+        assert_eq!(
+            mkv_attachment_args(true),
+            vec!["-map", "0:t?", "-c:t", "copy"]
+        );
+        assert!(mkv_attachment_args(false).is_empty());
+    }
+
+    #[test]
+    fn audio_codec_expectations_match_audio_args() {
+        assert_eq!(
+            expected_audio_codec_for_conversion(Some("opus"), "copy", true),
+            Some("opus".to_string())
+        );
+        assert_eq!(
+            expected_audio_codec_for_conversion(Some("dts"), "copy", false),
+            Some("aac".to_string())
+        );
+        assert_eq!(
+            expected_audio_codec_for_conversion(Some("ac3"), "copy", false),
+            Some("ac3".to_string())
+        );
+        assert_eq!(
+            expected_audio_codec_for_conversion(Some("dts"), "aac", true),
+            Some("aac".to_string())
+        );
+        assert_eq!(
+            expected_audio_codec_for_conversion(None, "copy", true),
+            None
+        );
+    }
+
+    #[test]
+    fn ffmpeg_verify_lines_ignore_only_known_opus_noise() {
+        assert!(is_benign_ffmpeg_verify_line(
+            "[opus @ 0x55b86672c8c0] Error parsing Opus packet header."
+        ));
+        assert!(!is_benign_ffmpeg_verify_line(
+            "[matroska,webm @ 0x1] 0x00 at pos 11526016 invalid as first byte of an EBML number"
+        ));
+        assert!(!is_benign_ffmpeg_verify_line(
+            "[hevc @ 0x1] Could not find ref with POC 981"
+        ));
+    }
+
+    #[test]
+    fn probe_metadata_validation_checks_streams_hdr_and_colour() {
+        let mut opts = ConversionOptions::defaults();
+        opts.target_codec = "hevc".to_string();
+        opts.target_container = "mkv".to_string();
+        opts.target_audio_codec = "copy".to_string();
+        opts.max_height = 0;
+        let mut source = jmedia_video::probe::ProbeInfo {
+            duration_seconds: 1432,
+            width: 1920,
+            height: 1080,
+            video_codec: Some("h264".to_string()),
+            frame_rate: 23.976,
+            audio_codec: Some("opus".to_string()),
+            ..Default::default()
+        };
+        source.audio_tracks = vec![jmedia_video::probe::ProbeTrack {
+            codec: Some("opus".to_string()),
+            ..Default::default()
+        }];
+        source.subtitle_tracks = vec![jmedia_video::probe::ProbeTrack {
+            codec: Some("ass".to_string()),
+            ..Default::default()
+        }];
+        let mut output = source.clone();
+        output.video_codec = Some("hevc".to_string());
+        let src_color = SourceVideoInfo {
+            pix_fmt: Some("yuv420p10le".to_string()),
+            color_transfer: Some("smpte2084".to_string()),
+            color_primaries: Some("bt2020".to_string()),
+            color_space: Some("bt2020nc".to_string()),
+        };
+        let out_color = src_color.clone();
+        assert!(validate_probe_metadata(&opts, &source, &output, &src_color, &out_color).is_ok());
+        let mut wrong_codec = output.clone();
+        wrong_codec.video_codec = Some("h264".to_string());
+        assert!(
+            validate_probe_metadata(&opts, &source, &wrong_codec, &src_color, &out_color).is_err()
+        );
+        let mut missing_sub = output.clone();
+        missing_sub.subtitle_tracks.clear();
+        assert!(
+            validate_probe_metadata(&opts, &source, &missing_sub, &src_color, &out_color).is_err()
+        );
+        let sdr_color = SourceVideoInfo {
+            pix_fmt: Some("yuv420p".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            color_primaries: Some("bt709".to_string()),
+            color_space: Some("bt709".to_string()),
+        };
+        let mut wrong_color = sdr_color.clone();
+        wrong_color.color_primaries = Some("bt2020".to_string());
+        assert!(validate_probe_metadata(&opts, &source, &output, &sdr_color, &sdr_color).is_ok());
+        assert!(
+            validate_probe_metadata(&opts, &source, &output, &sdr_color, &wrong_color).is_err()
         );
     }
 }

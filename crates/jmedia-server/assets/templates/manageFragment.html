@@ -5,6 +5,11 @@
             <p class="subtitle is-6 has-text-grey-light">Total: {totalCount} items (Showing top 100)</p>
         </div>
         <div class="field is-grouped is-flex-wrap-wrap">
+            <div class="control">
+                <button type="button" class="button is-small is-success is-rounded" onclick="window.videoSPA.switchSection('optimize', {})" title="Optimize Library">
+                    <i class="pi pi-chart-line mr-1"></i> Optimize Library
+                </button>
+            </div>
             <div class="control has-icons-left">
                 <input id="manageSearchInput" class="input" type="text" name="search" placeholder="Search title, file..." 
                        value="{search ?: ''}"

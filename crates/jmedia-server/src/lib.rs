@@ -108,6 +108,8 @@ pub mod video_conversion;
 pub mod video_enrichment_worker;
 pub mod video_manage_api;
 pub mod video_metadata;
+pub mod video_optimizer;
+pub mod video_optimizer_api;
 pub mod video_playback_api;
 pub mod video_queue_api;
 pub mod video_resolve_api;
@@ -1539,6 +1541,39 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/video/manage/convert/status/{job_id}",
             get(video_manage_api::get_conversion_status),
+        )
+        .route(
+            "/api/video/manage/convert/cancel/{job_id}",
+            post(video_manage_api::cancel_conversion_job),
+        )
+        .route(
+            "/api/video/manage/convert/batch/{batch_id}/cancel",
+            post(video_manage_api::cancel_conversion_batch),
+        )
+        // Video library optimizer (persistent queue, auto-optimize worker)
+        .route(
+            "/api/video/manage/optimize",
+            get(video_optimizer_api::get_optimizer_panel),
+        )
+        .route(
+            "/api/video/manage/optimize/status",
+            get(video_optimizer_api::get_optimizer_status),
+        )
+        .route(
+            "/api/video/manage/optimize/inventory",
+            get(video_optimizer_api::get_optimizer_inventory),
+        )
+        .route(
+            "/api/video/manage/optimize/config",
+            post(video_optimizer_api::update_optimizer_config),
+        )
+        .route(
+            "/api/video/manage/optimize/enqueue",
+            post(video_optimizer_api::enqueue_optimizer_jobs),
+        )
+        .route(
+            "/api/video/manage/optimize/cancel",
+            post(video_optimizer_api::cancel_optimizer_jobs),
         )
         .route(
             "/api/video/manage/re-enrich/{id}",

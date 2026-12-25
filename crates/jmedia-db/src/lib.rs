@@ -49,6 +49,9 @@ pub mod scan_state_repo;
 /// Video library repositories (videos, series, media files, progress, session state).
 pub mod video_repo;
 
+/// Video optimization config/queue/history and storage inventory queries.
+pub mod video_optimization_repo;
+
 /// Which database a pool refers to (mirrors the three Quarkus datasources).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbKind {

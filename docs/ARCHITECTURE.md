@@ -171,6 +171,24 @@ The static UI, templates, and `run_parakeet.py` live in
   ASS/SSA, WebVTT, forced/SDH tracks, language/dialect preference matching, and
   PGS OCR via Tesseract. Optional AI generation/translation shells out to the
   Python Parakeet/NLLB sidecar (`assets/scripts/run_parakeet.py`).
+- **Library optimizer:** `video_optimizer` runs a persistent one-at-a-time
+  background queue on top of `VideoConversionService`, backed by migration
+  `0020_video_optimization.sql` (`video_optimization_config` single row and
+  `video_optimization_job` durable jobs) and
+  `crates/jmedia-db/src/video_optimization_repo.rs`. The worker ticks every 15 s
+  and is kicked after scans, config changes, and enqueues; startup recovery
+  cleans temp/rollback files from interrupted jobs. Presets map to fixed
+  codec/container/audio settings (`balanced`, `space_saver`, `high_quality`,
+  `compatibility`) and every optimizer conversion enforces
+  `verify_output=true`, `keep_original=false`, and minimum savings. Output is
+  probed and packet-scanned before an atomic swap with rollback; failures keep
+  the original file and record the error on the job. Manual enqueue (videos or
+  series titles) works while auto-optimize is off; auto-enqueued jobs pause with
+  the toggle while manual jobs continue. Classic UI: `optimizeFragment.html` +
+  `video-optimize.js` (`Optimize Library` section). Admin API:
+  `GET /api/video/manage/optimize`, `GET .../optimize/status`,
+  `GET .../optimize/inventory`, and admin-only `POST .../optimize/config`,
+  `POST .../optimize/enqueue`, `POST .../optimize/cancel`.
 - **Management:** Collections, playback queues, history, watchlists, progress
   rules, resume/watch state, video conversion jobs, episode splitting, and
   metadata verification/management views are exposed through the same REST and

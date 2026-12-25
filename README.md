@@ -29,6 +29,14 @@ data model as the legacy Java/Quarkus JMedia application.
 - **Video library**: movie, show, season, and episode organization with
   SmartNaming, watch progress, resume, collections, history, watchlists, and
   metadata from TMDb, OMDb, TVMaze, IntroDB, and other configured providers.
+- **Video library optimizer**: a persisted Auto-optimize toggle and manual
+  selection from the classic Manage Library page (`Optimize Library`). Balanced,
+  Space Saver, High Quality, and Compatibility presets re-encode H.264/legacy
+  videos while copying audio, subtitles, attachments, and metadata and
+  preserving resolution, frame rate, bit depth, and HDR. Storage summaries show
+  per-show and per-movie sizes with estimated savings; every conversion verifies
+  its output before atomically replacing the original, and failed conversions
+  leave the original untouched.
 - **Streaming**: browser-friendly direct play, FFmpeg remux/transcode,
   fragmented-MP4 seeking and caching, adaptive HLS sessions, hardware encoder
   discovery with software fallback, and HDR tone mapping where supported.

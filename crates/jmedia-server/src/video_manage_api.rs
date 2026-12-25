@@ -2560,6 +2560,9 @@ struct ConversionOptionsRequest {
     preset: Option<String>,
     max_height: Option<i64>,
     keep_original: Option<bool>,
+    verify_output: Option<bool>,
+    min_savings_percent: Option<i64>,
+    min_savings_bytes: Option<i64>,
 }
 
 impl ConversionOptionsRequest {
@@ -2575,6 +2578,11 @@ impl ConversionOptionsRequest {
             preset: self.preset,
             max_height: self.max_height.unwrap_or(0),
             keep_original: self.keep_original.unwrap_or(true),
+            verify_output: self.verify_output.unwrap_or(defaults.verify_output),
+            min_savings_percent: self
+                .min_savings_percent
+                .unwrap_or(defaults.min_savings_percent),
+            min_savings_bytes: self.min_savings_bytes.unwrap_or(defaults.min_savings_bytes),
         }
     }
 }
@@ -2725,6 +2733,48 @@ pub async fn get_conversion_status(
         })),
     )
         .into_response()
+}
+
+/// `POST /api/video/manage/convert/cancel/{jobId}`
+pub async fn cancel_conversion_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Response {
+    if !ctx.is_admin {
+        return json_error(StatusCode::FORBIDDEN, "Admin access required");
+    }
+    if state.video_conversion.cancel_job(&job_id) {
+        info!("Cancellation requested for conversion job {}", job_id);
+        (
+            StatusCode::OK,
+            Json(json!({ "jobId": job_id, "cancellationRequested": true })),
+        )
+            .into_response()
+    } else {
+        json_error(StatusCode::NOT_FOUND, "Job not found")
+    }
+}
+
+/// `POST /api/video/manage/convert/batch/{batchId}/cancel`
+pub async fn cancel_conversion_batch(
+    State(state): State<AppState>,
+    Path(batch_id): Path<String>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Response {
+    if !ctx.is_admin {
+        return json_error(StatusCode::FORBIDDEN, "Admin access required");
+    }
+    if state.video_conversion.cancel_batch(&batch_id) {
+        info!("Cancellation requested for conversion batch {}", batch_id);
+        (
+            StatusCode::OK,
+            Json(json!({ "batchId": batch_id, "cancellationRequested": true })),
+        )
+            .into_response()
+    } else {
+        json_error(StatusCode::NOT_FOUND, "Batch not found")
+    }
 }
 
 #[cfg(test)]
