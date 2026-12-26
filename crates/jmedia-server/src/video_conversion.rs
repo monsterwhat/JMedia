@@ -55,11 +55,11 @@ fn parse_frame_rate(raw: &str) -> f64 {
     raw.parse::<f64>().unwrap_or(0.0)
 }
 
-fn progress_from_frame(frame: f64, total_frames: f64) -> Option<i64> {
+fn progress_from_frame(frame: f64, total_frames: f64) -> Option<f64> {
     if !frame.is_finite() || !total_frames.is_finite() || frame < 0.0 || total_frames <= 0.0 {
         return None;
     }
-    Some(((frame * 100.0 / total_frames).floor() as i64).clamp(0, 99))
+    Some((frame * 100.0 / total_frames).clamp(0.0, 99.0))
 }
 
 fn now_ms() -> i64 {
@@ -1753,7 +1753,7 @@ impl VideoConversionService {
                         captured.push_str(&line);
                         captured.push('\n');
                         last_progress = Instant::now();
-                        let mut line_pct: Option<i64> = None;
+                        let mut line_pct: Option<f64> = None;
                         if line.contains("time=")
                             && let Some(caps) = TIME_PATTERN.captures(&line)
                         {
@@ -1768,7 +1768,7 @@ impl VideoConversionService {
                             };
                             let pts_ms = h * 3_600_000 + m * 60_000 + s * 1_000 + frac_ms;
                             if duration_ms > 0 {
-                                line_pct = Some(((pts_ms * 100) / duration_ms).clamp(0, 99));
+                                line_pct = Some((pts_ms as f64 * 100.0 / duration_ms as f64).clamp(0.0, 99.0));
                             }
                         }
                         if line_pct.is_none()
@@ -1781,10 +1781,14 @@ impl VideoConversionService {
                             line_pct = progress_from_frame(frame, total_frames);
                         }
                         if let Some(pct) = line_pct {
-                            job.update_progress(pct, &format!("Converting... {}", pct));
+                            let pct_int = pct.floor() as i64;
+                            let label = if pct < 10.0 {
+                                format!("{pct:.1}")
+                            } else {
+                                format!("{pct:.0}")
+                            };
+                            job.update_progress(pct_int, &format!("Converting... {label}%"));
                         }
-                        let current_pct = job.snapshot().progress_percent;
-                        job.set_message(&format!("Converting... {current_pct}%"));
                     }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {
@@ -3958,10 +3962,10 @@ mod tests {
         assert_eq!(parse_frame_rate("25"), 25.0);
         assert_eq!(parse_frame_rate(""), 0.0);
         assert_eq!(parse_frame_rate("0/0"), 0.0);
-        assert_eq!(progress_from_frame(500.0, 1000.0), Some(50));
-        assert_eq!(progress_from_frame(999.0, 1000.0), Some(99));
-        assert_eq!(progress_from_frame(1200.0, 1000.0), Some(99));
-        assert_eq!(progress_from_frame(0.0, 1000.0), Some(0));
+        assert_eq!(progress_from_frame(500.0, 1000.0), Some(50.0));
+        assert_eq!(progress_from_frame(999.0, 1000.0), Some(99.0));
+        assert_eq!(progress_from_frame(1200.0, 1000.0), Some(99.0));
+        assert_eq!(progress_from_frame(0.0, 1000.0), Some(0.0));
         assert_eq!(progress_from_frame(10.0, 0.0), None);
         assert_eq!(progress_from_frame(10.0, f64::NAN), None);
     }
