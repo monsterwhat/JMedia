@@ -23,14 +23,12 @@ use serde_json::{Value, json};
 use tracing::{debug, error, info, warn};
 
 use crate::AppState;
-use crate::video_conversion::{
-    ConversionOptions, DEFAULT_MIN_SAVINGS_BYTES, DEFAULT_MIN_SAVINGS_PERCENT, JobStatus,
-    VideoConversionService,
-};
+use crate::video_conversion::{ConversionOptions, JobStatus, VideoConversionService};
 
 pub const PRESETS: &[&str] = &["balanced", "space_saver", "high_quality", "compatibility"];
 pub const DEFAULT_PRESET: &str = "balanced";
-pub const MIN_FILE_SIZE_BYTES: i64 = 50 * 1024 * 1024;
+/// Optimizer eligibility is codec-based; only zero-byte rows are excluded.
+pub const ELIGIBLE_MIN_SIZE_BYTES: i64 = 1;
 pub const AUTO_ENQUEUE_BATCH: i64 = 100;
 pub const INVENTORY_LIST_LIMIT: i64 = 200;
 pub const TICK_SECONDS: u64 = 15;
@@ -76,8 +74,10 @@ pub fn preset_options(preset: &str) -> Result<ConversionOptions, String> {
     options.max_height = 0;
     options.keep_original = false;
     options.verify_output = true;
-    options.min_savings_percent = DEFAULT_MIN_SAVINGS_PERCENT;
-    options.min_savings_bytes = DEFAULT_MIN_SAVINGS_BYTES;
+    // The optimizer cares about making the file smaller, not a minimum saving
+    // percentage: accept any verified positive saving.
+    options.min_savings_percent = 0;
+    options.min_savings_bytes = 0;
     Ok(options)
 }
 
@@ -135,12 +135,7 @@ pub fn classify_video(video_codec: Option<&str>, file_size: i64, size: i64) -> E
     if !ELIGIBLE_CODECS.contains(&codec.as_str()) {
         return Eligibility::NotEligible;
     }
-    let bytes = effective_size(file_size, size);
-    let pct = estimated_savings_percent(Some(&codec));
-    if bytes < MIN_FILE_SIZE_BYTES
-        || pct < DEFAULT_MIN_SAVINGS_PERCENT
-        || bytes.saturating_mul(pct) / 100 < DEFAULT_MIN_SAVINGS_BYTES
-    {
+    if effective_size(file_size, size) < ELIGIBLE_MIN_SIZE_BYTES {
         return Eligibility::LowValue;
     }
     Eligibility::Recommended
@@ -150,7 +145,6 @@ pub(crate) fn config_json(config: &VideoOptimizationConfig) -> Value {
     json!({
         "enabled": config.enabled,
         "preset": config.preset,
-        "minSavingsPercent": config.min_savings_percent,
         "updatedAt": config.updated_at,
     })
 }
@@ -309,7 +303,7 @@ pub async fn build_status_json(state: &AppState, repair: bool) -> Result<Value, 
     }
     let pool = &state.video_db;
     let config = repo::get_config(pool).await?;
-    let summary = repo::summary(pool, MIN_FILE_SIZE_BYTES, DEFAULT_MIN_SAVINGS_BYTES).await?;
+    let summary = repo::summary(pool, ELIGIBLE_MIN_SIZE_BYTES, 0).await?;
     let queue = repo::counts(pool).await?;
     let saved_bytes = repo::aggregate_saved_bytes(pool).await?;
     let current = repo::find_current_job(pool).await?;
@@ -326,22 +320,12 @@ pub async fn build_status_json(state: &AppState, repair: bool) -> Result<Value, 
         }
         value
     });
-    let series = repo::list_series_storage(
-        pool,
-        MIN_FILE_SIZE_BYTES,
-        DEFAULT_MIN_SAVINGS_BYTES,
-        "",
-        INVENTORY_LIST_LIMIT,
-    )
-    .await?;
-    let movies = repo::list_movies_storage(
-        pool,
-        MIN_FILE_SIZE_BYTES,
-        DEFAULT_MIN_SAVINGS_BYTES,
-        "",
-        INVENTORY_LIST_LIMIT,
-    )
-    .await?;
+    let series =
+        repo::list_series_storage(pool, ELIGIBLE_MIN_SIZE_BYTES, 0, "", INVENTORY_LIST_LIMIT)
+            .await?;
+    let movies =
+        repo::list_movies_storage(pool, ELIGIBLE_MIN_SIZE_BYTES, 0, "", INVENTORY_LIST_LIMIT)
+            .await?;
     let recent_jobs = repo::list_recent_jobs(pool, 25).await?;
     let recent_failures = repo::list_recent_failures(pool, 10).await?;
     let summary_value = json!({
@@ -569,10 +553,13 @@ async fn enqueue_auto_candidates(
     state: &AppState,
     config: &VideoOptimizationConfig,
 ) -> Result<usize, String> {
-    let candidates =
-        repo::list_auto_candidate_videos(&state.video_db, MIN_FILE_SIZE_BYTES, AUTO_ENQUEUE_BATCH)
-            .await
-            .map_err(|e| e.to_string())?;
+    let candidates = repo::list_auto_candidate_videos(
+        &state.video_db,
+        ELIGIBLE_MIN_SIZE_BYTES,
+        AUTO_ENQUEUE_BATCH,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let library = library_path(state).await;
     let preset = if is_valid_preset(&config.preset) {
         config.preset.clone()
@@ -774,7 +761,6 @@ async fn reconcile_active_job(
 async fn start_claimed_job(
     state: &AppState,
     job: VideoOptimizationJob,
-    config: &VideoOptimizationConfig,
     pool: &sqlx::SqlitePool,
 ) -> Result<(), String> {
     if state
@@ -816,7 +802,7 @@ async fn start_claimed_job(
             .map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let mut options = match preset_options(&job.preset) {
+    let options = match preset_options(&job.preset) {
         Ok(opts) => opts,
         Err(e) => {
             error!(
@@ -829,7 +815,6 @@ async fn start_claimed_job(
             return Ok(());
         }
     };
-    options.min_savings_percent = config.min_savings_percent.max(0);
     let (input_path, output_path, temp_output) =
         match VideoConversionService::plan_conversion_paths(state, &video, &options).await {
             Ok(paths) => paths,
@@ -917,7 +902,7 @@ pub async fn tick(state: &AppState) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     if let Some(job) = claimed {
-        start_claimed_job(state, job, &config, pool).await?;
+        start_claimed_job(state, job, pool).await?;
     }
     Ok(())
 }
@@ -1119,8 +1104,8 @@ mod tests {
         assert_eq!(balanced.preset.as_deref(), Some("slow"));
         assert!(!balanced.keep_original);
         assert!(balanced.verify_output);
-        assert!(balanced.min_savings_percent >= 5);
-        assert!(balanced.min_savings_bytes >= 25 * 1024 * 1024);
+        assert_eq!(balanced.min_savings_percent, 0);
+        assert_eq!(balanced.min_savings_bytes, 0);
 
         let saver = preset_options("space_saver").expect("saver");
         assert_eq!(saver.crf, 26);
@@ -1144,8 +1129,9 @@ mod tests {
         );
         assert_eq!(
             classify_video(Some("h264"), 80_000_000, 0),
-            Eligibility::LowValue
+            Eligibility::Recommended
         );
+        assert_eq!(classify_video(Some("h264"), 0, 0), Eligibility::LowValue);
         assert_eq!(
             classify_video(Some("hevc"), 1_000_000_000, 0),
             Eligibility::NotEligible

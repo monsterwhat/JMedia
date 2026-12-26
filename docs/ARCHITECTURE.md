@@ -180,7 +180,8 @@ The static UI, templates, and `run_parakeet.py` live in
   cleans temp/rollback files from interrupted jobs. Presets map to fixed
   codec/container/audio settings (`balanced`, `space_saver`, `high_quality`,
   `compatibility`) and every optimizer conversion enforces
-  `verify_output=true`, `keep_original=false`, and minimum savings. Output is
+  `verify_output=true`, `keep_original=false`, and only requires the verified
+  output to be smaller than the source. Output is
   probed and packet-scanned before an atomic swap with rollback; failures keep
   the original file and record the error on the job. Manual enqueue (videos or
   series titles) works while auto-optimize is off; auto-enqueued jobs pause with

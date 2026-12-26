@@ -3789,6 +3789,10 @@ mod tests {
         assert!(validate_savings(1_000_000_000, 1_100_000_000, 5, 25 * 1024 * 1024).is_err());
         assert!(validate_savings(0, 100, 5, 25 * 1024 * 1024).is_err());
         assert_eq!(
+            validate_savings(120_060_380, 112_720_034, 0, 0).expect("any positive saving passes"),
+            7_340_346
+        );
+        assert_eq!(
             mkv_attachment_args(true),
             vec!["-map", "0:t?", "-c:t", "copy"]
         );

@@ -280,11 +280,9 @@
         if (presets && presets.length) populatePresets(presets);
         var enabledEl = byId('optEnabled');
         var presetEl = byId('optPreset');
-        var savingsEl = byId('optMinSavings');
         var tagEl = byId('optAutoStateTag');
         if (enabledEl) enabledEl.checked = !!config.enabled;
         if (presetEl && config.preset) presetEl.value = config.preset;
-        if (savingsEl && config.minSavingsPercent != null) savingsEl.value = config.minSavingsPercent;
         if (tagEl) {
             tagEl.textContent = 'Auto-optimize: ' + (config.enabled ? 'ON' : 'OFF');
             tagEl.classList.toggle('is-success', !!config.enabled);
@@ -320,7 +318,7 @@
         if (row.eligibleCount > 0) {
             eligible = ' · <span class="has-text-success">' + formatNumber(row.eligibleCount) + ' optimizable (' + formatBytes(row.eligibleBytes) + ', est. save ' + formatBytes(row.estimatedSavingsBytes) + ')</span>';
         } else {
-            eligible = ' · <span class="has-text-grey">no recommended savings</span>';
+            eligible = ' · <span class="has-text-grey">no optimizable episodes</span>';
         }
         var html = '<div class="optimize-row">';
         html += '<input type="checkbox" class="opt-series-check" data-series-title="' + esc(title) + '"' + checked + '>';
@@ -348,7 +346,9 @@
         if (row.eligible && row.estimatedSavingsBytes > 0) {
             savings = ' · <span class="has-text-success">est. save ' + formatBytes(row.estimatedSavingsBytes) + '</span>';
         } else {
-            savings = ' · <span class="has-text-grey">no recommended savings</span>';
+            var codec = String(row.videoCodec || '').toLowerCase();
+            var efficient = codec === 'hevc' || codec === 'h265' || codec === 'av1';
+            savings = efficient ? ' · <span class="has-text-grey">already efficient</span>' : '';
         }
         var status = row.jobStatus ? ' <span class="tag is-small is-rounded ' + statusBadgeClass(row.jobStatus) + '">' + esc(String(row.jobStatus).toUpperCase()) + '</span>' : '';
         var html = '<div class="optimize-row">';
@@ -455,22 +455,14 @@
     function readConfigControls() {
         var enabledEl = byId('optEnabled');
         var presetEl = byId('optPreset');
-        var savingsEl = byId('optMinSavings');
-        var percent = parseInt(savingsEl ? savingsEl.value : '5', 10);
-        if (!isFinite(percent)) percent = 5;
         return {
             enabled: !!(enabledEl && enabledEl.checked),
-            preset: presetEl ? presetEl.value : 'balanced',
-            minSavingsPercent: percent
+            preset: presetEl ? presetEl.value : 'balanced'
         };
     }
 
     async function saveConfig() {
         var payload = readConfigControls();
-        if (payload.minSavingsPercent < 0 || payload.minSavingsPercent > 90) {
-            showError('Minimum savings percent must be between 0 and 90.');
-            return;
-        }
         try {
             var saved = await postJson(CONFIG_URL, payload);
             if (state.status) state.status.config = saved;
@@ -602,8 +594,6 @@
                 saveConfig();
             };
         }
-        var savingsEl = byId('optMinSavings');
-        if (savingsEl) savingsEl.onchange = saveConfig;
         var enqueueBtn = byId('optEnqueueSelectedBtn');
         if (enqueueBtn) enqueueBtn.onclick = enqueueSelected;
         var cancelBtn = byId('optCancelBtn');

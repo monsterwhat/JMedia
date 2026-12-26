@@ -1,38 +1,48 @@
 <style>
+    .optimize-panel {
+        color: var(--standard-text);
+    }
+    .optimize-panel .library-header {
+        border-bottom-color: var(--glass-border);
+    }
+    .optimize-panel .optimize-body {
+        padding: 0 2rem 2.5rem;
+    }
     .optimize-panel .optimize-stat-card,
     .optimize-panel .optimize-card {
-        background: rgba(255, 255, 255, 0.03);
-        border: 1px solid rgba(255, 255, 255, 0.06);
+        background: var(--glass-bg);
+        border: 1px solid var(--glass-border);
         border-radius: 12px;
         padding: 1rem;
+        color: var(--standard-text);
     }
     .optimize-panel .optimize-stat-label {
         font-size: 0.7rem;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        color: rgba(255, 255, 255, 0.55);
+        color: var(--standard-text-dim);
         margin-bottom: 0.35rem;
     }
     .optimize-panel .optimize-stat-value {
         font-size: 1.45rem;
         font-weight: 700;
-        color: #fff;
+        color: var(--standard-text);
         line-height: 1.2;
     }
     .optimize-panel .optimize-stat-sub {
         font-size: 0.75rem;
-        color: rgba(255, 255, 255, 0.55);
+        color: var(--standard-text-dim);
         margin-top: 0.3rem;
     }
     .optimize-panel .optimize-card-title {
         font-size: 1rem;
         font-weight: 700;
-        color: #fff;
+        color: var(--standard-text);
     }
     .optimize-panel .optimize-subtitle {
         font-size: 0.85rem;
         font-weight: 700;
-        color: #fff;
+        color: var(--standard-text);
         margin-bottom: 0.5rem;
     }
     .optimize-panel .optimize-queue-counts {
@@ -40,22 +50,30 @@
         flex-wrap: wrap;
         gap: 0.35rem 0.85rem;
         font-size: 0.75rem;
-        color: rgba(255, 255, 255, 0.6);
+        color: var(--standard-text-dim);
     }
     .optimize-panel .optimize-queue-counts strong {
-        color: #fff;
+        color: var(--standard-text);
     }
     .optimize-panel .optimize-active-job {
-        background: rgba(0, 0, 0, 0.22);
+        background: var(--background-color);
+        border: 1px solid var(--glass-border);
         border-radius: 8px;
         padding: 0.75rem;
+    }
+    .optimize-panel .optimize-list,
+    .optimize-panel .optimize-jobs-list {
+        border: 1px solid var(--glass-border);
+        border-radius: 8px;
+        background: var(--background-color);
     }
     .optimize-panel .optimize-list {
         max-height: 520px;
         overflow-y: auto;
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 8px;
-        background: rgba(0, 0, 0, 0.18);
+    }
+    .optimize-panel .optimize-jobs-list {
+        max-height: 360px;
+        overflow-y: auto;
     }
     .optimize-panel .optimize-row,
     .optimize-panel .optimize-job-row {
@@ -63,7 +81,7 @@
         align-items: center;
         gap: 0.75rem;
         padding: 0.6rem 0.75rem;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        border-bottom: 1px solid var(--glass-border);
     }
     .optimize-panel .optimize-row:last-child,
     .optimize-panel .optimize-job-row:last-child {
@@ -72,18 +90,94 @@
     .optimize-panel .optimize-row input[type="checkbox"] {
         flex-shrink: 0;
     }
-    .optimize-panel .optimize-jobs-list {
-        max-height: 360px;
-        overflow-y: auto;
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 8px;
-        background: rgba(0, 0, 0, 0.18);
+    .optimize-panel input[type="checkbox"] {
+        accent-color: var(--standard-accent);
     }
     .optimize-panel .optimize-job-row {
         align-items: flex-start;
     }
     .optimize-panel .help {
         font-size: 0.75rem;
+    }
+    .optimize-panel .tag {
+        background: var(--glass-bg);
+        color: var(--standard-text);
+        border: 1px solid var(--glass-border);
+    }
+    .optimize-panel .tag.is-light {
+        background: var(--glass-bg);
+        color: var(--standard-text);
+        border: 1px solid var(--glass-border);
+    }
+    .optimize-panel .tag.is-success {
+        background: rgba(72, 199, 116, 0.16);
+        color: #1f7a4a;
+        border: 1px solid rgba(72, 199, 116, 0.4);
+    }
+    .optimize-panel .tag.is-danger {
+        background: rgba(241, 70, 104, 0.14);
+        color: #b4233b;
+        border: 1px solid rgba(241, 70, 104, 0.4);
+    }
+    .optimize-panel .tag.is-warning {
+        background: rgba(255, 221, 87, 0.22);
+        color: #8a6500;
+        border: 1px solid rgba(255, 221, 87, 0.5);
+    }
+    .optimize-panel .tag.is-info {
+        background: rgba(62, 142, 208, 0.15);
+        color: #1d5d98;
+        border: 1px solid rgba(62, 142, 208, 0.4);
+    }
+    [data-theme="dark"] .optimize-panel .tag.is-success {
+        color: #6ee7a0;
+    }
+    [data-theme="dark"] .optimize-panel .tag.is-danger {
+        color: #ff8fa3;
+    }
+    [data-theme="dark"] .optimize-panel .tag.is-warning {
+        color: #ffd76a;
+    }
+    [data-theme="dark"] .optimize-panel .tag.is-info {
+        color: #8fc7f5;
+    }
+    .optimize-panel .has-text-white {
+        color: var(--standard-text) !important;
+    }
+    .optimize-panel .has-text-grey-light,
+    .optimize-panel .has-text-grey {
+        color: var(--standard-text-dim) !important;
+    }
+    .optimize-panel .has-text-success {
+        color: var(--standard-accent) !important;
+    }
+    .optimize-panel .has-text-warning {
+        color: #946c00 !important;
+    }
+    [data-theme="dark"] .optimize-panel .has-text-warning {
+        color: #ffd76a !important;
+    }
+    .optimize-panel .notification {
+        background: var(--glass-bg);
+        color: var(--standard-text);
+        border: 1px solid var(--glass-border);
+    }
+    .optimize-panel .notification.is-danger {
+        border-color: #f14668;
+        color: #f14668;
+    }
+    .optimize-panel .notification.is-info {
+        border-color: #3e8ed0;
+        color: #3e8ed0;
+    }
+    @media (max-width: 768px) {
+        .optimize-panel .optimize-body {
+            padding: 0 1rem 1.5rem;
+        }
+        .optimize-panel .library-header {
+            padding-left: 1rem;
+            padding-right: 1rem;
+        }
     }
 </style>
 
@@ -98,7 +192,7 @@
             </div>
             <div class="field is-grouped is-flex-wrap-wrap">
                 <div class="control">
-                    <button id="optimizeBackToManageBtn" type="button" class="button is-small is-dark is-rounded">
+                    <button id="optimizeBackToManageBtn" type="button" class="button is-small is-rounded">
                         <i class="pi pi-arrow-left mr-1"></i> Manage Library
                     </button>
                 </div>
@@ -111,150 +205,146 @@
         </div>
     </div>
 
-    <div id="optimizeError" class="notification is-danger is-light is-hidden mt-3"></div>
+    <div class="optimize-body">
+        <div id="optimizeError" class="notification is-danger is-hidden mb-3"></div>
 
-    <div class="columns is-multiline mt-3">
-        <div class="column is-6-tablet is-3-desktop">
-            <div class="optimize-stat-card">
-                <p class="optimize-stat-label">Library Storage</p>
-                <p class="optimize-stat-value" id="optTotalSize">—</p>
-                <p class="optimize-stat-sub" id="optTotalVideos">—</p>
-            </div>
-        </div>
-        <div class="column is-6-tablet is-3-desktop">
-            <div class="optimize-stat-card">
-                <p class="optimize-stat-label">Optimizable</p>
-                <p class="optimize-stat-value" id="optEligibleSize">—</p>
-                <p class="optimize-stat-sub" id="optEligibleVideos">—</p>
-            </div>
-        </div>
-        <div class="column is-6-tablet is-3-desktop">
-            <div class="optimize-stat-card">
-                <p class="optimize-stat-label">Estimated Savings</p>
-                <p class="optimize-stat-value has-text-success" id="optEstSavings">—</p>
-                <p class="optimize-stat-sub" id="optAlreadyEfficient">—</p>
-            </div>
-        </div>
-        <div class="column is-6-tablet is-3-desktop">
-            <div class="optimize-stat-card">
-                <p class="optimize-stat-label">Saved So Far</p>
-                <p class="optimize-stat-value has-text-success" id="optSavedBytes">—</p>
-                <p class="optimize-stat-sub" id="optQueueSavedSub">Completed jobs</p>
-            </div>
-        </div>
-    </div>
-
-    <div class="columns is-multiline">
-        <div class="column is-12-tablet is-7-desktop">
-            <div class="optimize-card">
-                <div class="is-flex is-justify-content-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
-                    <div>
-                        <h2 class="optimize-card-title">Optimizer Settings</h2>
-                        <p class="is-size-7 has-text-grey-light">Settings are saved on the server and survive restarts.</p>
-                    </div>
-                    <span class="tag is-rounded" id="optAutoStateTag">Auto-optimize: OFF</span>
-                </div>
-                <div class="columns is-multiline">
-                    <div class="column is-12">
-                        <label class="checkbox is-flex is-align-items-center" style="gap: 0.5rem;">
-                            <input id="optEnabled" type="checkbox">
-                            <span class="has-text-white has-text-weight-semibold">Auto-optimize library in the background</span>
-                        </label>
-                        <p class="help has-text-grey-light mt-1">Converts one eligible file at a time. Files are only replaced after verification succeeds; failures leave the original untouched.</p>
-                    </div>
-                    <div class="column is-8-tablet">
-                        <label class="label is-size-7 has-text-grey-light" for="optPreset">Optimization preset</label>
-                        <div class="control">
-                            <div class="select is-fullwidth">
-                                <select id="optPreset"></select>
-                            </div>
-                        </div>
-                        <p class="help has-text-grey-light mt-1" id="optPresetDescription"></p>
-                    </div>
-                    <div class="column is-4-tablet">
-                        <label class="label is-size-7 has-text-grey-light" for="optMinSavings">Min savings %</label>
-                        <div class="control">
-                            <input id="optMinSavings" class="input is-small" type="number" min="0" max="90" step="1" value="5">
-                        </div>
-                    </div>
-                </div>
-                <div class="is-flex is-justify-content-space-between is-align-items-center mt-2" style="gap: 0.75rem; flex-wrap: wrap;">
-                    <p class="is-size-7 has-text-grey-light" id="optConfigUpdatedAt"></p>
-                    <button id="optSaveConfigBtn" type="button" class="button is-small is-primary is-rounded">Save Settings</button>
-                </div>
-            </div>
-        </div>
-
-        <div class="column is-12-tablet is-5-desktop">
-            <div class="optimize-card">
-                <div class="is-flex is-justify-content-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
-                    <h2 class="optimize-card-title">Queue &amp; Activity</h2>
-                    <div class="buttons are-small mb-0">
-                        <button id="optStopCurrentBtn" type="button" class="button is-small is-warning is-light is-rounded">Stop Current</button>
-                        <button id="optCancelBtn" type="button" class="button is-small is-danger is-light is-rounded">Cancel All</button>
-                    </div>
-                </div>
-                <div class="optimize-queue-counts mb-3">
-                    <span>Queued <strong id="optQueueQueued">0</strong></span>
-                    <span>Auto <strong id="optQueueAuto">0</strong></span>
-                    <span>Manual <strong id="optQueueManual">0</strong></span>
-                    <span>Running <strong id="optQueueRunning">0</strong></span>
-                    <span>Completed <strong id="optQueueCompleted">0</strong></span>
-                    <span>Failed <strong id="optQueueFailed">0</strong></span>
-                    <span>Skipped <strong id="optQueueSkipped">0</strong></span>
-                </div>
-                <div id="optActiveJob" class="optimize-active-job">
-                    <p class="has-text-grey-light is-size-7 mb-1">No optimization job is currently running.</p>
-                </div>
-                <div class="mt-3">
-                    <progress id="optProgressBar" class="progress is-small is-success" value="0" max="100"></progress>
-                    <p id="optActiveText" class="is-size-7 has-text-grey-light mt-1">Idle</p>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <div class="optimize-card mt-4">
-        <div class="is-flex is-justify-content-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
-            <div>
-                <h2 class="optimize-card-title">Storage by Show &amp; Movie</h2>
-                <p class="is-size-7 has-text-grey-light">Select titles to optimize manually. Manual selection works even when auto-optimize is off.</p>
-            </div>
-            <div class="field is-grouped is-flex-wrap-wrap">
-                <div class="control has-icons-left">
-                    <input id="optSearchInput" class="input is-small" type="text" placeholder="Search shows or movies..." autocomplete="off" style="width: 240px;">
-                    <span class="icon is-small is-left"><i class="pi pi-search"></i></span>
-                </div>
-                <div class="control">
-                    <button id="optEnqueueSelectedBtn" type="button" class="button is-small is-primary is-rounded" disabled>
-                        Optimize Selected (<span id="optSelectedCount">0</span>)
-                    </button>
-                </div>
-            </div>
-        </div>
-        <div id="optEnqueueResult" class="notification is-info is-light is-hidden mb-3"></div>
         <div class="columns is-multiline">
-            <div class="column is-12-desktop is-6-widescreen">
-                <h3 class="optimize-subtitle">TV Shows <span class="has-text-grey-light has-text-weight-normal" id="optSeriesCount"></span></h3>
-                <div id="optSeriesList" class="optimize-list">
-                    <p class="has-text-grey-light is-size-7 p-3">Loading shows...</p>
+            <div class="column is-6-tablet is-3-desktop">
+                <div class="optimize-stat-card">
+                    <p class="optimize-stat-label">Library Storage</p>
+                    <p class="optimize-stat-value" id="optTotalSize">—</p>
+                    <p class="optimize-stat-sub" id="optTotalVideos">—</p>
                 </div>
             </div>
-            <div class="column is-12-desktop is-6-widescreen">
-                <h3 class="optimize-subtitle">Movies <span class="has-text-grey-light has-text-weight-normal" id="optMovieCount"></span></h3>
-                <div id="optMoviesList" class="optimize-list">
-                    <p class="has-text-grey-light is-size-7 p-3">Loading movies...</p>
+            <div class="column is-6-tablet is-3-desktop">
+                <div class="optimize-stat-card">
+                    <p class="optimize-stat-label">Optimizable</p>
+                    <p class="optimize-stat-value" id="optEligibleSize">—</p>
+                    <p class="optimize-stat-sub" id="optEligibleVideos">—</p>
+                </div>
+            </div>
+            <div class="column is-6-tablet is-3-desktop">
+                <div class="optimize-stat-card">
+                    <p class="optimize-stat-label">Estimated Savings</p>
+                    <p class="optimize-stat-value has-text-success" id="optEstSavings">—</p>
+                    <p class="optimize-stat-sub" id="optAlreadyEfficient">—</p>
+                </div>
+            </div>
+            <div class="column is-6-tablet is-3-desktop">
+                <div class="optimize-stat-card">
+                    <p class="optimize-stat-label">Saved So Far</p>
+                    <p class="optimize-stat-value has-text-success" id="optSavedBytes">—</p>
+                    <p class="optimize-stat-sub" id="optQueueSavedSub">Completed jobs</p>
                 </div>
             </div>
         </div>
-    </div>
 
-    <div class="optimize-card mt-4">
-        <h2 class="optimize-card-title mb-3">Recent Jobs</h2>
-        <div id="optRecentJobs" class="optimize-jobs-list">
-            <p class="has-text-grey-light is-size-7 p-3">No optimizer jobs yet.</p>
+        <div class="columns is-multiline">
+            <div class="column is-12-tablet is-7-desktop">
+                <div class="optimize-card">
+                    <div class="is-flex is-justify-content-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
+                        <div>
+                            <h2 class="optimize-card-title">Optimizer Settings</h2>
+                            <p class="is-size-7 has-text-grey-light">Settings are saved on the server and survive restarts.</p>
+                        </div>
+                        <span class="tag is-rounded" id="optAutoStateTag">Auto-optimize: OFF</span>
+                    </div>
+                    <div class="columns is-multiline">
+                        <div class="column is-12">
+                            <label class="checkbox is-flex is-align-items-center" style="gap: 0.5rem;">
+                                <input id="optEnabled" type="checkbox">
+                                <span class="has-text-white has-text-weight-semibold">Auto-optimize library in the background</span>
+                            </label>
+                            <p class="help has-text-grey-light mt-1">Converts one eligible file at a time. Files are only replaced after verification succeeds; failures leave the original untouched.</p>
+                        </div>
+                        <div class="column is-12-mobile is-8-tablet">
+                            <label class="label is-size-7 has-text-grey-light" for="optPreset">Optimization preset</label>
+                            <div class="control">
+                                <div class="select is-fullwidth">
+                                    <select id="optPreset"></select>
+                                </div>
+                            </div>
+                            <p class="help has-text-grey-light mt-1" id="optPresetDescription"></p>
+                        </div>
+                    </div>
+                    <div class="is-flex is-justify-content-space-between is-align-items-center mt-2" style="gap: 0.75rem; flex-wrap: wrap;">
+                        <p class="is-size-7 has-text-grey-light" id="optConfigUpdatedAt"></p>
+                        <button id="optSaveConfigBtn" type="button" class="button is-small is-primary is-rounded">Save Settings</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="column is-12-tablet is-5-desktop">
+                <div class="optimize-card">
+                    <div class="is-flex is-justify-content-space-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
+                        <h2 class="optimize-card-title">Queue &amp; Activity</h2>
+                        <div class="buttons are-small mb-0">
+                            <button id="optStopCurrentBtn" type="button" class="button is-small is-warning is-light is-rounded">Stop Current</button>
+                            <button id="optCancelBtn" type="button" class="button is-small is-danger is-light is-rounded">Cancel All</button>
+                        </div>
+                    </div>
+                    <div class="optimize-queue-counts mb-3">
+                        <span>Queued <strong id="optQueueQueued">0</strong></span>
+                        <span>Auto <strong id="optQueueAuto">0</strong></span>
+                        <span>Manual <strong id="optQueueManual">0</strong></span>
+                        <span>Running <strong id="optQueueRunning">0</strong></span>
+                        <span>Completed <strong id="optQueueCompleted">0</strong></span>
+                        <span>Failed <strong id="optQueueFailed">0</strong></span>
+                        <span>Skipped <strong id="optQueueSkipped">0</strong></span>
+                    </div>
+                    <div id="optActiveJob" class="optimize-active-job">
+                        <p class="has-text-grey-light is-size-7 mb-1">No optimization job is currently running.</p>
+                    </div>
+                    <div class="mt-3">
+                        <progress id="optProgressBar" class="progress is-small is-success" value="0" max="100"></progress>
+                        <p id="optActiveText" class="is-size-7 has-text-grey-light mt-1">Idle</p>
+                    </div>
+                </div>
+            </div>
         </div>
-    </div>
 
-    <script>window.VideoOptimizer && window.VideoOptimizer.init();</script>
+        <div class="optimize-card mt-4">
+            <div class="is-flex is-justify-content-between is-align-items-center mb-3" style="gap: 1rem; flex-wrap: wrap;">
+                <div>
+                    <h2 class="optimize-card-title">Storage by Show &amp; Movie</h2>
+                    <p class="is-size-7 has-text-grey-light">Select titles to optimize manually. Manual selection works even when auto-optimize is off.</p>
+                </div>
+                <div class="field is-grouped is-flex-wrap-wrap">
+                    <div class="control has-icons-left">
+                        <input id="optSearchInput" class="input is-small" type="text" placeholder="Search shows or movies..." autocomplete="off" style="width: 240px;">
+                        <span class="icon is-small is-left"><i class="pi pi-search"></i></span>
+                    </div>
+                    <div class="control">
+                        <button id="optEnqueueSelectedBtn" type="button" class="button is-small is-primary is-rounded" disabled>
+                            Optimize Selected (<span id="optSelectedCount">0</span>)
+                        </button>
+                    </div>
+                </div>
+            </div>
+            <div id="optEnqueueResult" class="notification is-info is-hidden mb-3"></div>
+            <div class="columns is-multiline">
+                <div class="column is-12-desktop is-6-widescreen">
+                    <h3 class="optimize-subtitle">TV Shows <span class="has-text-grey-light has-text-weight-normal" id="optSeriesCount"></span></h3>
+                    <div id="optSeriesList" class="optimize-list">
+                        <p class="has-text-grey-light is-size-7 p-3">Loading shows...</p>
+                    </div>
+                </div>
+                <div class="column is-12-desktop is-6-widescreen">
+                    <h3 class="optimize-subtitle">Movies <span class="has-text-grey-light has-text-weight-normal" id="optMovieCount"></span></h3>
+                    <div id="optMoviesList" class="optimize-list">
+                        <p class="has-text-grey-light is-size-7 p-3">Loading movies...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="optimize-card mt-4">
+            <h2 class="optimize-card-title mb-3">Recent Jobs</h2>
+            <div id="optRecentJobs" class="optimize-jobs-list">
+                <p class="has-text-grey-light is-size-7 p-3">No optimizer jobs yet.</p>
+            </div>
+        </div>
+
+        <script>window.VideoOptimizer && window.VideoOptimizer.init();</script>
+    </div>
 </div>

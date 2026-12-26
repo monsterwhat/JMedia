@@ -54,7 +54,6 @@ fn require_admin(ctx: &AuthContext) -> Result<(), Response> {
 struct OptimizeConfigRequest {
     enabled: Option<bool>,
     preset: Option<String>,
-    min_savings_percent: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -83,10 +82,7 @@ fn apply_config_request(
     current: &VideoOptimizationConfig,
     request: OptimizeConfigRequest,
 ) -> Result<VideoOptimizationConfig, String> {
-    if request.enabled.is_none()
-        && request.preset.is_none()
-        && request.min_savings_percent.is_none()
-    {
+    if request.enabled.is_none() && request.preset.is_none() {
         return Err("No configuration fields provided".to_string());
     }
     let mut next = current.clone();
@@ -99,12 +95,6 @@ fn apply_config_request(
             return Err(format!("Unknown optimizer preset '{}'", preset.trim()));
         }
         next.preset = normalized;
-    }
-    if let Some(percent) = request.min_savings_percent {
-        if !(0..=90).contains(&percent) {
-            return Err("minSavingsPercent must be between 0 and 90".to_string());
-        }
-        next.min_savings_percent = percent;
     }
     Ok(next)
 }
@@ -227,8 +217,8 @@ pub async fn get_optimizer_inventory(
     let pool = &state.video_db;
     let series = match repo::list_series_storage(
         pool,
-        video_optimizer::MIN_FILE_SIZE_BYTES,
-        jmedia_db::video_optimization_repo::DEFAULT_MIN_SAVINGS_BYTES,
+        video_optimizer::ELIGIBLE_MIN_SIZE_BYTES,
+        0,
         &search,
         limit,
     )
@@ -245,8 +235,8 @@ pub async fn get_optimizer_inventory(
     };
     let movies = match repo::list_movies_storage(
         pool,
-        video_optimizer::MIN_FILE_SIZE_BYTES,
-        jmedia_db::video_optimization_repo::DEFAULT_MIN_SAVINGS_BYTES,
+        video_optimizer::ELIGIBLE_MIN_SIZE_BYTES,
+        0,
         &search,
         limit,
     )
@@ -320,8 +310,8 @@ pub async fn update_optimizer_config(
         }
     };
     info!(
-        "Optimizer config updated by '{}': enabled={} preset={} minSavingsPercent={}",
-        ctx.username, saved.enabled, saved.preset, saved.min_savings_percent
+        "Optimizer config updated by '{}': enabled={} preset={}",
+        ctx.username, saved.enabled, saved.preset
     );
     video_optimizer::kick(state.clone());
     (StatusCode::OK, Json(video_optimizer::config_json(&saved))).into_response()
@@ -423,33 +413,27 @@ mod tests {
     }
 
     #[test]
-    fn config_validation_rejects_empty_bad_and_out_of_range_payloads() {
+    fn config_validation_rejects_empty_bad_and_unsupported_payloads() {
         let cfg = default_config();
         assert!(parse_config_request("", &cfg).is_err());
         assert!(parse_config_request("{}", &cfg).is_err());
         assert!(parse_config_request("not json", &cfg).is_err());
         assert!(parse_config_request("{\"preset\":\"warp9\"}", &cfg).is_err());
-        assert!(parse_config_request("{\"minSavingsPercent\":-1}", &cfg).is_err());
-        assert!(parse_config_request("{\"minSavingsPercent\":91}", &cfg).is_err());
+        assert!(parse_config_request("{\"minSavingsPercent\":10}", &cfg).is_err());
         assert!(parse_config_request("{\"enabled\":\"yes\"}", &cfg).is_err());
     }
 
     #[test]
     fn config_validation_applies_partial_updates() {
         let cfg = default_config();
-        let updated = parse_config_request(
-            "{\"enabled\":true,\"preset\":\"Space_Saver\",\"minSavingsPercent\":10}",
-            &cfg,
-        )
-        .expect("valid config");
+        let updated = parse_config_request("{\"enabled\":true,\"preset\":\"Space_Saver\"}", &cfg)
+            .expect("valid config");
         assert!(updated.enabled);
         assert_eq!(updated.preset, "space_saver");
-        assert_eq!(updated.min_savings_percent, 10);
 
         let only_toggle = parse_config_request("{\"enabled\":false}", &cfg).expect("valid toggle");
         assert!(!only_toggle.enabled);
         assert_eq!(only_toggle.preset, cfg.preset);
-        assert_eq!(only_toggle.min_savings_percent, cfg.min_savings_percent);
     }
 
     #[test]
