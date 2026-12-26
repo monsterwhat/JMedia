@@ -1371,6 +1371,29 @@ impl VideoConversionService {
         let mut command: Vec<String> = Vec::new();
         command.push(ffmpeg_path.to_string());
 
+        let target_codec = &options.target_codec;
+        let is_mkv = options.target_container.eq_ignore_ascii_case("mkv");
+        let crf = options.crf;
+        let max_height = options.max_height;
+        let software_encoder = Self::software_encoder(target_codec);
+        let ten_bit = keeps_high_bit_depth(target_codec, source);
+        let gpu_format = if ten_bit { "p010" } else { "nv12" };
+
+        // True when decoded frames stay on the device (vendor match).
+        let hw_frames_on_device = is_hardware_attempt
+            && hardware_decoder.is_some_and(|decoder| {
+                (decoder.contains("cuvid") && video_encoder.contains("nvenc"))
+                    || (decoder.contains("qsv") && video_encoder.contains("qsv"))
+                    || (decoder.contains("vaapi") && video_encoder.contains("vaapi"))
+                    || (decoder.contains("amf") && video_encoder.contains("amf"))
+                    || (decoder.contains("d3d11va") && video_encoder.contains("d3d11va"))
+            });
+        // Software decode feeding a VAAPI/QSV encoder needs an explicit device
+        // and hwupload filter chain.
+        let needs_upload_filter = is_hardware_attempt
+            && !hw_frames_on_device
+            && (video_encoder.contains("qsv") || video_encoder.contains("vaapi"));
+
         // HW decoder setup (mirrors HlsService / TranscodingService).
         if is_hardware_attempt && let Some(decoder) = hardware_decoder {
             info!(
@@ -1454,22 +1477,44 @@ impl VideoConversionService {
             } else if decoder.contains("dxva2") {
                 command.extend(["-hwaccel", "dxva2"].map(String::from));
             }
+        } else if needs_upload_filter {
+            info!(
+                "Using hardware encoder {} with software decoding for codec: {}",
+                video_encoder,
+                video.video_codec.as_deref().unwrap_or("null")
+            );
+            if video_encoder.contains("qsv") {
+                let device = match gpu_lease.and_then(|l| l.device_path()) {
+                    Some(path) => Some(path.to_string()),
+                    None => state.ffmpeg.best_qsv_device_path().await,
+                };
+                let hw_device = match device {
+                    Some(path) if !path.trim().is_empty() => format!("qsv=hw:{path}"),
+                    _ => "qsv=hw".to_string(),
+                };
+                command.extend([
+                    "-init_hw_device".to_string(),
+                    hw_device,
+                    "-filter_hw_device".to_string(),
+                    "hw".to_string(),
+                ]);
+            } else if video_encoder.contains("vaapi") {
+                let device = match gpu_lease.and_then(|l| l.device_path()) {
+                    Some(path) => Some(path.to_string()),
+                    None => state.ffmpeg.best_vaapi_device_path().await,
+                };
+                let hw_device = match device {
+                    Some(path) if !path.trim().is_empty() => format!("vaapi=va:{path}"),
+                    _ => "vaapi=va".to_string(),
+                };
+                command.extend([
+                    "-init_hw_device".to_string(),
+                    hw_device,
+                    "-filter_hw_device".to_string(),
+                    "va".to_string(),
+                ]);
+            }
         }
-
-        // True when decoded frames stay on the device (vendor match).
-        let hw_frames_on_device = is_hardware_attempt
-            && hardware_decoder.is_some_and(|decoder| {
-                (decoder.contains("cuvid") && video_encoder.contains("nvenc"))
-                    || (decoder.contains("qsv") && video_encoder.contains("qsv"))
-                    || (decoder.contains("vaapi") && video_encoder.contains("vaapi"))
-                    || (decoder.contains("amf") && video_encoder.contains("amf"))
-                    || (decoder.contains("d3d11va") && video_encoder.contains("d3d11va"))
-            });
-
-        let target_codec = &options.target_codec;
-        let is_mkv = options.target_container.eq_ignore_ascii_case("mkv");
-        let crf = options.crf;
-        let max_height = options.max_height;
 
         command.extend(["-v", "error", "-hide_banner", "-stats", "-i"].map(String::from));
         command.push(
@@ -1481,13 +1526,20 @@ impl VideoConversionService {
         command.extend(["-map", "0:V", "-c:v"].map(String::from));
         command.push(video_encoder.to_string());
 
-        let software_encoder = Self::software_encoder(target_codec);
-        let ten_bit = keeps_high_bit_depth(target_codec, source);
-        let gpu_format = if ten_bit { "p010" } else { "nv12" };
-
         if video_encoder != software_encoder {
             command.extend(hardware_quality_args(video_encoder, crf, preset, ten_bit));
-            if video_encoder.contains("h264") || video_encoder.contains("hevc") {
+            if needs_upload_filter {
+                if let Some(filter) = build_upload_filter(
+                    video_encoder,
+                    max_height,
+                    video.resolution.as_deref(),
+                    ten_bit,
+                    gpu_format,
+                ) {
+                    command.push("-vf".to_string());
+                    command.push(filter);
+                }
+            } else if video_encoder.contains("h264") || video_encoder.contains("hevc") {
                 let mut added_gpu_fmt_filter = false;
                 if hw_frames_on_device
                     && Self::build_scale_filter(
@@ -1528,7 +1580,8 @@ impl VideoConversionService {
             command.push(if ten_bit { "yuv420p10le" } else { "yuv420p" }.to_string());
         }
 
-        if max_height > 0
+        if !needs_upload_filter
+            && max_height > 0
             && let Some(scale) = Self::build_scale_filter(
                 hardware_decoder,
                 video_encoder,
@@ -2030,20 +2083,6 @@ impl VideoConversionService {
             }
         }
 
-        let use_hardware = Self::is_hardware_acceleration_enabled(state).await;
-        let hardware_decoder = if use_hardware {
-            state
-                .ffmpeg
-                .get_hardware_decoder(video.video_codec.as_deref())
-                .await
-        } else {
-            None
-        };
-        let hw_encoders = state.ffmpeg.get_available_hardware_encoders().await;
-        let target_codec = options.target_codec.clone();
-        let attempt_encoders = select_attempt_encoders(&target_codec, use_hardware, &hw_encoders);
-        let software_encoder = Self::software_encoder(&target_codec).to_string();
-
         let ffprobe_path = state.ffmpeg.find_ffprobe_executable().await;
         let (text_subtitle_streams, image_subtitle_streams) = match ffprobe_path.as_deref() {
             Some(ffprobe) => Self::probe_subtitle_streams(ffprobe, &input_path).await,
@@ -2053,6 +2092,31 @@ impl VideoConversionService {
             Some(ffprobe) => Self::probe_source_video(ffprobe, &input_path).await,
             None => SourceVideoInfo::default(),
         };
+        let use_hardware = Self::is_hardware_acceleration_enabled(state).await;
+        let mut hardware_decoder = if use_hardware {
+            state
+                .ffmpeg
+                .get_hardware_decoder(video.video_codec.as_deref())
+                .await
+        } else {
+            None
+        };
+        if hardware_decoder.is_some()
+            && hardware_decode_unsupported(video.video_codec.as_deref(), &source_video)
+        {
+            info!(
+                "Video {} source ({} {}) is not supported by hardware decoders; using hardware encoders with software decoding",
+                video.id,
+                video.video_codec.as_deref().unwrap_or("unknown"),
+                source_video.pix_fmt.as_deref().unwrap_or("unknown")
+            );
+            hardware_decoder = None;
+        }
+        let hw_encoders = state.ffmpeg.get_available_hardware_encoders().await;
+        let target_codec = options.target_codec.clone();
+        let attempt_encoders = select_attempt_encoders(&target_codec, use_hardware, &hw_encoders);
+        let software_encoder = Self::software_encoder(&target_codec).to_string();
+
         if needs_tone_map(&target_codec, &source_video) {
             info!(
                 "Video {} is HDR ({}); tone-mapping to SDR for {}",
@@ -2080,64 +2144,92 @@ impl VideoConversionService {
             } else {
                 None
             };
-            let attempt = async {
-                let command = Self::build_ffmpeg_command(
-                    state,
-                    &ffmpeg_path,
-                    &input_path,
-                    &temp_output,
-                    video,
-                    &encoder,
-                    is_hardware_attempt,
-                    hardware_decoder.as_deref(),
-                    &preset,
-                    &text_subtitle_streams,
-                    &options,
-                    lease.as_ref(),
-                    &source_video,
-                    &audio_tracks,
-                )
-                .await?;
-                Self::run_ffmpeg_process(
-                    job,
-                    &command,
-                    video,
-                    &input_path,
-                    &output_path,
-                    &temp_output,
-                    source_video.frame_rate,
-                )
-                .await
+            // Hardware encoders can still be used when hardware decoding fails
+            // (for example 10-bit H.264 "Hi10P", which GPU decoders reject): retry
+            // the same encoder with software decoding before trying the next one.
+            let decode_attempts: Vec<Option<&str>> = if is_hardware_attempt {
+                match hardware_decoder.as_deref() {
+                    Some(decoder) => vec![Some(decoder), None],
+                    None => vec![None],
+                }
+            } else {
+                vec![None]
+            };
+            for (attempt_idx, decoder) in decode_attempts.iter().enumerate() {
+                let is_last_decode_attempt = attempt_idx + 1 == decode_attempts.len();
+                let attempt = async {
+                    let command = Self::build_ffmpeg_command(
+                        state,
+                        &ffmpeg_path,
+                        &input_path,
+                        &temp_output,
+                        video,
+                        &encoder,
+                        is_hardware_attempt,
+                        *decoder,
+                        &preset,
+                        &text_subtitle_streams,
+                        &options,
+                        lease.as_ref(),
+                        &source_video,
+                        &audio_tracks,
+                    )
+                    .await?;
+                    Self::run_ffmpeg_process(
+                        job,
+                        &command,
+                        video,
+                        &input_path,
+                        &output_path,
+                        &temp_output,
+                        source_video.frame_rate,
+                    )
+                    .await
+                }
+                .await;
+                match attempt {
+                    Ok(()) => {
+                        conversion_started = true;
+                        break;
+                    }
+                    Err(e) => {
+                        last_exception = Some(e.clone());
+                        if is_hardware_attempt && !is_last_decode_attempt {
+                            warn!(
+                                "Hardware decode '{}' failed for video {} with encoder '{}'; retrying with software decoding: {}",
+                                decoder.unwrap_or("none"),
+                                video.id,
+                                encoder,
+                                e
+                            );
+                        } else {
+                            warn!("Encoder '{}' failed for video {}: {}", encoder, video.id, e);
+                            if is_hardware_attempt {
+                                state.ffmpeg.record_encoder_failure(&encoder);
+                            }
+                        }
+                        match tokio::fs::remove_file(&temp_output).await {
+                            Ok(()) => {}
+                            Err(fe) if fe.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(fe) => {
+                                debug!(
+                                    "Could not delete partial temp file {}: {}",
+                                    temp_output.display(),
+                                    fe
+                                );
+                            }
+                        }
+                        if encoder == software_encoder {
+                            return Err(e);
+                        }
+                    }
+                }
             }
-            .await;
             if let Some(lease_ref) = lease.as_ref() {
                 state.ffmpeg.gpu_scheduler().release(lease_ref);
             }
-            match attempt {
-                Ok(()) => {
-                    conversion_started = true;
-                }
-                Err(e) => {
-                    last_exception = Some(e.clone());
-                    warn!("Encoder '{}' failed for video {}: {}", encoder, video.id, e);
-                    if is_hardware_attempt {
-                        state.ffmpeg.record_encoder_failure(&encoder);
-                    }
-                    match tokio::fs::remove_file(&temp_output).await {
-                        Ok(()) => {}
-                        Err(fe) if fe.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(fe) => {
-                            debug!(
-                                "Could not delete partial temp file {}: {}",
-                                temp_output.display(),
-                                fe
-                            );
-                        }
-                    }
-                    if encoder == software_encoder {
-                        return Err(e);
-                    }
-                }
+            if conversion_started {
+                break;
             }
         }
         if !conversion_started && let Some(e) = last_exception {
@@ -3059,6 +3151,51 @@ pub fn needs_tone_map(target_codec: &str, source: &SourceVideoInfo) -> bool {
     source.is_hdr() && target_codec.starts_with("h264")
 }
 
+/// Sources whose pixel format hardware decoders cannot handle. 10-bit H.264
+/// ("Hi10P", common in anime releases) is not supported by QSV, VAAPI or NVDEC,
+/// so hardware encoding has to run with software decoding.
+pub fn hardware_decode_unsupported(video_codec: Option<&str>, source: &SourceVideoInfo) -> bool {
+    let codec = video_codec.unwrap_or("").to_lowercase();
+    let is_h264 = codec.contains("h264") || codec.contains("avc");
+    is_h264 && source.is_high_bit_depth()
+}
+
+/// Filter chain that uploads software-decoded frames for a VAAPI/QSV encoder,
+/// with optional software scaling before the upload.
+pub fn build_upload_filter(
+    video_encoder: &str,
+    max_height: i64,
+    resolution: Option<&str>,
+    ten_bit: bool,
+    gpu_format: &str,
+) -> Option<String> {
+    let is_vaapi = video_encoder.contains("vaapi");
+    let is_qsv = video_encoder.contains("qsv");
+    if !is_vaapi && !is_qsv {
+        return None;
+    }
+    let mut filters: Vec<String> = Vec::new();
+    if max_height > 0
+        && let Some(scale) = VideoConversionService::build_scale_filter(
+            None,
+            video_encoder,
+            max_height,
+            resolution,
+            gpu_format,
+        )
+    {
+        filters.push(scale);
+    }
+    if is_vaapi {
+        let pix_fmt = if ten_bit { "p010le" } else { "nv12" };
+        filters.push(format!("format={pix_fmt}|vaapi,hwupload"));
+    } else {
+        let pix_fmt = if ten_bit { "p010" } else { "nv12" };
+        filters.push(format!("format={pix_fmt},hwupload=extra_hw_frames=64"));
+    }
+    Some(filters.join(","))
+}
+
 /// `runConversion` encoder attempt list: matching hardware encoders first
 /// (from `getAvailableHardwareEncoders`, priority order), software last.
 pub fn select_attempt_encoders(
@@ -3722,6 +3859,51 @@ mod tests {
                 Some("3840x2160"),
                 "nv12"
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn hi10p_h264_skips_hardware_decode() {
+        let hi10p = SourceVideoInfo {
+            pix_fmt: Some("yuv420p10le".to_string()),
+            ..Default::default()
+        };
+        let eight_bit = SourceVideoInfo {
+            pix_fmt: Some("yuv420p".to_string()),
+            ..Default::default()
+        };
+        assert!(hardware_decode_unsupported(Some("h264"), &hi10p));
+        assert!(hardware_decode_unsupported(Some("avc1"), &hi10p));
+        assert!(!hardware_decode_unsupported(Some("h264"), &eight_bit));
+        assert!(!hardware_decode_unsupported(Some("hevc"), &hi10p));
+        assert!(!hardware_decode_unsupported(None, &hi10p));
+    }
+
+    #[test]
+    fn upload_filters_for_software_decode_hardware_encode() {
+        assert_eq!(
+            build_upload_filter("hevc_qsv", 0, Some("1920x1080"), true, "p010"),
+            Some("format=p010,hwupload=extra_hw_frames=64".to_string())
+        );
+        assert_eq!(
+            build_upload_filter("hevc_qsv", 720, Some("1920x1080"), true, "p010"),
+            Some("scale=1280:720,format=p010,hwupload=extra_hw_frames=64".to_string())
+        );
+        assert_eq!(
+            build_upload_filter("h264_qsv", 1080, Some("1920x1080"), false, "nv12"),
+            Some("format=nv12,hwupload=extra_hw_frames=64".to_string())
+        );
+        assert_eq!(
+            build_upload_filter("hevc_vaapi", 0, Some("1920x1080"), true, "p010"),
+            Some("format=p010le|vaapi,hwupload".to_string())
+        );
+        assert_eq!(
+            build_upload_filter("h264_vaapi", 720, Some("1920x1080"), false, "nv12"),
+            Some("scale=1280:720,format=nv12|vaapi,hwupload".to_string())
+        );
+        assert_eq!(
+            build_upload_filter("hevc_nvenc", 0, Some("1920x1080"), true, "p010"),
             None
         );
     }

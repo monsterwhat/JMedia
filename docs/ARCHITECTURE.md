@@ -165,6 +165,12 @@ The static UI, templates, and `run_parakeet.py` live in
   frame rate) for Matroska outputs where copied subtitle/attachment streams
   make FFmpeg report `time=N/A`; progress can advance to 99% before
   verification/finalization.
+- **Hardware encoding fallback:** hardware encoders are tried before software
+  encoders; if hardware decoding fails (or is skipped for sources such as
+  10-bit H.264 "Hi10P", which QSV/VAAPI/NVDEC cannot decode), the same hardware
+  encoder is retried with software decoding via an explicit VAAPI/QSV upload
+  filter chain before falling back to software encoding. Decode-only failures
+  do not count toward encoder invalidation.
 - **Playback and streaming:** Browser direct play uses fast-start Range
   responses when possible. Otherwise FFmpeg remuxes or transcodes to fragmented
   MP4 or HLS. HLS sessions manage fMP4 segments, audio renditions, WebVTT
