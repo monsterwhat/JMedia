@@ -1177,7 +1177,7 @@ pub async fn find_next_episode_same_season(
 ) -> Result<Option<VideoRow>, sqlx::Error> {
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(
         "WHERE series_title = ?1 AND season_number = ?2 AND episode_number > ?3 AND type = 'episode' \
-         AND (folder IS NULL OR folder = '') ORDER BY episode_number ASC LIMIT 1",
+         ORDER BY episode_number ASC LIMIT 1",
     )))
     .bind(series_title)
     .bind(season_number)
@@ -1193,7 +1193,7 @@ pub async fn find_next_episode_next_season(
 ) -> Result<Option<VideoRow>, sqlx::Error> {
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(
         "WHERE series_title = ?1 AND season_number > ?2 AND type = 'episode' \
-         AND (folder IS NULL OR folder = '') ORDER BY season_number ASC, episode_number ASC LIMIT 1",
+         ORDER BY season_number ASC, episode_number ASC LIMIT 1",
     )))
     .bind(series_title)
     .bind(season_number)
@@ -1209,7 +1209,7 @@ pub async fn find_prev_episode_same_season(
 ) -> Result<Option<VideoRow>, sqlx::Error> {
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(
         "WHERE series_title = ?1 AND season_number = ?2 AND episode_number < ?3 AND type = 'episode' \
-         AND (folder IS NULL OR folder = '') ORDER BY episode_number DESC LIMIT 1",
+         ORDER BY episode_number DESC LIMIT 1",
     )))
     .bind(series_title)
     .bind(season_number)
@@ -1225,7 +1225,7 @@ pub async fn find_prev_episode_prev_season(
 ) -> Result<Option<VideoRow>, sqlx::Error> {
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(
         "WHERE series_title = ?1 AND season_number < ?2 AND type = 'episode' \
-         AND (folder IS NULL OR folder = '') ORDER BY season_number DESC, episode_number DESC LIMIT 1",
+         ORDER BY season_number DESC, episode_number DESC LIMIT 1",
     )))
     .bind(series_title)
     .bind(season_number)
@@ -5027,4 +5027,86 @@ pub async fn list_videos_missing_images(
         .bind(limit)
         .fetch_all(pool)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn memory_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("open in-memory sqlite");
+        crate::migrate(&pool).await.expect("run migrations");
+        pool
+    }
+
+    async fn insert_episode(
+        pool: &SqlitePool,
+        id: i64,
+        series: &str,
+        season: i64,
+        episode: i64,
+        folder: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO video (id, path, filename, type, title, series_title, \
+             season_number, episode_number, folder, content_type, is_active) \
+             VALUES (?1, ?2, ?3, 'episode', ?4, ?5, ?6, ?7, ?8, 'episode', 1)",
+        )
+        .bind(id)
+        .bind(format!("/media/{series}/S{season:02}E{episode:02}.mkv"))
+        .bind(format!("S{season:02}E{episode:02}.mkv"))
+        .bind(format!("Episode {episode}"))
+        .bind(series)
+        .bind(season)
+        .bind(episode)
+        .bind(folder)
+        .execute(pool)
+        .await
+        .expect("insert episode");
+    }
+
+    #[tokio::test]
+    async fn next_and_previous_episodes_include_folder_grouped_episodes() {
+        let pool = memory_pool().await;
+        insert_episode(&pool, 1, "Bleach", 1, 311, Some("Bleach 309-337")).await;
+        insert_episode(&pool, 2, "Bleach", 1, 312, Some("Bleach 309-337")).await;
+        insert_episode(&pool, 3, "Bleach", 1, 313, Some("Bleach 309-337")).await;
+        insert_episode(&pool, 4, "Bleach", 1, 314, Some("Bleach 338-366")).await;
+        insert_episode(&pool, 5, "Bleach", 2, 1, None).await;
+
+        let next = find_next_episode_same_season(&pool, "Bleach", Some(1), 312)
+            .await
+            .expect("next same season")
+            .expect("folder-grouped next episode");
+        assert_eq!(next.id, 3);
+
+        let next_folder = find_next_episode_same_season(&pool, "Bleach", Some(1), 313)
+            .await
+            .expect("next across folders")
+            .expect("next across folder groups");
+        assert_eq!(next_folder.id, 4);
+
+        let prev = find_prev_episode_same_season(&pool, "Bleach", Some(1), 312)
+            .await
+            .expect("prev same season")
+            .expect("folder-grouped previous episode");
+        assert_eq!(prev.id, 1);
+
+        let next_season = find_next_episode_next_season(&pool, "Bleach", 1)
+            .await
+            .expect("next season")
+            .expect("season 2 episode");
+        assert_eq!(next_season.id, 5);
+
+        let prev_season = find_prev_episode_prev_season(&pool, "Bleach", 2)
+            .await
+            .expect("prev season")
+            .expect("last episode of prior season");
+        assert_eq!(prev_season.id, 4);
+    }
 }

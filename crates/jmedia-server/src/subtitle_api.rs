@@ -19,11 +19,11 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path as AxPath, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use base64::Engine as _;
 use jmedia_core::subtitle::{
     SubtitlePrefs, TrackView, apply_ass_offset, apply_vtt_offset, convert_ass_to_vtt,
@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::AppState;
+use crate::middleware::AuthContext;
 
 type Q = HashMap<String, String>;
 
@@ -53,16 +54,6 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 fn truthy(value: Option<&str>) -> bool {
     // JAX-RS Boolean conversion is case-insensitive `true` only.
     value.is_some_and(|v| v.eq_ignore_ascii_case("true"))
-}
-
-fn user_id_from_headers(headers: &HeaderMap) -> Result<Option<i64>, Response> {
-    match headers.get("x-user-id") {
-        None => Ok(None),
-        Some(value) => match value.to_str().ok().and_then(|v| v.parse::<i64>().ok()) {
-            Some(id) => Ok(Some(id)),
-            None => Err(StatusCode::NOT_FOUND.into_response()),
-        },
-    }
 }
 
 async fn library_path(state: &AppState) -> Option<String> {
@@ -194,7 +185,29 @@ async fn load_prefs(state: &AppState, user_id: Option<i64>) -> SubtitlePrefs {
     }
 }
 
-/// `SubtitlePreferenceEngine.selectBestSubtitleTrack` — returns the track id.
+fn language_codes_match(left: &str, right: &str) -> bool {
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    left.eq_ignore_ascii_case(right) || is_close_language_match(left, right)
+}
+
+fn is_unknown_language(code: &str) -> bool {
+    let code = code.trim();
+    code.is_empty() || code.eq_ignore_ascii_case("und") || code.eq_ignore_ascii_case("unknown")
+}
+
+/// Returns the subtitle track id that should be selected automatically.
+///
+/// The optimizer preference model is:
+/// 1. an explicit per-video choice (0 means explicitly Off),
+/// 2. the user's preferred subtitle language when the video's audio language is
+///    known and differs from that language (e.g. Japanese audio -> English
+///    subtitles), falling back to the best non-audio-language track,
+/// 3. otherwise no automatic subtitle selection (the player shows Off unless
+///    the video has a locally saved choice).
 fn select_best_track(
     video: Option<&VideoRow>,
     tracks: &[SubtitleTrackRow],
@@ -205,60 +218,55 @@ fn select_best_track(
         return None;
     }
     // Priority 1: explicit per-video choice.
-    if let Some(pid) = per_video_track_id
-        && let Some(t) = tracks.iter().find(|t| t.id == pid)
-    {
-        return Some(t.id);
+    if let Some(pid) = per_video_track_id {
+        if pid == 0 {
+            return None;
+        }
+        if let Some(t) = tracks.iter().find(|t| t.id == pid) {
+            return Some(t.id);
+        }
     }
-    // Priority 2: user's preferred language with auto-selection enabled.
+    let audio_lang = video
+        .and_then(|v| v.primary_audio_language.as_deref())
+        .map(str::trim)
+        .filter(|code| !is_unknown_language(code));
+    let preferred_lang = prefs
+        .preferred_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !is_unknown_language(code));
+
+    // Priority 2: audio-language mismatch auto-selection.
     if prefs.enable_auto_selection
-        && let Some(preferred_lang) = prefs.preferred_language.as_deref()
+        && let (Some(audio_lang), Some(preferred_lang)) = (audio_lang, preferred_lang)
+        && !language_codes_match(audio_lang, preferred_lang)
     {
-        let mut exact: Vec<&SubtitleTrackRow> = Vec::new();
-        let mut close: Vec<&SubtitleTrackRow> = Vec::new();
-        for track in tracks {
-            let Some(code) = track.language_code.as_deref() else {
-                continue;
-            };
-            if code.eq_ignore_ascii_case(preferred_lang) {
-                exact.push(track);
-            } else if is_close_language_match(code, preferred_lang) {
-                close.push(track);
-            }
-        }
-        for group in [&mut exact, &mut close] {
-            if !group.is_empty() {
-                group.sort_by_key(|t| std::cmp::Reverse(score_track(t, prefs)));
-                return group.first().map(|t| t.id);
-            }
-        }
-    }
-    // Priority 3: audio language mismatch.
-    if let Some(video) = video
-        && video.auto_select_subtitles
-        && let Some(audio_lang) = video.primary_audio_language.as_deref()
-    {
-        if let Some(t) = tracks.iter().find(|t| {
-            t.language_code
-                .as_deref()
-                .map(|code| !code.eq_ignore_ascii_case(audio_lang))
-                .unwrap_or(false)
-        }) {
-            return Some(t.id);
-        }
-        if let Some(t) = tracks
+        let mut preferred_matches: Vec<&SubtitleTrackRow> = tracks
             .iter()
-            .find(|t| t.language_code.as_deref() == Some("eng"))
-        {
-            return Some(t.id);
+            .filter(|t| {
+                t.language_code
+                    .as_deref()
+                    .is_some_and(|code| language_codes_match(code, preferred_lang))
+            })
+            .collect();
+        if !preferred_matches.is_empty() {
+            preferred_matches.sort_by_key(|t| std::cmp::Reverse(score_track(t, prefs)));
+            return preferred_matches.first().map(|t| t.id);
+        }
+        let mut other_language: Vec<&SubtitleTrackRow> = tracks
+            .iter()
+            .filter(|t| {
+                t.language_code.as_deref().is_some_and(|code| {
+                    !is_unknown_language(code) && !language_codes_match(code, audio_lang)
+                })
+            })
+            .collect();
+        if !other_language.is_empty() {
+            other_language.sort_by_key(|t| std::cmp::Reverse(score_track(t, prefs)));
+            return other_language.first().map(|t| t.id);
         }
     }
-    // Priority 4: the video's default track.
-    if let Some(t) = tracks.iter().find(|t| t.is_default) {
-        return Some(t.id);
-    }
-    // Priority 5: first track.
-    tracks.first().map(|t| t.id)
+    None
 }
 
 /// Fetch tracks, apply preference sorting and pick the preferred track; returns
@@ -303,14 +311,11 @@ fn tracks_response(
 /// `GET /api/video/subtitles/{videoId}?refresh=`
 pub async fn get_subtitle_tracks(
     State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
     AxPath(video_id): AxPath<i64>,
-    headers: HeaderMap,
     Query(q): Query<Q>,
 ) -> Response {
-    let user_id = match user_id_from_headers(&headers) {
-        Ok(value) => value,
-        Err(resp) => return resp,
-    };
+    let user_id = Some(ctx.user_id);
     let refresh = truthy(q.get("refresh").map(String::as_str));
     let video = match video_repo::find_video(&state.video_db, video_id).await {
         Ok(v) => v,
@@ -384,6 +389,11 @@ pub async fn get_subtitle_tracks(
     let mut body = tracks_response(None, &tracks, preferred);
     body["tracks"] = Value::Array(dtos);
     body["videoId"] = json!(video_id);
+    body["preferredTrackOff"] = json!(per_video == Some(0));
+    body["perVideoTrackId"] = match per_video {
+        Some(id) if id > 0 => json!(id),
+        _ => Value::Null,
+    };
     (StatusCode::OK, Json(body)).into_response()
 }
 
@@ -469,14 +479,11 @@ pub async fn local_files(State(state): State<AppState>, AxPath(video_id): AxPath
 /// `POST /api/video/subtitles/{videoId}/add-local`
 pub async fn add_local(
     State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
     AxPath(video_id): AxPath<i64>,
-    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = match user_id_from_headers(&headers) {
-        Ok(value) => value,
-        Err(resp) => return resp,
-    };
+    let user_id = Some(ctx.user_id);
     let Ok(Some(video)) = video_repo::find_video(&state.video_db, video_id).await else {
         return plain(StatusCode::NOT_FOUND, "Video not found");
     };
@@ -623,14 +630,11 @@ async fn add_local_inner(
 /// `POST /api/video/subtitles/{videoId}/upload` — JSON body carries base64 content.
 pub async fn upload_subtitle(
     State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
     AxPath(video_id): AxPath<i64>,
-    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = match user_id_from_headers(&headers) {
-        Ok(value) => value,
-        Err(resp) => return resp,
-    };
+    let user_id = Some(ctx.user_id);
     let Ok(Some(video)) = video_repo::find_video(&state.video_db, video_id).await else {
         return plain(StatusCode::NOT_FOUND, "Video not found");
     };
@@ -1326,42 +1330,81 @@ fn json_number(body: &Value, key: &str) -> Result<Option<i64>, ()> {
 /// `POST /api/video/subtitles/preference`
 pub async fn set_subtitle_preference(
     State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = match json_number(&body, "userId") {
-        Ok(Some(id)) => id,
-        Ok(None) => return json_error(StatusCode::BAD_REQUEST, "userId is required"),
-        Err(()) => return json_error(StatusCode::BAD_REQUEST, "userId must be a number"),
+    let user_id = ctx.user_id;
+    let current = load_prefs(&state, Some(user_id)).await;
+    let preferred_language = match body.get("preferredLanguage") {
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(Value::Null) | None => current.preferred_language.clone(),
+        Some(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "preferredLanguage must be a string or null",
+            );
+        }
     };
-    let _video_id = match json_number(&body, "videoId") {
-        Ok(v) => v,
-        Err(()) => return json_error(StatusCode::BAD_REQUEST, "videoId must be a number"),
+    let enable_auto_selection = match body.get("enableAutoSelection") {
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "enableAutoSelection must be a boolean",
+                );
+            }
+        },
+        None => current.enable_auto_selection,
     };
-    let preferred_language = body
-        .get("preferredLanguage")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let enable_auto_selection = body
-        .get("enableAutoSelection")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let prefer_forced = body
-        .get("preferForcedSubtitles")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let prefer_sdh = body
-        .get("preferSDHSubtitles")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let style = body
-        .get("subtitleStyle")
-        .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_string();
-    let appearance = body
-        .get("subtitleAppearance")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let prefer_forced = match body.get("preferForcedSubtitles") {
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "preferForcedSubtitles must be a boolean",
+                );
+            }
+        },
+        None => current.prefer_forced_subtitles,
+    };
+    let prefer_sdh = match body.get("preferSDHSubtitles") {
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "preferSDHSubtitles must be a boolean",
+                );
+            }
+        },
+        None => current.prefer_sdh_subtitles,
+    };
+    let style = match body.get("subtitleStyle") {
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Null) | None => current.subtitle_style.clone(),
+        Some(_) => {
+            return json_error(StatusCode::BAD_REQUEST, "subtitleStyle must be a string");
+        }
+    };
+    let appearance = match body.get("subtitleAppearance") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) | None => current.subtitle_appearance.clone(),
+        Some(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "subtitleAppearance must be a string or null",
+            );
+        }
+    };
     match video_repo::upsert_user_subtitle_prefs(
         &state.video_db,
         Some(user_id),
@@ -1374,11 +1417,19 @@ pub async fn set_subtitle_preference(
     )
     .await
     {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "message": "Subtitle preferences updated" })),
-        )
-            .into_response(),
+        Ok(()) => {
+            tracing::info!(
+                "Updated subtitle preferences for user {}: preferredLanguage={:?} autoSelection={}",
+                user_id,
+                preferred_language,
+                enable_auto_selection
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "message": "Subtitle preferences updated" })),
+            )
+                .into_response()
+        }
         Err(e) => {
             tracing::error!("Error updating subtitle preferences: {}", e);
             plain(
@@ -1392,41 +1443,38 @@ pub async fn set_subtitle_preference(
 /// `POST /api/video/subtitles/per-video-preference`
 pub async fn set_per_video_preference(
     State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
     Json(body): Json<Value>,
 ) -> Response {
-    let user_id = match json_number(&body, "userId") {
-        Ok(Some(id)) => id,
-        Ok(None) => return plain(StatusCode::BAD_REQUEST, "userId and videoId are required"),
-        Err(()) => {
-            return plain(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Error storing per-video preference",
-            );
-        }
-    };
+    let user_id = ctx.user_id;
     let video_id = match json_number(&body, "videoId") {
         Ok(Some(id)) => id,
-        Ok(None) => return plain(StatusCode::BAD_REQUEST, "userId and videoId are required"),
-        Err(()) => {
-            return plain(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Error storing per-video preference",
-            );
-        }
+        Ok(None) => return plain(StatusCode::BAD_REQUEST, "videoId is required"),
+        Err(()) => return plain(StatusCode::BAD_REQUEST, "videoId must be a number"),
     };
     let track_id: Option<i64> = match body.get("trackId") {
         None | Some(Value::Null) => None,
-        Some(v) => match v.as_i64() {
-            Some(id) => Some(id),
-            None => {
+        Some(Value::String(value)) if value.eq_ignore_ascii_case("off") => Some(0),
+        Some(Value::String(value)) => match value.trim().parse::<i64>() {
+            Ok(id) if id >= 0 => Some(id),
+            _ => {
                 return plain(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Error storing per-video preference",
+                    StatusCode::BAD_REQUEST,
+                    "trackId must be a non-negative number, 'off', or null",
+                );
+            }
+        },
+        Some(value) => match value.as_i64() {
+            Some(id) if id >= 0 => Some(id),
+            _ => {
+                return plain(
+                    StatusCode::BAD_REQUEST,
+                    "trackId must be a non-negative number, 'off', or null",
                 );
             }
         },
     };
-    if let Some(tid) = track_id {
+    if let Some(tid) = track_id.filter(|id| *id > 0) {
         match video_repo::find_subtitle_track(&state.video_db, tid).await {
             Ok(Some(track)) if track.video_id == Some(video_id) => {}
             Ok(_) => {
@@ -1447,11 +1495,19 @@ pub async fn set_per_video_preference(
     match video_repo::set_per_video_subtitle_pref(&state.video_db, user_id, video_id, track_id)
         .await
     {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "message": "Per-video preference stored" })),
-        )
-            .into_response(),
+        Ok(()) => {
+            tracing::info!(
+                "Stored per-video subtitle preference for user {} video {}: trackId={:?}",
+                user_id,
+                video_id,
+                track_id
+            );
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "message": "Per-video preference stored" })),
+            )
+                .into_response()
+        }
         Err(e) => {
             tracing::error!("Error storing per-video preference: {}", e);
             plain(
@@ -1596,5 +1652,122 @@ pub async fn translate_subtitle(
                 "Failed to start subtitle translation",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64, language: &str) -> SubtitleTrackRow {
+        SubtitleTrackRow {
+            id,
+            video_id: Some(1),
+            filename: Some(format!("sub-{id}.srt")),
+            full_path: None,
+            format: Some("srt".to_string()),
+            encoding: None,
+            file_size: None,
+            language_code: Some(language.to_string()),
+            language_name: None,
+            display_name: None,
+            is_forced: false,
+            is_sdh: false,
+            is_default: false,
+            is_embedded: false,
+            is_manual: None,
+            styling_data: None,
+            track_index: None,
+            codec: None,
+            user_preference_order: None,
+            is_ai_generated: None,
+            is_active: true,
+        }
+    }
+
+    fn video_with_audio(primary_audio_language: Option<&str>) -> VideoRow {
+        VideoRow {
+            id: 1,
+            primary_audio_language: primary_audio_language.map(str::to_string),
+            auto_select_subtitles: true,
+            ..Default::default()
+        }
+    }
+
+    fn prefs_for(language: &str) -> SubtitlePrefs {
+        SubtitlePrefs {
+            preferred_language: Some(language.to_string()),
+            enable_auto_selection: true,
+            ..SubtitlePrefs::default()
+        }
+    }
+
+    #[test]
+    fn auto_selects_preferred_subtitle_for_foreign_audio() {
+        let tracks = vec![track(1, "jpn"), track(2, "eng"), track(3, "spa")];
+        let video = video_with_audio(Some("jpn"));
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, None, &prefs_for("eng")),
+            Some(2)
+        );
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, None, &prefs_for("es")),
+            Some(3)
+        );
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, None, &prefs_for("en")),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn explicit_per_video_choice_and_off_win() {
+        let tracks = vec![track(1, "jpn"), track(2, "eng"), track(3, "spa")];
+        let video = video_with_audio(Some("jpn"));
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, Some(3), &prefs_for("eng")),
+            Some(3)
+        );
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, Some(0), &prefs_for("eng")),
+            None
+        );
+    }
+
+    #[test]
+    fn no_auto_selection_when_audio_matches_preferred_or_disabled() {
+        let tracks = vec![track(1, "eng"), track(2, "spa")];
+        let english_video = video_with_audio(Some("eng"));
+        assert_eq!(
+            select_best_track(Some(&english_video), &tracks, None, &prefs_for("eng")),
+            None
+        );
+
+        let mut disabled = prefs_for("eng");
+        disabled.enable_auto_selection = false;
+        assert_eq!(
+            select_best_track(
+                Some(&video_with_audio(Some("jpn"))),
+                &tracks,
+                None,
+                &disabled
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn falls_back_to_best_non_audio_language_track() {
+        let tracks = vec![track(1, "jpn"), track(2, "fre")];
+        let video = video_with_audio(Some("jpn"));
+        assert_eq!(
+            select_best_track(Some(&video), &tracks, None, &prefs_for("eng")),
+            Some(2)
+        );
+        let audio_only = vec![track(1, "jpn")];
+        assert_eq!(
+            select_best_track(Some(&video), &audio_only, None, &prefs_for("eng")),
+            None
+        );
     }
 }

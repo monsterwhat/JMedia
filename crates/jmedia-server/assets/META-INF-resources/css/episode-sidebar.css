@@ -389,6 +389,39 @@ Episode Sidebar Styles - Liquid Glass Redesign */
   object-fit: cover;
 }
 
+.episode-sidebar-thumb-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.episode-sidebar-thumb-progress.is-empty {
+  opacity: 0;
+}
+
+.episode-sidebar-thumb-progress-fill {
+  height: 100%;
+  width: 0;
+  background: #48c774;
+  border-radius: 0 2px 2px 0;
+  transition: width 0.25s linear, background 0.2s ease;
+}
+
+.episode-sidebar-thumb-progress.watched .episode-sidebar-thumb-progress-fill {
+  background: #48c774;
+}
+
+.episode-sidebar-thumb-progress.partial .episode-sidebar-thumb-progress-fill {
+  background: #58b2f5;
+}
+
 .episode-sidebar-thumb-overlay {
   position: absolute;
   inset: 0;

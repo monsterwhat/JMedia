@@ -330,23 +330,25 @@ async function toggleEpisodeSidebar() {
   const currentSeason = parseInt(container.dataset.seasonNumber) || 1;
   if (!seriesTitle) return;
 
-  // Fetch episodes from the JSON endpoint (or use cache)
-  let episodes = _episodesCache.get(seriesTitle);
-  if (!episodes) {
-    try {
-      const resp = await fetch(`/api/video/ui/series/${encodeURIComponent(seriesTitle)}/episodes`);
-      if (!resp.ok) {
-        console.warn('[cinema] episode sidebar fetch failed with HTTP ' + resp.status);
-        return;
+  // Always fetch fresh episode progress when the sidebar opens; fall back to the
+  // cached list only if the network request fails.
+  let episodes = null;
+  try {
+    const resp = await fetch(`/api/video/ui/series/${encodeURIComponent(seriesTitle)}/episodes`);
+    if (resp.ok) {
+      const fresh = await resp.json();
+      if (Array.isArray(fresh)) {
+        episodes = fresh;
+        _episodesCache.set(seriesTitle, fresh);
       }
-      episodes = await resp.json();
-      if (!Array.isArray(episodes)) return;
-      _episodesCache.set(seriesTitle, episodes);
-    } catch (e) {
-      console.warn('[cinema] episode sidebar fetch failed', e);
-      return;
+    } else {
+      console.warn('[cinema] episode sidebar fetch failed with HTTP ' + resp.status);
     }
+  } catch (e) {
+    console.warn('[cinema] episode sidebar fetch failed', e);
   }
+  if (!episodes) episodes = _episodesCache.get(seriesTitle);
+  if (!Array.isArray(episodes)) return;
   // The video may have changed while that request was in flight; rendering now
   // would list the previous series' episodes over the new one.
   if (container.dataset.videoId !== currentVideoId) return;
@@ -392,12 +394,14 @@ async function toggleEpisodeSidebar() {
   sidebar.classList.add('open');
   backdrop.classList.add('active');
   if (toggleBtn) toggleBtn.classList.add('active');
+  if (typeof startEpisodeSidebarProgressTicker === 'function') startEpisodeSidebarProgressTicker();
 
   // Asynchronously fetch missing metadata and re-render when available
   fetchMissingEpisodeData(episodes, currentVideoId, initialSeasonKey);
 }
 
 function closeEpisodeSidebar() {
+  if (typeof stopEpisodeSidebarProgressTicker === 'function') stopEpisodeSidebarProgressTicker();
   const sidebar = document.getElementById('episode-sidebar');
   const backdrop = document.getElementById('episode-sidebar-backdrop');
   const toggleBtn = document.getElementById('episode-sidebar-toggle');

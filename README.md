@@ -29,6 +29,9 @@ data model as the legacy Java/Quarkus JMedia application.
 - **Video library**: movie, show, season, and episode organization with
   SmartNaming, watch progress, resume, collections, history, watchlists, and
   metadata from TMDb, OMDb, TVMaze, IntroDB, and other configured providers.
+  The cinema episode sidebar shows per-episode progress bars, and next/previous
+  episode navigation follows episode order even when episodes are grouped in
+  season folders.
 - **Video library optimizer**: a persisted Auto-optimize toggle and manual
   selection from the classic Manage Library page (`Optimize Library`). Balanced,
   Space Saver, High Quality, and Compatibility presets re-encode H.264/legacy
@@ -43,7 +46,9 @@ data model as the legacy Java/Quarkus JMedia application.
 - **Images and subtitles**: thumbnails, posters, backdrops, storyboards,
   sidecar and embedded subtitles, SRT/ASS→WebVTT conversion, subtitle
   preferences, PGS OCR via Tesseract, and optional AI subtitle generation or
-  translation through the Python Parakeet/NLLB sidecar.
+  translation through the Python Parakeet/NLLB sidecar. Preferred subtitle
+  languages are remembered per account and selected automatically when the
+  audio language differs (for example Japanese audio with English subtitles).
 - **IPTV and Xtream**: M3U import, live channel groups, XMLTV EPG, stream
   health checks, Xtream Codes `player_api.php`, live/VOD/series/timeshift
   streaming, catch-up, artwork, and category administration.

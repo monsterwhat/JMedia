@@ -62,19 +62,42 @@
             }
 
             // Non-off selections are applied through loadSubtitles(), which
-            // creates the <track> / JASSUB renderer and re-clicks the matching
-            // option. Updating only local state here left subtitles off when a
-            // caller (e.g. the sidebar fallback) had no option element to click.
-            try {
-                localStorage.setItem('jmedia_last_track_' + p.videoId, trackId);
-            } catch (e) {
-                console.warn('[SimplePlayer] Could not persist selected subtitle track:', e);
-            }
+            // creates the <track> / JASSUB renderer and selects the matching
+            // option. Mark the id as an explicit request so the load pass does
+            // not let a server-side auto preference override it.
+            p._explicitSubtitleRequest = String(trackId);
             p.lastSelectedTrackId = trackId;
             this.loadSubtitles();
         }
 
-        turnOffSubtitles() {
+        _saveSubtitleChoice(p, trackId, track) {
+            const api = window.SubtitleApi;
+            if (!api || !p || p.videoId == null) return;
+            const videoId = p.videoId;
+            try {
+                if (trackId === 'off' || trackId === 0 || trackId === '0') {
+                    if (typeof api.savePerVideoPreference === 'function') {
+                        Promise.resolve(api.savePerVideoPreference(videoId, 0))
+                            .catch(e => console.warn('[SimplePlayer] Could not save subtitle off preference:', e));
+                    }
+                    return;
+                }
+                if (typeof api.savePerVideoPreference === 'function') {
+                    Promise.resolve(api.savePerVideoPreference(videoId, trackId))
+                        .catch(e => console.warn('[SimplePlayer] Could not save per-video subtitle preference:', e));
+                }
+                const rawLang = track ? (track.languageCode || track.language || '') : '';
+                const lang = String(rawLang).trim();
+                if (lang && lang.toLowerCase() !== 'und' && typeof api.savePreferredLanguage === 'function') {
+                    Promise.resolve(api.savePreferredLanguage(lang))
+                        .catch(e => console.warn('[SimplePlayer] Could not save preferred subtitle language:', e));
+                }
+            } catch (e) {
+                console.warn('[SimplePlayer] Could not persist subtitle preference:', e);
+            }
+        }
+
+        turnOffSubtitles(persist = true) {
             const p = this.player;
             dbg('[SimplePlayer] Turning off subtitles');
             this.destroyAssSubtitle();
@@ -99,10 +122,13 @@
             // Persist/reflect Off here too, not only in the option click handler:
             // remote and sidebar callers go straight through this method, and a
             // stale non-off id made the next loadSubtitles() resurrect the track.
-            try {
-                localStorage.setItem('jmedia_last_track_' + p.videoId, 'off');
-            } catch (e) {
-                console.warn('[SimplePlayer] Could not persist subtitle off state:', e);
+            if (persist) {
+                try {
+                    localStorage.setItem('jmedia_last_track_' + p.videoId, 'off');
+                } catch (e) {
+                    console.warn('[SimplePlayer] Could not persist subtitle off state:', e);
+                }
+                this._saveSubtitleChoice(p, 'off', null);
             }
             p.lastSelectedTrackId = 'off';
             p.container.querySelectorAll('.subtitle-option').forEach(el => {
@@ -489,11 +515,26 @@
             try {
                 dbg('[SimplePlayer] Loading subtitles for video:', p.videoId);
                 let tracks;
-                if (window.SubtitleApi) {
+                let preferredTrackId = null;
+                let perVideoTrackId = null;
+                let preferredTrackOff = false;
+                let preferenceResolved = false;
+                if (window.SubtitleApi && typeof window.SubtitleApi.getTracksResponse === 'function') {
+                    const response = await window.SubtitleApi.getTracksResponse(p.videoId);
+                    if (gen !== p._subtitleLoadGen) {
+                        dbg('[SimplePlayer] Subtitle payload superseded by a newer load');
+                        return;
+                    }
+                    tracks = (response && response.tracks) || [];
+                    preferredTrackId = (response && response.preferredTrackId != null) ? response.preferredTrackId : null;
+                    perVideoTrackId = (response && response.perVideoTrackId != null) ? response.perVideoTrackId : null;
+                    preferredTrackOff = !!(response && response.preferredTrackOff);
+                    preferenceResolved = true;
+                } else if (window.SubtitleApi) {
                     tracks = await window.SubtitleApi.getTracks(p.videoId);
                 } else {
                     warnSubtitleApiOnce();
-                    const tracksRes = await fetch(`/api/video/subtitles/${p.videoId}`);
+                    const tracksRes = await fetch(`/api/video/subtitles/${p.videoId}`, { credentials: 'same-origin' });
                     if (gen !== p._subtitleLoadGen) {
                         dbg('[SimplePlayer] Subtitle response superseded by a newer load');
                         return;
@@ -509,6 +550,10 @@
                     }
                     dbg('[SimplePlayer] Subtitle response:', tracksData);
                     tracks = tracksData.tracks || tracksData.data || [];
+                    preferredTrackId = (tracksData && tracksData.preferredTrackId != null) ? tracksData.preferredTrackId : null;
+                    perVideoTrackId = (tracksData && tracksData.perVideoTrackId != null) ? tracksData.perVideoTrackId : null;
+                    preferredTrackOff = !!(tracksData && tracksData.preferredTrackOff);
+                    preferenceResolved = true;
                 }
                 if (gen !== p._subtitleLoadGen) {
                     dbg('[SimplePlayer] Subtitle payload superseded by a newer load');
@@ -528,16 +573,11 @@
                     list.querySelectorAll('.subtitle-option:not(#sub-off)').forEach(el => el.remove());
                     offOption.onclick = (e) => {
                         e.stopPropagation();
-                        this.turnOffSubtitles();
+                        this.turnOffSubtitles(!p._subtitleAutoSelecting);
                         p.container.querySelectorAll('.subtitle-option').forEach(el => el.classList.remove('active'));
                         offOption.classList.add('active');
                         p.subtitleMenu.classList.remove('active');
-                        localStorage.setItem('jmedia_last_track_' + p.videoId, 'off');
-                        p.lastSelectedTrackId = 'off';
                     };
-                    if (!p.lastSelectedTrackId || p.lastSelectedTrackId === 'off') {
-                        offOption.classList.add('active');
-                    }
                 }
 
                 tracks.forEach(t => {
@@ -667,53 +707,92 @@
                         p.container.querySelectorAll('.subtitle-option').forEach(el => el.classList.remove('active'));
                         opt.classList.add('active');
                         if (!keepMenuOpen) p.subtitleMenu.classList.remove('active');
-                        localStorage.setItem('jmedia_last_track_' + p.videoId, t.id);
+
+                        if (!p._subtitleAutoSelecting) {
+                            try {
+                                localStorage.setItem('jmedia_last_track_' + p.videoId, t.id);
+                            } catch (e) {
+                                console.warn('[SimplePlayer] Could not persist selected subtitle track:', e);
+                            }
+                            this._saveSubtitleChoice(p, t.id, t);
+                        }
 
                         // The canonical "active track" used by loadSubtitles() to
                         // re-select on a rebuild (seek/quality) and by the seek path.
-                        // Without this a fresh selection was never restorable.
-                        // Remember the language, not just the id: ids are per video,
-                        // so the next episode could only fall back to "first track"
-                        // and silently switched a viewer to the wrong language.
+                        // Remember the language as a fallback hint when ids are per-video.
                         try {
                             const lang = (t.languageCode || t.language || '').toLowerCase();
-                            sessionStorage.setItem('jmedia_global_subtitle_lang', lang);
+                            if (lang) sessionStorage.setItem('jmedia_global_subtitle_lang', lang);
                         } catch (e) {
                             dbg('[SimplePlayer] Could not record the subtitle language:', e);
                         }
                         p.lastSelectedTrackId = t.id;
                     };
                     list.appendChild(opt);
-                    if (p.lastSelectedTrackId == t.id) opt.click();
                 });
 
-                if (p.lastSelectedTrackId !== null && p.lastSelectedTrackId !== 'off') {
-                    const matched = tracks.some(t => t.id == p.lastSelectedTrackId);
-                    if (!matched && tracks.length > 0) {
-                        // Carry the previous episode's language when its track id does
-                        // not exist here (ids are per video).
-                        let fallback = null;
-                        try {
-                            const wanted = (sessionStorage.getItem('jmedia_global_subtitle_lang') || '').toLowerCase();
-                            const shortWanted = wanted.split('-')[0];
-                            if (shortWanted) {
-                                const byLang = tracks.find(function (t) {
-                                    const code = (t.languageCode || t.language || '').toLowerCase();
-                                    return code && code.split('-')[0] === shortWanted;
-                                });
-                                if (byLang) {
-                                    fallback = list.querySelector('.subtitle-option[data-id="' + byLang.id + '"]');
-                                }
-                            }
-                        } catch (e) {
-                            dbg('[SimplePlayer] Could not read the subtitle language hint:', e);
+                const normalizedLang = (value) => String(value || '').trim().toLowerCase().split('-')[0];
+                const findTrack = (value) => {
+                    if (value == null) return null;
+                    return tracks.find(t => String(t.id) === String(value)) || null;
+                };
+                const explicitRequest = p._explicitSubtitleRequest != null ? String(p._explicitSubtitleRequest) : null;
+                p._explicitSubtitleRequest = null;
+                let localSaved = null;
+                try {
+                    localSaved = localStorage.getItem('jmedia_last_track_' + p.videoId);
+                } catch (e) {
+                    dbg('[SimplePlayer] Could not read local subtitle preference:', e);
+                }
+
+                let targetTrack = null;
+                let targetOff = false;
+                if (explicitRequest === 'off') {
+                    targetOff = true;
+                } else if (explicitRequest) {
+                    targetTrack = findTrack(explicitRequest);
+                    if (!targetTrack) targetOff = true;
+                } else if (preferredTrackOff) {
+                    targetOff = true;
+                } else if (perVideoTrackId != null && String(perVideoTrackId) !== '0') {
+                    targetTrack = findTrack(perVideoTrackId);
+                } else if (localSaved && localSaved !== 'off') {
+                    targetTrack = findTrack(localSaved);
+                } else if (localSaved === 'off') {
+                    targetOff = true;
+                } else if (preferredTrackId != null && String(preferredTrackId) !== '0') {
+                    targetTrack = findTrack(preferredTrackId);
+                } else if (p.lastSelectedTrackId != null && p.lastSelectedTrackId !== 'off') {
+                    targetTrack = findTrack(p.lastSelectedTrackId);
+                }
+
+                // Compatibility fallback for legacy pages/API failures where only
+                // the previous language hint exists.
+                if (!targetTrack && !targetOff && !preferenceResolved) {
+                    try {
+                        const wanted = normalizedLang(sessionStorage.getItem('jmedia_global_subtitle_lang'));
+                        if (wanted) {
+                            targetTrack = tracks.find(t => normalizedLang(t.languageCode || t.language) === wanted) || null;
                         }
-                        (fallback || list.querySelector('.subtitle-option:not(#sub-off)'))?.click();
+                    } catch (e) {
+                        dbg('[SimplePlayer] Could not read the subtitle language hint:', e);
                     }
                 }
 
-                if (p.lastSelectedTrackId == null && list.querySelector('#sub-off')) {
-                    list.querySelector('#sub-off').click();
+                // Explicit selectSubtitle() requests behave like user choices;
+                // automatic selections must not write preferences back to the server.
+                p._subtitleAutoSelecting = !explicitRequest;
+                try {
+                    if (targetOff || !targetTrack) {
+                        if (offOption) offOption.click();
+                        else this.turnOffSubtitles(false);
+                    } else {
+                        const targetOpt = list.querySelector('.subtitle-option[data-id="' + targetTrack.id + '"]');
+                        if (targetOpt) targetOpt.click();
+                        else if (offOption) offOption.click();
+                    }
+                } finally {
+                    p._subtitleAutoSelecting = false;
                 }
 
                 sessionStorage.removeItem('jmedia_global_subtitle_track');

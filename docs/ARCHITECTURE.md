@@ -169,8 +169,16 @@ The static UI, templates, and `run_parakeet.py` live in
   persistent segment cache support progressive seeking.
 - **Subtitles:** Sidecar discovery and embedded-track extraction cover SRT,
   ASS/SSA, WebVTT, forced/SDH tracks, language/dialect preference matching, and
-  PGS OCR via Tesseract. Optional AI generation/translation shells out to the
-  Python Parakeet/NLLB sidecar (`assets/scripts/run_parakeet.py`).
+  PGS OCR via Tesseract. Subtitle track changes are persisted per account and
+  per video; matching preferred-language subtitles are auto-selected when the
+  video's primary audio language differs from the preference. Optional AI
+  generation/translation shells out to the Python Parakeet/NLLB sidecar
+  (`assets/scripts/run_parakeet.py`).
+- **Episode sidebar and navigation:** The cinema player episode sidebar shows
+  per-episode watched/progress bars from the active profile's video state and
+  refreshes live while the current episode plays. Next/previous episode
+  lookups span all episode folders within a season rather than only root-level
+  files.
 - **Library optimizer:** `video_optimizer` runs a persistent one-at-a-time
   background queue on top of `VideoConversionService`, backed by migration
   `0020_video_optimization.sql` (`video_optimization_config` single row and

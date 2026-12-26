@@ -3,10 +3,52 @@
 // implementation instead of copy-pasting it.
 window.SubtitleApi = window.SubtitleApi || {
     normalize(json) { return (json && (json.tracks || json.data)) || []; },
-    async getTracks(videoId) {
-        const r = await fetch('/api/video/subtitles/' + encodeURIComponent(videoId));
+    async getTracksResponse(videoId) {
+        const r = await fetch('/api/video/subtitles/' + encodeURIComponent(videoId), { credentials: 'same-origin' });
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        return this.normalize(await r.json());
+        const json = await r.json();
+        const preferredTrackId = (json && json.preferredTrackId != null) ? json.preferredTrackId : null;
+        const perVideoTrackId = (json && json.perVideoTrackId != null) ? json.perVideoTrackId : null;
+        return {
+            tracks: this.normalize(json),
+            preferredTrackId,
+            perVideoTrackId,
+            preferredTrackOff: !!(json && json.preferredTrackOff)
+        };
+    },
+    async getTracks(videoId) {
+        return (await this.getTracksResponse(videoId)).tracks;
+    },
+    async savePreferredLanguage(language) {
+        const r = await fetch('/api/video/subtitles/preference', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                preferredLanguage: language,
+                enableAutoSelection: true
+            })
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+    },
+    async savePerVideoPreference(videoId, trackId) {
+        const numericVideoId = Number(videoId);
+        const normalizedTrack = (trackId === 'off' || trackId === 0 || trackId === '0') ? 0 : Number(trackId);
+        if (!Number.isFinite(numericVideoId) || !Number.isFinite(normalizedTrack)) {
+            throw new Error('Invalid subtitle preference');
+        }
+        const r = await fetch('/api/video/subtitles/per-video-preference', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                videoId: numericVideoId,
+                trackId: normalizedTrack
+            })
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
     },
     trackSrc(videoId, track, opts) {
         opts = opts || {};

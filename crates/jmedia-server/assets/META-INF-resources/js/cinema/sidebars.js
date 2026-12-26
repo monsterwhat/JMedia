@@ -46,6 +46,7 @@ async function openCollectionSidebar(container) {
   sidebar.classList.add('open');
   backdrop.classList.add('active');
   if (toggleBtn) toggleBtn.classList.add('active');
+  if (typeof startEpisodeSidebarProgressTicker === 'function') startEpisodeSidebarProgressTicker();
 }
 
 function renderCollectionSidebarList(entries, currentVideoId) {
@@ -148,6 +149,8 @@ function syncEpisodeSidebarForVideo(videoId) {
   const ct = ep && ep.contentType ? ep.contentType : 'episode';
   container.dataset.seasonNumber = String(sn);
   switchEpisodeSidebarSeason(sn + ':' + ct);
+  startEpisodeSidebarProgressTicker();
+  setTimeout(function () { refreshEpisodeSidebarProgress(videoId); }, 800);
 }
 
 function switchEpisodeSidebarSeason(seasonKey) {
@@ -188,6 +191,26 @@ function switchEpisodeSidebarSeason(seasonKey) {
   renderEpisodeSidebarList(episodes, currentVideoId, seasonKey);
 }
 
+function episodeProgressPercent(ep) {
+  if (!ep) return 0;
+  if (ep.watched) return 100;
+  let pct = Number(ep.watchProgressPercent);
+  if (!Number.isFinite(pct)) {
+    const ratio = Number(ep.watchProgress);
+    pct = Number.isFinite(ratio) ? ratio * 100 : 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
+function renderEpisodeProgressBar(ep) {
+  const pct = episodeProgressPercent(ep);
+  const watched = !!(ep && ep.watched);
+  const hasProgress = watched || pct > 0;
+  const stateClass = hasProgress ? (watched ? ' watched' : ' partial') : '';
+  const label = watched ? 'Watched' : (pct > 0 ? pct + '% watched' : 'Not started');
+  return `<div class="episode-sidebar-thumb-progress${hasProgress ? '' : ' is-empty'}${stateClass}" data-progress-video-id="${ep.id}" role="progressbar" aria-label="${escapeHtml(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" title="${escapeHtml(label)}"><div class="episode-sidebar-thumb-progress-fill" style="width:${pct}%"></div></div>`;
+}
+
 function renderEpisodeSidebarList(episodes, currentVideoId, seasonKey) {
   const container = document.getElementById('episode-sidebar-list');
   if (!container) return;
@@ -211,10 +234,11 @@ function renderEpisodeSidebarList(episodes, currentVideoId, seasonKey) {
       ? '<div class="episode-sidebar-thumb-overlay"><div class="episode-sidebar-thumb-tint"></div></div>'
       : '<div class="episode-sidebar-thumb-overlay"></div>';
 
-    return `<button type="button" class="episode-sidebar-item${isCurrent ? ' active' : ''}" onclick="playSidebarEpisode(${ep.id})">
+    return `<button type="button" class="episode-sidebar-item${isCurrent ? ' active' : ''}" data-video-id="${ep.id}" onclick="playSidebarEpisode(${ep.id})">
       <div class="episode-sidebar-thumb">
         <img src="${thumbSrc}" alt="${escapeHtml(epTitle)}" loading="lazy">
         ${overlayHtml}
+        ${renderEpisodeProgressBar(ep)}
       </div>
       <div class="episode-sidebar-info">
         <div class="episode-sidebar-top-row">
@@ -232,6 +256,83 @@ function renderEpisodeSidebarList(episodes, currentVideoId, seasonKey) {
   if (activeEl) {
     const target = activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
     container.scrollTop = Math.max(0, target);
+  }
+  updateEpisodeSidebarLiveProgress();
+}
+
+let _episodeSidebarProgressTimer = null;
+
+function updateEpisodeSidebarLiveProgress() {
+  const sidebar = document.getElementById('episode-sidebar');
+  if (!sidebar || !sidebar.classList.contains('open')) return;
+  const p = window.currentPlayerInstance || window.player;
+  if (!p || !p.video || !Number.isFinite(p.video.currentTime)) return;
+  const container = getPlayerContainer();
+  const currentId = (container && container.dataset.videoId) || (p.videoId != null ? String(p.videoId) : null);
+  if (!currentId) return;
+  const item = sidebar.querySelector('.episode-sidebar-item[data-video-id="' + currentId + '"]');
+  if (!item) return;
+  const bar = item.querySelector('.episode-sidebar-thumb-progress');
+  if (!bar) return;
+  const duration = Number(p.video.duration);
+  const currentTime = Number(p.video.currentTime);
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime) || currentTime <= 0) return;
+  const pct = Math.max(0, Math.min(100, Math.round((currentTime / duration) * 100)));
+  const fill = bar.querySelector('.episode-sidebar-thumb-progress-fill');
+  if (fill) fill.style.width = pct + '%';
+  bar.classList.remove('is-empty', 'watched');
+  bar.classList.add('partial');
+  const label = pct + '% watched';
+  bar.setAttribute('aria-label', label);
+  bar.setAttribute('aria-valuenow', String(pct));
+  bar.setAttribute('title', label);
+}
+
+function startEpisodeSidebarProgressTicker() {
+  stopEpisodeSidebarProgressTicker();
+  updateEpisodeSidebarLiveProgress();
+  _episodeSidebarProgressTimer = setInterval(updateEpisodeSidebarLiveProgress, 1000);
+}
+
+function stopEpisodeSidebarProgressTicker() {
+  if (_episodeSidebarProgressTimer) {
+    clearInterval(_episodeSidebarProgressTimer);
+    _episodeSidebarProgressTimer = null;
+  }
+}
+
+async function refreshEpisodeSidebarProgress(videoId) {
+  const container = getPlayerContainer();
+  if (!container) return;
+  const sidebar = document.getElementById('episode-sidebar');
+  if (!sidebar || !sidebar.classList.contains('open')) return;
+  const seriesTitle = container.dataset.seriesTitle;
+  if (!seriesTitle) return;
+  try {
+    const resp = await fetch(`/api/video/ui/series/${encodeURIComponent(seriesTitle)}/episodes`);
+    if (!resp.ok) {
+      console.warn('[cinema] episode progress refresh failed with HTTP ' + resp.status);
+      return;
+    }
+    const data = await resp.json();
+    if (!Array.isArray(data)) return;
+    if (container.dataset.seriesTitle !== seriesTitle) return;
+    _episodesCache.set(seriesTitle, data);
+    const activeSeasonBtn = document.querySelector('.episode-sidebar-season-btn.active');
+    const seasonKey = activeSeasonBtn && activeSeasonBtn.dataset.sk ? activeSeasonBtn.dataset.sk : null;
+    if (seasonKey) {
+      const allEpisodes = data
+        .filter(v => v.type === 'episode')
+        .sort((a, b) => {
+          const sa = a.seasonNumber ?? 1, sb = b.seasonNumber ?? 1;
+          const ea = a.episodeNumber || 0, eb = b.episodeNumber || 0;
+          return sa - sb || ea - eb;
+        });
+      const liveId = videoId != null ? videoId : (container.dataset.videoId || null);
+      renderEpisodeSidebarList(allEpisodes, liveId, seasonKey);
+    }
+  } catch (e) {
+    console.warn('[cinema] episode progress refresh failed', e);
   }
 }
 
