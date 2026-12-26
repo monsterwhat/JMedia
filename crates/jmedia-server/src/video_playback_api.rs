@@ -213,7 +213,7 @@ pub async fn play_video(
                             .video_type
                             .as_deref()
                             .is_some_and(|t| t.eq_ignore_ascii_case("episode"));
-                        if is_episode && video.intro_start.is_none() {
+                        if is_episode && crate::video_metadata::video_needs_intro_data(&video) {
                             tracing::info!(
                                 "Triggering on-demand IntroDB fetch for video: {}",
                                 video.title.as_deref().unwrap_or("")

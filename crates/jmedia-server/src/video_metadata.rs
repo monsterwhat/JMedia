@@ -2011,6 +2011,17 @@ async fn enrich_episode_metadata(
 
 // ---------------------------------------------------------------- IntroDB enrichment
 
+/// True when an episode still needs an IntroDB pass because any intro/outro
+/// boundary is missing. Used for playback on-demand enrichment and worker
+/// eligibility so a previously fetched intro does not prevent fetching a
+/// missing outro.
+pub fn video_needs_intro_data(video: &VideoRow) -> bool {
+    video.intro_start.is_none()
+        || video.intro_end.is_none()
+        || video.outro_start.is_none()
+        || video.outro_end.is_none()
+}
+
 pub async fn enrich_video_with_intro_data(
     state: &AppState,
     video: &mut VideoRow,
@@ -2040,7 +2051,9 @@ pub async fn enrich_video_with_intro_data(
             "Refreshing IntroDB data for video {} (S{}E{}) using series ID: {}",
             video.id, season, episode, show_id
         );
-        match crate::intro_db::fetch_all_metadata(state, &show_id, season, episode).await {
+        let result =
+            crate::intro_db::fetch_all_metadata_result(state, &show_id, season, episode).await;
+        match result.metadata {
             Some(meta) => {
                 intro_clear_no_data(video.id);
                 if let Some(ts) = &meta.intro {
@@ -2079,20 +2092,32 @@ pub async fn enrich_video_with_intro_data(
                         fmt_f64(ts.end)
                     );
                 }
-                if meta.recap.is_none() {
+                if result.transient_error {
+                    warn!(
+                        "IntroDB partial fetch/transient error for video {}; will retry instead of caching no-data",
+                        video.id
+                    );
+                } else if meta.recap.is_none() || meta.intro.is_none() || meta.outro.is_none() {
                     intro_remember_no_data(video.id);
                     debug!(
-                        "IntroDB has no recap for video {}; suppressing re-query for {} ms",
+                        "IntroDB has incomplete markers for video {}; suppressing re-query for {} ms",
                         video.id, INTRODB_NO_DATA_TTL_MS
                     );
                 }
             }
             None => {
-                warn!(
-                    "IntroDB returned no data for series {} S{}E{}",
-                    show_id, season, episode
-                );
-                intro_remember_no_data(video.id);
+                if result.transient_error {
+                    warn!(
+                        "IntroDB transient failure for series {} S{}E{}; will retry",
+                        show_id, season, episode
+                    );
+                } else {
+                    warn!(
+                        "IntroDB returned no data for series {} S{}E{}",
+                        show_id, season, episode
+                    );
+                    intro_remember_no_data(video.id);
+                }
             }
         }
         persist_enriched_video(state, video, None).await?;
@@ -4869,6 +4894,23 @@ mod tests {
         assert!(is_intro_data_no_data_cached(Some(999_999)));
         evict_no_data_cache(Some(999_999));
         assert!(!is_intro_data_no_data_cached(Some(999_999)));
+    }
+
+    #[test]
+    fn missing_outro_still_requests_introdb_refresh() {
+        let mut video = VideoRow {
+            video_type: Some("episode".to_string()),
+            intro_start: Some(17.05),
+            intro_end: Some(118.101),
+            outro_start: None,
+            outro_end: None,
+            ..VideoRow::default()
+        };
+        assert!(video_needs_intro_data(&video));
+        video.outro_start = Some(1322.0);
+        assert!(video_needs_intro_data(&video));
+        video.outro_end = Some(1410.0);
+        assert!(!video_needs_intro_data(&video));
     }
 
     #[test]

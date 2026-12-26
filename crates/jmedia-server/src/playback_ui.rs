@@ -53,7 +53,7 @@ fn spawn_on_demand_intro_enrichment(state: &AppState, video_id: i64) {
                     .as_deref()
                     .is_some_and(|t| t.eq_ignore_ascii_case("episode"));
                 if is_episode
-                    && video.intro_start.is_none()
+                    && crate::video_metadata::video_needs_intro_data(&video)
                     && let Err(e) =
                         crate::video_metadata::enrich_video_with_intro_data(&state_cl, &mut video)
                             .await
@@ -182,7 +182,10 @@ async fn build_playback_fragment(
         .unwrap_or(false);
     // On-demand IntroDB enrichment: async, fire-and-forget, never blocks the
     // fragment response (Java dedupes with a process-lifetime set).
-    if is_episode && item.intro_start.is_none() && mark_intro_enrichment_triggered(video_id) {
+    if is_episode
+        && crate::video_metadata::video_needs_intro_data(&item)
+        && mark_intro_enrichment_triggered(video_id)
+    {
         spawn_on_demand_intro_enrichment(state, video_id);
     }
     let mut next_episode_id: Option<i64> = None;

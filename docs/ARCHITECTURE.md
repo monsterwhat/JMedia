@@ -155,7 +155,8 @@ The static UI, templates, and `run_parakeet.py` live in
   thumbnails, and storyboards. IntroDB merges `/segments` and `/media` results
   so an intro/outro missing from one source is filled from the other, and the
   enrichment worker skips recap-only gaps instead of blocking the intro/outro
-  queue. Providers are toggleable and cached; artwork downloads use content
+  queue, and transient source failures are retried instead of being cached as
+  no-data. Providers are toggleable and cached; artwork downloads use content
   validation and atomic file updates. Player auto-skip limits the outro band
   and skip action to the credits region, preserving any post-credits tail.
 - **Playback and streaming:** Browser direct play uses fast-start Range

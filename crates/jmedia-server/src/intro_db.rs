@@ -116,17 +116,26 @@ pub fn parse_body(json: &str) -> Option<MediaMetadata> {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct FetchMetadataResult {
+    pub metadata: Option<MediaMetadata>,
+    /// True when a request failed for a transient reason (network/5xx/timeout)
+    /// rather than the source legitimately having no data. Callers should not
+    /// negative-cache partial results in that case.
+    pub transient_error: bool,
+}
+
 async fn execute_fetch(
     base_url: &str,
     imdb_id: &str,
     season: i64,
     episode: i64,
-) -> Option<MediaMetadata> {
+) -> (Option<MediaMetadata>, bool) {
     let url = format!("{base_url}?imdb_id={imdb_id}&season={season}&episode={episode}");
     let cache_key = enrichment_negative::key_for_url(Some(&url));
     if enrichment_negative::is_blocked(cache_key.as_deref()) {
         debug!("IntroDB: skipping recently-failed fetch {}", url);
-        return None;
+        return (None, false);
     }
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -135,56 +144,65 @@ async fn execute_fetch(
         Ok(c) => c,
         Err(e) => {
             warn!("IntroDB: Request to {} failed: {}", base_url, e);
-            return None;
+            return (None, true);
         }
     };
     let response = match client.get(&url).send().await {
         Ok(r) => r,
         Err(e) => {
             warn!("IntroDB: Request to {} failed: {}", base_url, e);
-            return None;
+            return (None, true);
         }
     };
-    if response.status().as_u16() == 404 {
+    let status = response.status().as_u16();
+    if status == 404 {
         if enrichment_negative::remember_not_found(cache_key.as_deref()) {
             warn!("IntroDB: {} 404s, pausing retries for 30d", base_url);
         }
-        return None;
+        return (None, false);
     }
-    if response.status().as_u16() == 200 {
-        let body = match response.text().await {
-            Ok(b) => b,
-            Err(e) => {
-                warn!("IntroDB: Request to {} failed: {}", base_url, e);
-                return None;
-            }
-        };
-        let root: Value = match serde_json::from_str(&body) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("IntroDB: Request to {} failed: {}", base_url, e);
-                return None;
-            }
-        };
-        let intro = parse_segment(root.get("intro"));
-        let recap = parse_segment(root.get("recap"));
-        let outro = parse_segment(root.get("outro")).or_else(|| parse_segment(root.get("credits")));
-        if intro.is_some() || recap.is_some() || outro.is_some() {
-            info!("IntroDB: Successfully retrieved data from {}", base_url);
-            return Some(MediaMetadata {
+    if status != 200 {
+        warn!("IntroDB: Request to {} returned HTTP {}", base_url, status);
+        return (None, true);
+    }
+    let body = match response.text().await {
+        Ok(b) => b,
+        Err(e) => {
+            warn!("IntroDB: Request to {} failed: {}", base_url, e);
+            return (None, true);
+        }
+    };
+    let root: Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(
+                "IntroDB: Request to {} returned invalid JSON: {}",
+                base_url, e
+            );
+            return (None, true);
+        }
+    };
+    let intro = parse_segment(root.get("intro"));
+    let recap = parse_segment(root.get("recap"));
+    let outro = parse_segment(root.get("outro")).or_else(|| parse_segment(root.get("credits")));
+    if intro.is_some() || recap.is_some() || outro.is_some() {
+        info!("IntroDB: Successfully retrieved data from {}", base_url);
+        return (
+            Some(MediaMetadata {
                 intro,
                 recap,
                 outro,
-            });
-        }
-        if enrichment_negative::remember_empty(cache_key.as_deref()) {
-            debug!(
-                "IntroDB: no data at {} for {} S{}E{}, pausing retries",
-                base_url, imdb_id, season, episode
-            );
-        }
+            }),
+            false,
+        );
     }
-    None
+    if enrichment_negative::remember_empty(cache_key.as_deref()) {
+        debug!(
+            "IntroDB: no data at {} for {} S{}E{}, pausing retries",
+            base_url, imdb_id, season, episode
+        );
+    }
+    (None, false)
 }
 
 fn merge_metadata(
@@ -213,14 +231,14 @@ fn merge_metadata(
 /// whichever segments are missing from the first response. `/segments` can
 /// return only an outro (with `intro: null`) while `/media` still has the intro;
 /// stopping at the first non-empty source lost those intros.
-pub async fn fetch_all_metadata(
+pub async fn fetch_all_metadata_result(
     state: &AppState,
     imdb_id: &str,
     season: i64,
     episode: i64,
-) -> Option<MediaMetadata> {
+) -> FetchMetadataResult {
     if imdb_id.trim().is_empty() {
-        return None;
+        return FetchMetadataResult::default();
     }
     let enabled = match settings_repo::get_or_create_settings(
         &state.settings,
@@ -237,18 +255,18 @@ pub async fn fetch_all_metadata(
     };
     if !enabled {
         info!("IntroDB disabled in settings, skipping IntroDB fetch");
-        return None;
+        return FetchMetadataResult::default();
     }
     let segments = segments_url();
     debug!(
         "IntroDB: Attempting fetch from /segments for {} S{}E{}",
         imdb_id, season, episode
     );
-    let segments_meta = execute_fetch(&segments, imdb_id, season, episode).await;
+    let (segments_meta, segments_failed) = execute_fetch(&segments, imdb_id, season, episode).await;
     let needs_media = segments_meta
         .as_ref()
         .is_none_or(|meta| meta.intro.is_none() || meta.recap.is_none() || meta.outro.is_none());
-    let media_meta = if needs_media {
+    let (media_meta, media_failed) = if needs_media {
         debug!(
             "IntroDB: merging /media segments for {} S{}E{}",
             imdb_id, season, episode
@@ -256,9 +274,23 @@ pub async fn fetch_all_metadata(
         let media = media_url();
         execute_fetch(&media, imdb_id, season, episode).await
     } else {
-        None
+        (None, false)
     };
-    merge_metadata(segments_meta, media_meta)
+    FetchMetadataResult {
+        metadata: merge_metadata(segments_meta, media_meta),
+        transient_error: segments_failed || (needs_media && media_failed),
+    }
+}
+
+pub async fn fetch_all_metadata(
+    state: &AppState,
+    imdb_id: &str,
+    season: i64,
+    episode: i64,
+) -> Option<MediaMetadata> {
+    fetch_all_metadata_result(state, imdb_id, season, episode)
+        .await
+        .metadata
 }
 
 pub async fn fetch_intro(
