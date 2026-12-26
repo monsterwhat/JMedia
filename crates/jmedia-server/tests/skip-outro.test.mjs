@@ -63,21 +63,26 @@ function makePlayer(duration) {
     return { player, calls };
 }
 
-test('auto-skip outro skips credits but preserves post-credits tail', () => {
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('auto-skip outro skips credits but preserves post-credits tail after grace delay', async () => {
     const SkipController = loadSkipController();
     const { player, calls } = makePlayer(1467);
     const ctrl = new SkipController(player);
     ctrl.checkAutoSkip(1330);
+    assert.deepEqual(calls.seeks, []);
+    await wait(1100);
     assert.deepEqual(calls.seeks, [1411]);
     assert.equal(calls.next, 0);
 });
 
-test('auto-skip outro does not trigger in the after-outro tail', () => {
+test('auto-skip outro does not trigger in the after-outro tail', async () => {
     const SkipController = loadSkipController();
     const { player, calls } = makePlayer(1467);
     player.video.currentTime = 1425;
     const ctrl = new SkipController(player);
     ctrl.checkAutoSkip(1425);
+    await wait(1100);
     assert.deepEqual(calls.seeks, []);
     assert.equal(calls.next, 0);
 });
@@ -92,12 +97,13 @@ test('manual outro skip in the tail does not rewind or skip the episode', () => 
     assert.equal(calls.next, 0);
 });
 
-test('short outro tail advances to the next episode', () => {
+test('short outro tail advances to the next episode after grace delay', async () => {
     const SkipController = loadSkipController();
     const { player, calls } = makePlayer(1420);
     player.video.currentTime = 1330;
     const ctrl = new SkipController(player);
     ctrl.checkAutoSkip(1330);
+    await wait(1100);
     assert.deepEqual(calls.seeks, []);
     assert.equal(calls.next, 1);
 });

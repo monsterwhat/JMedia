@@ -1003,7 +1003,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jmedia-core"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "bcrypt",
  "regex",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-db"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "chrono",
  "jmedia-core",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-music"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-server"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "jmedia-video"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "chrono",
  "jmedia-core",

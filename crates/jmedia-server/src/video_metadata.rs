@@ -2022,6 +2022,16 @@ pub fn video_needs_intro_data(video: &VideoRow) -> bool {
         || video.outro_end.is_none()
 }
 
+fn metadata_has_missing_bounds(meta: &crate::intro_db::MediaMetadata) -> bool {
+    let segment_missing = |segment: Option<&crate::intro_db::Timestamps>| match segment {
+        Some(ts) => ts.start.is_none() || ts.end.is_none(),
+        None => true,
+    };
+    segment_missing(meta.intro.as_ref())
+        || segment_missing(meta.recap.as_ref())
+        || segment_missing(meta.outro.as_ref())
+}
+
 pub async fn enrich_video_with_intro_data(
     state: &AppState,
     video: &mut VideoRow,
@@ -2097,7 +2107,7 @@ pub async fn enrich_video_with_intro_data(
                         "IntroDB partial fetch/transient error for video {}; will retry instead of caching no-data",
                         video.id
                     );
-                } else if meta.recap.is_none() || meta.intro.is_none() || meta.outro.is_none() {
+                } else if metadata_has_missing_bounds(&meta) {
                     intro_remember_no_data(video.id);
                     debug!(
                         "IntroDB has incomplete markers for video {}; suppressing re-query for {} ms",
@@ -4911,6 +4921,37 @@ mod tests {
         assert!(video_needs_intro_data(&video));
         video.outro_end = Some(1410.0);
         assert!(!video_needs_intro_data(&video));
+    }
+
+    #[test]
+    fn introdb_missing_bounds_checks_segment_boundaries() {
+        use crate::intro_db::{MediaMetadata, Timestamps};
+        let complete = MediaMetadata {
+            intro: Some(Timestamps {
+                start: Some(0.0),
+                end: Some(56.5),
+            }),
+            recap: Some(Timestamps {
+                start: Some(6.5),
+                end: Some(49.2),
+            }),
+            outro: Some(Timestamps {
+                start: Some(1264.0),
+                end: Some(1298.0),
+            }),
+        };
+        assert!(!metadata_has_missing_bounds(&complete));
+
+        let mut missing_intro_start = complete.clone();
+        missing_intro_start.intro = Some(Timestamps {
+            start: None,
+            end: Some(56.5),
+        });
+        assert!(metadata_has_missing_bounds(&missing_intro_start));
+
+        let mut missing_recap = complete;
+        missing_recap.recap = None;
+        assert!(metadata_has_missing_bounds(&missing_recap));
     }
 
     #[test]

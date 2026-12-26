@@ -6,6 +6,9 @@
         try { return localStorage.getItem('jmedia_debug') === '1'; } catch (e) { return false; }
     })();
     const dbg = JMEDIA_DEBUG ? console.log.bind(console) : function () {};
+    // Give the viewer a brief moment before an automatic skip transition so the
+    // jump does not feel abrupt (manual Skip buttons still act immediately).
+    const AUTO_SKIP_GRACE_MS = 1000;
 
     window.PlayerSkipController = class {
         constructor(player) {
@@ -16,6 +19,17 @@
             const p = this.player;
             if (p._isAlive && !p._isAlive()) return;
             if (p._isUndoing) return;
+
+            if (p._autoSkipPending) {
+                const pending = p._autoSkipPending;
+                const active = pending.section === 'outro'
+                    ? (t >= pending.start && (pending.end <= 0 || t < pending.end))
+                    : (t >= pending.start && t < pending.end);
+                if (!active) {
+                    this._cancelPendingAutoSkip();
+                }
+                return;
+            }
 
             // Skip sections the user manually undid — they want to watch them
             if (p._manuallyUndoneSections) {
@@ -48,20 +62,48 @@
             };
 
             if (p.autoSkipIntro && !alreadySkipped('intro') && !inSkipGuard('intro', p.markers.introEnd) && t >= p.markers.introStart && t < p.markers.introEnd) {
-                this._performAutoSkip('intro', p.markers.introStart, p.markers.introEnd);
+                this._scheduleAutoSkip('intro', p.markers.introStart, p.markers.introEnd);
                 return;
             }
             if (p.autoSkipRecap && !alreadySkipped('recap') && !inSkipGuard('recap', p.markers.recapEnd) && t >= p.markers.recapStart && t < p.markers.recapEnd) {
-                this._performAutoSkip('recap', p.markers.recapStart, p.markers.recapEnd);
+                this._scheduleAutoSkip('recap', p.markers.recapStart, p.markers.recapEnd);
                 return;
             }
             const outroStart = p.markers.outroStart || 0;
             const outroEnd = p.markers.outroEnd || 0;
             const inOutroCredits = outroStart > 0 && t >= outroStart && (outroEnd <= 0 || t < outroEnd);
             if (p.autoSkipOutro && !p._outroSkipDisabled && !alreadySkipped('outro') && !inSkipGuard('outro', p.markers.outroEnd) && inOutroCredits) {
-                this._performAutoSkip('outro', p.markers.outroStart, p.markers.outroEnd);
+                this._scheduleAutoSkip('outro', p.markers.outroStart, p.markers.outroEnd);
                 return;
             }
+        }
+
+        _scheduleAutoSkip(section, start, end) {
+            const p = this.player;
+            if (p._autoSkipPending) return;
+            p._autoSkipPending = { section, start, end };
+            if (p._autoSkipGraceTimer) clearTimeout(p._autoSkipGraceTimer);
+            p._autoSkipGraceTimer = setTimeout(() => {
+                p._autoSkipGraceTimer = null;
+                const pending = p._autoSkipPending;
+                p._autoSkipPending = null;
+                if (!pending) return;
+                if (p._destroyed || (p._isAlive && !p._isAlive())) return;
+                const autoKey = 'autoSkip' + pending.section.charAt(0).toUpperCase() + pending.section.slice(1);
+                if (!p[autoKey]) return;
+                if (pending.section === 'outro' && p._outroSkipDisabled) return;
+                if (p._manuallyUndoneSections && p._manuallyUndoneSections.has(pending.section)) return;
+                this._performAutoSkip(pending.section, pending.start, pending.end);
+            }, AUTO_SKIP_GRACE_MS);
+        }
+
+        _cancelPendingAutoSkip() {
+            const p = this.player;
+            if (p._autoSkipGraceTimer) {
+                clearTimeout(p._autoSkipGraceTimer);
+                p._autoSkipGraceTimer = null;
+            }
+            p._autoSkipPending = null;
         }
 
         _performAutoSkip(section, start, end) {
@@ -209,6 +251,9 @@
 
         _disableAutoSkip(section) {
             const p = this.player;
+            if (p._autoSkipPending && p._autoSkipPending.section === section) {
+                this._cancelPendingAutoSkip();
+            }
             p['autoSkip' + section.charAt(0).toUpperCase() + section.slice(1)] = false;
             p.stateMgr._postAutoSkipSetting(section, false);
             if (p.autoSkipNotice) {
@@ -227,6 +272,7 @@
 
         destroy() {
             const p = this.player;
+            this._cancelPendingAutoSkip();
             if (p && p._autoSkipTimer) {
                 clearTimeout(p._autoSkipTimer);
                 p._autoSkipTimer = null;
@@ -240,6 +286,7 @@
         handleSkipClick(e, section) {
             const p = this.player;
             if (e.target.closest('.skip-auto-toggle')) return;
+            this._cancelPendingAutoSkip();
             if (section === 'outro') {
                 // A manual skip must not be re-triggered by the auto-skip check.
                 if (!p._autoSkippedSections) p._autoSkippedSections = new Set();

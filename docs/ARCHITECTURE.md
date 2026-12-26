@@ -158,7 +158,8 @@ The static UI, templates, and `run_parakeet.py` live in
   queue, and transient source failures are retried instead of being cached as
   no-data. Providers are toggleable and cached; artwork downloads use content
   validation and atomic file updates. Player auto-skip limits the outro band
-  and skip action to the credits region, preserving any post-credits tail.
+  and skip action to the credits region, preserving any post-credits tail,
+  with a one-second grace delay before automatic intro/outro transitions.
 - **Playback and streaming:** Browser direct play uses fast-start Range
   responses when possible. Otherwise FFmpeg remuxes or transcodes to fragmented
   MP4 or HLS. HLS sessions manage fMP4 segments, audio renditions, WebVTT
