@@ -160,6 +160,11 @@ The static UI, templates, and `run_parakeet.py` live in
   validation and atomic file updates. Player auto-skip limits the outro band
   and skip action to the credits region, preserving any post-credits tail,
   with a one-second grace delay before automatic intro/outro transitions.
+- **Conversion progress:** FFmpeg container progress uses `time=` when
+  available and falls back to encoded-frame progress (using probed source
+  frame rate) for Matroska outputs where copied subtitle/attachment streams
+  make FFmpeg report `time=N/A`; progress can advance to 99% before
+  verification/finalization.
 - **Playback and streaming:** Browser direct play uses fast-start Range
   responses when possible. Otherwise FFmpeg remuxes or transcodes to fragmented
   MP4 or HLS. HLS sessions manage fMP4 segments, audio renditions, WebVTT

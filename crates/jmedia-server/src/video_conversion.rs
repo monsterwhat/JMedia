@@ -36,6 +36,31 @@ const COMPLETED_JOB_TTL_MS: i64 = 5 * 60 * 1000;
 
 static TIME_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"time=(\d+):(\d+):(\d+)\.(\d+)").expect("ffmpeg time regex"));
+static FRAME_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"frame=\s*(\d+)").expect("ffmpeg frame regex"));
+
+fn parse_frame_rate(raw: &str) -> f64 {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return 0.0;
+    }
+    if let Some((num, den)) = raw.split_once('/') {
+        let num = num.trim().parse::<f64>().unwrap_or(0.0);
+        let den = den.trim().parse::<f64>().unwrap_or(0.0);
+        if num > 0.0 && den > 0.0 {
+            return num / den;
+        }
+        return 0.0;
+    }
+    raw.parse::<f64>().unwrap_or(0.0)
+}
+
+fn progress_from_frame(frame: f64, total_frames: f64) -> Option<i64> {
+    if !frame.is_finite() || !total_frames.is_finite() || frame < 0.0 || total_frames <= 0.0 {
+        return None;
+    }
+    Some(((frame * 100.0 / total_frames).floor() as i64).clamp(0, 99))
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -1139,7 +1164,7 @@ impl VideoConversionService {
                 "-select_streams",
                 "V:0",
                 "-show_entries",
-                "stream=pix_fmt,color_transfer,color_primaries,color_space",
+                "stream=pix_fmt,color_transfer,color_primaries,color_space,avg_frame_rate,r_frame_rate",
                 "-of",
                 "default=noprint_wrappers=1",
             ])
@@ -1170,11 +1195,20 @@ impl VideoConversionService {
                 values.insert(k.to_string(), v.to_string());
             }
         }
+        let avg_rate = values
+            .get("avg_frame_rate")
+            .map(|v| parse_frame_rate(v))
+            .unwrap_or(0.0);
+        let r_rate = values
+            .get("r_frame_rate")
+            .map(|v| parse_frame_rate(v))
+            .unwrap_or(0.0);
         SourceVideoInfo {
             pix_fmt: values.get("pix_fmt").cloned(),
             color_transfer: values.get("color_transfer").cloned(),
             color_primaries: values.get("color_primaries").cloned(),
             color_space: values.get("color_space").cloned(),
+            frame_rate: if avg_rate > 0.0 { avg_rate } else { r_rate },
         }
     }
 
@@ -1650,11 +1684,18 @@ impl VideoConversionService {
         _input_file: &Path,
         _output_path: &Path,
         _temp_output: &Path,
+        frame_rate: f64,
     ) -> Result<(), String> {
+        job.start("Starting conversion...");
         let duration_ms = if video.duration > 0 {
             video.duration
         } else {
             0
+        };
+        let total_frames = if frame_rate > 0.0 && duration_ms > 0 {
+            duration_ms as f64 / 1000.0 * frame_rate
+        } else {
+            0.0
         };
         let mut command_ref = Command::new(&command[0]);
         command_ref.args(&command[1..]);
@@ -1712,6 +1753,7 @@ impl VideoConversionService {
                         captured.push_str(&line);
                         captured.push('\n');
                         last_progress = Instant::now();
+                        let mut line_pct: Option<i64> = None;
                         if line.contains("time=")
                             && let Some(caps) = TIME_PATTERN.captures(&line)
                         {
@@ -1726,12 +1768,23 @@ impl VideoConversionService {
                             };
                             let pts_ms = h * 3_600_000 + m * 60_000 + s * 1_000 + frac_ms;
                             if duration_ms > 0 {
-                                let pct = ((pts_ms * 100) / duration_ms).min(94);
-                                job.update_progress(pct, &format!("Converting... {}", pct));
+                                line_pct = Some(((pts_ms * 100) / duration_ms).clamp(0, 99));
                             }
-                            let current_pct = job.snapshot().progress_percent;
-                            job.set_message(&format!("Converting... {current_pct}%"));
                         }
+                        if line_pct.is_none()
+                            && line.contains("frame=")
+                            && total_frames > 0.0
+                            && let Some(caps) = FRAME_PATTERN.captures(&line)
+                            && let Some(frame) =
+                                caps.get(1).and_then(|m| m.as_str().parse::<f64>().ok())
+                        {
+                            line_pct = progress_from_frame(frame, total_frames);
+                        }
+                        if let Some(pct) = line_pct {
+                            job.update_progress(pct, &format!("Converting... {}", pct));
+                        }
+                        let current_pct = job.snapshot().progress_percent;
+                        job.set_message(&format!("Converting... {current_pct}%"));
                     }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {
@@ -2048,6 +2101,7 @@ impl VideoConversionService {
                     &input_path,
                     &output_path,
                     &temp_output,
+                    source_video.frame_rate,
                 )
                 .await
             }
@@ -2142,6 +2196,7 @@ impl VideoConversionService {
             &input_path,
             &output_path,
             &temp_output,
+            0.0,
         )
         .await?;
         self.finalize_conversion(
@@ -2169,7 +2224,7 @@ impl VideoConversionService {
         ffmpeg_path: &str,
         image_subtitle_streams: &[usize],
     ) -> Result<(), String> {
-        job.set_progress(95, "Verifying output...");
+        job.set_progress(99, "Verifying output...");
         let meta = tokio::fs::metadata(temp_output).await;
         let temp_ok = meta.map(|m| m.len() > 0).unwrap_or(false);
         if !temp_ok {
@@ -2206,7 +2261,7 @@ impl VideoConversionService {
         }
         let keep_original = options.keep_original;
         let target_container = Some(options.target_container.clone());
-        job.set_progress(98, "Updating database...");
+        job.set_progress(99, "Updating database...");
         let streaming = state.transcoding.has_active_transcodes_for_video(video.id);
         if streaming {
             {
@@ -2947,6 +3002,7 @@ pub struct SourceVideoInfo {
     pub color_transfer: Option<String>,
     pub color_primaries: Option<String>,
     pub color_space: Option<String>,
+    pub frame_rate: f64,
 }
 
 impl SourceVideoInfo {
@@ -3867,6 +3923,7 @@ mod tests {
             color_transfer: Some("smpte2084".to_string()),
             color_primaries: Some("bt2020".to_string()),
             color_space: Some("bt2020nc".to_string()),
+            ..Default::default()
         };
         let out_color = src_color.clone();
         assert!(validate_probe_metadata(&opts, &source, &output, &src_color, &out_color).is_ok());
@@ -3885,6 +3942,7 @@ mod tests {
             color_transfer: Some("bt709".to_string()),
             color_primaries: Some("bt709".to_string()),
             color_space: Some("bt709".to_string()),
+            ..Default::default()
         };
         let mut wrong_color = sdr_color.clone();
         wrong_color.color_primaries = Some("bt2020".to_string());
@@ -3892,5 +3950,19 @@ mod tests {
         assert!(
             validate_probe_metadata(&opts, &source, &output, &sdr_color, &wrong_color).is_err()
         );
+    }
+
+    #[test]
+    fn frame_rate_and_frame_progress_fallback() {
+        assert!((parse_frame_rate("24000/1001") - 23.976023976).abs() < 0.001);
+        assert_eq!(parse_frame_rate("25"), 25.0);
+        assert_eq!(parse_frame_rate(""), 0.0);
+        assert_eq!(parse_frame_rate("0/0"), 0.0);
+        assert_eq!(progress_from_frame(500.0, 1000.0), Some(50));
+        assert_eq!(progress_from_frame(999.0, 1000.0), Some(99));
+        assert_eq!(progress_from_frame(1200.0, 1000.0), Some(99));
+        assert_eq!(progress_from_frame(0.0, 1000.0), Some(0));
+        assert_eq!(progress_from_frame(10.0, 0.0), None);
+        assert_eq!(progress_from_frame(10.0, f64::NAN), None);
     }
 }
