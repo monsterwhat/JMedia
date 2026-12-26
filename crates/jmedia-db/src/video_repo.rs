@@ -4997,15 +4997,17 @@ pub async fn list_videos_missing_external_ids(
 }
 
 /// `MetadataEnrichmentWorker.processMissingIntroOutro` query: active episodes
-/// with any missing intro/outro/recap timestamp (Java intentionally does not
-/// filter by showImdbId here; IntroDB no-data caching handles the rest).
+/// missing an intro or outro start/end timestamp. Recap-only gaps do not block
+/// the batch forever (recaps are filled alongside intro/outro when available).
+/// Java intentionally does not filter by showImdbId here; IntroDB no-data
+/// caching handles the rest.
 pub async fn list_episodes_missing_intro_outro(
     pool: &SqlitePool,
     limit: i64,
 ) -> Result<Vec<VideoRow>, sqlx::Error> {
     let tail = "WHERE is_active = 1 AND type = 'episode' \
-         AND (intro_start IS NULL OR outro_start IS NULL OR recap_start IS NULL) \
-         ORDER BY id LIMIT ?1";
+         AND (intro_start IS NULL OR intro_end IS NULL OR outro_start IS NULL OR outro_end IS NULL) \
+         ORDER BY CASE WHEN intro_start IS NULL OR intro_end IS NULL THEN 0 ELSE 1 END, id LIMIT ?1";
     sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(tail)))
         .bind(limit)
         .fetch_all(pool)
@@ -5108,5 +5110,35 @@ mod tests {
             .expect("prev season")
             .expect("last episode of prior season");
         assert_eq!(prev_season.id, 4);
+    }
+
+    #[tokio::test]
+    async fn missing_intro_outro_query_ignores_recap_only_gaps() {
+        let pool = memory_pool().await;
+        insert_episode(&pool, 10, "Show", 1, 1, None).await;
+        insert_episode(&pool, 11, "Show", 1, 2, None).await;
+        insert_episode(&pool, 12, "Show", 1, 3, None).await;
+        sqlx::query(
+            "UPDATE video SET intro_start = 10, intro_end = 40, outro_start = 1300, \
+             outro_end = 1400 WHERE id IN (10, 11, 12)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed markers");
+        // Episodes 10 and 11 are complete except for recap (not in this query);
+        // episode 12 is missing intro.
+        sqlx::query("UPDATE video SET recap_start = 120, recap_end = 200 WHERE id = 10")
+            .execute(&pool)
+            .await
+            .expect("seed recap");
+        sqlx::query("UPDATE video SET intro_start = NULL, intro_end = NULL WHERE id = 12")
+            .execute(&pool)
+            .await
+            .expect("break intro");
+
+        let rows = list_episodes_missing_intro_outro(&pool, 10)
+            .await
+            .expect("candidates");
+        assert_eq!(rows.iter().map(|v| v.id).collect::<Vec<_>>(), vec![12]);
     }
 }

@@ -375,7 +375,7 @@ class VideoSPA {
             <script src="/js/player/StateManager.js?v=6"><\/script>
             <script src="/js/player/StreamManager.js?v=41"><\/script>
             <script src="/js/player/UIBuilder.js?v=10"><\/script>
-            <script src="/js/player/ControlsManager.js?v=4"><\/script>
+            <script src="/js/player/ControlsManager.js?v=5"><\/script>
             <script src="/js/player/FullscreenManager.js?v=3"><\/script>
             <script src="/js/player/SubtitleController.js?v=16"><\/script>
             <script src="/js/player/AudioTrackSelector.js?v=3"><\/script>
@@ -383,7 +383,7 @@ class VideoSPA {
             <script src="/js/player/StoryboardManager.js?v=4"><\/script>
             <script src="/js/player/EventBinder.js?v=21"><\/script>
             <script src="/js/player/KeyboardShortcuts.js?v=4"><\/script>
-            <script src="/js/player/SkipController.js?v=9"><\/script>
+            <script src="/js/player/SkipController.js?v=10"><\/script>
             <script src="/js/player/ProgressReporter.js?v=6"><\/script>
             <script src="/js/player/NavigationManager.js?v=8"><\/script>
             <script src="/js/hls-loader.js?v=2"><\/script>

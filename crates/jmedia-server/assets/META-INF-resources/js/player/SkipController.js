@@ -55,7 +55,10 @@
                 this._performAutoSkip('recap', p.markers.recapStart, p.markers.recapEnd);
                 return;
             }
-            if (p.autoSkipOutro && !p._outroSkipDisabled && !alreadySkipped('outro') && !inSkipGuard('outro', p.markers.outroEnd) && t >= p.markers.outroStart && p.markers.outroStart > 0) {
+            const outroStart = p.markers.outroStart || 0;
+            const outroEnd = p.markers.outroEnd || 0;
+            const inOutroCredits = outroStart > 0 && t >= outroStart && (outroEnd <= 0 || t < outroEnd);
+            if (p.autoSkipOutro && !p._outroSkipDisabled && !alreadySkipped('outro') && !inSkipGuard('outro', p.markers.outroEnd) && inOutroCredits) {
                 this._performAutoSkip('outro', p.markers.outroStart, p.markers.outroEnd);
                 return;
             }
@@ -124,8 +127,16 @@
             let outroEnd = (Number.isFinite(end) && end > 0) ? end : mediaEnd;
             if (mediaEnd > 0 && outroEnd > mediaEnd) outroEnd = mediaEnd;
             const tail = mediaEnd > 0 && outroEnd > 0 ? mediaEnd - outroEnd : 0;
+            const current = (Number.isFinite(p.video && p.video.currentTime) ? p.video.currentTime : 0)
+                + (p.streamStartOffset || 0);
 
             if (tail >= minTailSeconds) {
+                // Already in the post-credits tail: do not seek backwards over content
+                // the viewer has reached, and do not jump to the next episode.
+                if (outroEnd > 0 && current >= outroEnd - 0.5) {
+                    dbg('[SimplePlayer] Already past the outro credits; leaving post-credits content playing');
+                    return;
+                }
                 const target = Math.min(outroEnd + 1, Math.max(mediaEnd - 0.5, 0));
                 dbg('[SimplePlayer] Outro skipped, ' + Math.round(tail)
                         + 's of tail remains — resuming after the credits');

@@ -187,7 +187,32 @@ async fn execute_fetch(
     None
 }
 
-/// Attempts both IntroDB sources: `/segments` first, then `/media`.
+fn merge_metadata(
+    primary: Option<MediaMetadata>,
+    fallback: Option<MediaMetadata>,
+) -> Option<MediaMetadata> {
+    match (primary, fallback) {
+        (None, None) => None,
+        (Some(meta), None) | (None, Some(meta)) => Some(meta),
+        (Some(mut primary), Some(fallback)) => {
+            if primary.intro.is_none() {
+                primary.intro = fallback.intro;
+            }
+            if primary.recap.is_none() {
+                primary.recap = fallback.recap;
+            }
+            if primary.outro.is_none() {
+                primary.outro = fallback.outro;
+            }
+            Some(primary)
+        }
+    }
+}
+
+/// Attempts both IntroDB sources: `/segments` first, then `/media`, and merges
+/// whichever segments are missing from the first response. `/segments` can
+/// return only an outro (with `intro: null`) while `/media` still has the intro;
+/// stopping at the first non-empty source lost those intros.
 pub async fn fetch_all_metadata(
     state: &AppState,
     imdb_id: &str,
@@ -219,15 +244,21 @@ pub async fn fetch_all_metadata(
         "IntroDB: Attempting fetch from /segments for {} S{}E{}",
         imdb_id, season, episode
     );
-    if let Some(result) = execute_fetch(&segments, imdb_id, season, episode).await {
-        return Some(result);
-    }
-    debug!(
-        "IntroDB: No data in /segments, falling back to /media for {} S{}E{}",
-        imdb_id, season, episode
-    );
-    let media = media_url();
-    execute_fetch(&media, imdb_id, season, episode).await
+    let segments_meta = execute_fetch(&segments, imdb_id, season, episode).await;
+    let needs_media = segments_meta
+        .as_ref()
+        .is_none_or(|meta| meta.intro.is_none() || meta.recap.is_none() || meta.outro.is_none());
+    let media_meta = if needs_media {
+        debug!(
+            "IntroDB: merging /media segments for {} S{}E{}",
+            imdb_id, season, episode
+        );
+        let media = media_url();
+        execute_fetch(&media, imdb_id, season, episode).await
+    } else {
+        None
+    };
+    merge_metadata(segments_meta, media_meta)
 }
 
 pub async fn fetch_intro(
@@ -301,5 +332,33 @@ mod tests {
         assert!(parse_body(r#"{"intro":{}}"#).is_none());
         assert!(parse_body("not json").is_none());
         assert!(parse_body("null").is_none());
+    }
+
+    #[test]
+    fn merge_fills_missing_intro_from_media_source() {
+        let segments = MediaMetadata {
+            intro: None,
+            recap: None,
+            outro: Some(Timestamps {
+                start: Some(1322.0),
+                end: Some(1410.0),
+            }),
+        };
+        let media = MediaMetadata {
+            intro: Some(Timestamps {
+                start: Some(17.05),
+                end: Some(118.101),
+            }),
+            recap: None,
+            outro: Some(Timestamps {
+                start: Some(1310.017),
+                end: Some(1399.997),
+            }),
+        };
+        let merged = merge_metadata(Some(segments), Some(media)).expect("merged metadata");
+        assert_eq!(merged.intro.as_ref().unwrap().start, Some(17.05));
+        assert_eq!(merged.outro.as_ref().unwrap().start, Some(1322.0));
+        assert_eq!(merged.outro.as_ref().unwrap().end, Some(1410.0));
+        assert!(merge_metadata(None, None).is_none());
     }
 }

@@ -168,6 +168,11 @@ SQLite databases, logs, downloaded media, or generated artwork.
   /api/music/weekly-import` + `POST /api/music/weekly-import/run`. Tests:
   `cargo test -p jmedia-server weekly_import --lib --locked` and
   `cargo test -p jmedia-db weekly_import_repo --lib --locked`.
+- 2026-12-25: IntroDB merges `/segments` + `/media` so missing intro/recap/outro
+  from one source is filled by the other; the metadata worker skips recap-only
+  gaps and recently-attempted rows. Next/previous episode queries include
+  folder-grouped episodes. Subtitles persist preferred language/per-video
+  choices via the authenticated session.
 - 2026-12-25: Video library optimizer (workspace 2.2.0) lives in
   `video_optimizer.rs` / `video_optimizer_api.rs` with migration
   `0020_video_optimization.sql` + `video_optimization_repo.rs`; classic UI is

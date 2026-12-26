@@ -72,7 +72,10 @@
             };
             showMarker('.progress-recap-marker', p.markers.recapStart, p.markers.recapEnd);
             showMarker('.progress-intro-marker', p.markers.introStart, p.markers.introEnd);
-            showMarker('.progress-outro-marker', p.markers.outroStart, dur);
+            const outroBandEnd = p.markers.outroEnd > 0
+                ? Math.min(p.markers.outroEnd, dur)
+                : dur;
+            showMarker('.progress-outro-marker', p.markers.outroStart, outroBandEnd);
         }
 
         checkMarkers() {
@@ -87,7 +90,10 @@
             };
             show('skipIntroBtn', t >= p.markers.introStart && t < p.markers.introEnd);
             show('skipRecapBtn', t >= p.markers.recapStart && t < p.markers.recapEnd);
-            show('skipOutroBtn', t >= p.markers.outroStart && p.markers.outroStart > 0);
+            const outroStart = p.markers.outroStart || 0;
+            const outroEnd = p.markers.outroEnd || 0;
+            const inOutroCredits = outroStart > 0 && t >= outroStart && (outroEnd <= 0 || t < outroEnd);
+            show('skipOutroBtn', inOutroCredits);
         }
 
         updatePageTitle() {

@@ -489,15 +489,26 @@ impl MetadataEnrichmentWorker {
     }
 
     async fn process_missing_intro_outro(&self, state: &AppState) -> Result<usize, String> {
+        let batch_size = self.config.batch_size.max(0) as usize;
+        if batch_size == 0 {
+            return Ok(0);
+        }
+        // Skip over recently-attempted/no-data rows without starving later episodes.
+        let fetch_limit = (batch_size.saturating_mul(50)).max(150) as i64;
         let mut candidates =
-            video_repo::list_episodes_missing_intro_outro(&state.video_db, self.config.batch_size)
+            video_repo::list_episodes_missing_intro_outro(&state.video_db, fetch_limit)
                 .await
                 .map_err(|e| e.to_string())?;
         let mut count = 0usize;
+        let mut attempted = 0usize;
         for video in &mut candidates {
+            if attempted >= batch_size {
+                break;
+            }
             if video_metadata::is_intro_data_no_data_cached(Some(video.id)) {
                 continue;
             }
+            attempted += 1;
             info!(
                 "Fetching intro/outro for '{}' S{}E{} (id={})",
                 display_opt_str(video.series_title.as_deref()),
