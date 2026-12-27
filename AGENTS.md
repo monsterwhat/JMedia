@@ -93,6 +93,15 @@ SQLite databases, logs, downloaded media, or generated artwork.
 
 ## Notes
 
+- 2026-12-26: Conversation progress falls back to FFmpeg `frame=` count when
+  `time=` is `N/A` (MKV with copied subs/attachments); Hi10P H.264 has no
+  hardware decoder on QSV/VAAPI/NVDEC, so video conversion keeps hardware
+  encoding with software decoding (`-init_hw_device` + `hwupload` filters)
+  before falling back to software encoding. Recap-only gaps are backfilled by
+  a slow worker phase (one lookup per 5 min, weekly TTL per episode), recap
+  bands render for 0:00 starts, and the video edit form accepts recap
+  start/end.
+
 - 2026-12-19: `zip` must stay >=9.0.5 (fixes RUSTSEC-2026-0367/0368/0369/0429/
   0545/0548). `cargo audit` baseline is 0 vulnerabilities and 2 allowed
   unmaintained warnings (chrono, paste).

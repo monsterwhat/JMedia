@@ -5014,6 +5014,25 @@ pub async fn list_episodes_missing_intro_outro(
         .await
 }
 
+/// Slow recap backfill query: active episodes that already have complete
+/// intro/outro markers but no recap markers yet. Processed at a low rate by
+/// the metadata enrichment worker so recap-less shows do not starve the main
+/// intro/outro backfill.
+pub async fn list_episodes_missing_recap(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<VideoRow>, sqlx::Error> {
+    let tail = "WHERE is_active = 1 AND type = 'episode' \
+         AND intro_start IS NOT NULL AND intro_end IS NOT NULL \
+         AND outro_start IS NOT NULL AND outro_end IS NOT NULL \
+         AND (recap_start IS NULL OR recap_end IS NULL) \
+         ORDER BY id LIMIT ?1";
+    sqlx::query_as::<_, VideoRow>(sqlx::AssertSqlSafe(select_video_sql(tail)))
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
 /// `MetadataEnrichmentWorker.processMissingImages` query: active videos that
 /// have a tmdbId but are still missing poster/backdrop/logo/hero (or still for
 /// episodes).
@@ -5140,5 +5159,35 @@ mod tests {
             .await
             .expect("candidates");
         assert_eq!(rows.iter().map(|v| v.id).collect::<Vec<_>>(), vec![12]);
+    }
+
+    #[tokio::test]
+    async fn missing_recap_query_only_returns_complete_intro_outro_episodes() {
+        let pool = memory_pool().await;
+        insert_episode(&pool, 10, "Show", 1, 1, None).await;
+        insert_episode(&pool, 11, "Show", 1, 2, None).await;
+        insert_episode(&pool, 12, "Show", 1, 3, None).await;
+        sqlx::query(
+            "UPDATE video SET intro_start = 10, intro_end = 40, outro_start = 1300, \
+             outro_end = 1400 WHERE id IN (10, 11, 12)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed markers");
+        // 10 has a complete recap; 11 has intro/outro but no recap; 12 is
+        // missing outro and belongs to the main backfill instead.
+        sqlx::query("UPDATE video SET recap_start = 0, recap_end = 55 WHERE id = 10")
+            .execute(&pool)
+            .await
+            .expect("seed recap");
+        sqlx::query("UPDATE video SET outro_start = NULL, outro_end = NULL WHERE id = 12")
+            .execute(&pool)
+            .await
+            .expect("break outro");
+
+        let rows = list_episodes_missing_recap(&pool, 10)
+            .await
+            .expect("candidates");
+        assert_eq!(rows.iter().map(|v| v.id).collect::<Vec<_>>(), vec![11]);
     }
 }

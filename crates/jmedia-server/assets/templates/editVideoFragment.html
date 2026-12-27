@@ -108,11 +108,11 @@
         </div>
     </div>
 
-    <!-- Intro / Outro Timestamps (collapsible) -->
+    <!-- Intro / Outro / Recap Timestamps (collapsible) -->
     <div class="mt-4" style="border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; overflow: hidden;">
         <div class="p-3" style="background: rgba(255,255,255,0.03); cursor: pointer;" 
              onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none'">
-            <span class="has-text-grey-light"><i class="pi pi-clock mr-2"></i>Intro / Outro Timestamps</span>
+            <span class="has-text-grey-light"><i class="pi pi-clock mr-2"></i>Intro / Outro / Recap Timestamps</span>
             <span class="tag is-small is-dark is-pulled-right">Click to expand</span>
         </div>
         <div style="display: none; padding: 12px;">
@@ -146,6 +146,22 @@
                         <label class="label is-small">Outro End (sec)</label>
                         <div class="control">
                             <input class="input" type="number" step="0.1" name="outroEnd" value="{video.outroEnd ?: ''}" placeholder="e.g. 2220.0">
+                        </div>
+                    </div>
+                </div>
+                <div class="column is-6">
+                    <div class="field">
+                        <label class="label is-small">Recap Start (sec)</label>
+                        <div class="control">
+                            <input class="input" type="number" step="0.1" name="recapStart" value="{video.recapStart != null ? video.recapStart : ''}" placeholder="e.g. 0.0">
+                        </div>
+                    </div>
+                </div>
+                <div class="column is-6">
+                    <div class="field">
+                        <label class="label is-small">Recap End (sec)</label>
+                        <div class="control">
+                            <input class="input" type="number" step="0.1" name="recapEnd" value="{video.recapEnd != null ? video.recapEnd : ''}" placeholder="e.g. 55.0">
                         </div>
                     </div>
                 </div>

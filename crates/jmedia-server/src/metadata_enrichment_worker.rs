@@ -7,7 +7,10 @@
 //!      full metadata enrichment,
 //!   2. active episodes missing intro/outro/recap timestamps -> IntroDB,
 //!   4. active videos with a tmdbId but missing images -> re-enrich images,
-//!   3. failed enrichments whose cooldown elapsed (only when 1/2/4 found nothing).
+//!   3. failed enrichments whose cooldown elapsed (only when 1/2/4 found nothing),
+//!   5. slow recap-only backfill for episodes that already have intro/outro
+//!      (one episode per interval, each episode at most once per week so
+//!      recap-less shows do not hammer IntroDB).
 //!
 //! The in-memory `failed_enrichments` and `last_enrich_attempt` maps throttle
 //! retries so a permanently missing field does not re-query providers on every
@@ -33,6 +36,10 @@ pub const DEFAULT_RETRY_COOLDOWN_MINUTES: i64 = 30;
 /// `lastEnrichAttempt` entries older than the cooldown are dropped once the map
 /// grows beyond this size (Java hard-coded `20000`).
 pub const ATTEMPT_MAP_BOUND: usize = 20_000;
+/// Minimum time between two slow recap-only backfill lookups.
+pub const RECAP_BACKFILL_INTERVAL_MS: i64 = 5 * 60 * 1000;
+/// An episode is revisited by the recap-only backfill at most once per week.
+pub const RECAP_BACKFILL_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 pub const ENV_INTERVAL: &str = "JMEDIA_METADATA_ENRICHMENT_INTERVAL";
 pub const ENV_BATCH_SIZE: &str = "JMEDIA_METADATA_ENRICHMENT_BATCH_SIZE";
@@ -209,6 +216,28 @@ pub fn select_retry_ids(
     ids
 }
 
+/// True when the recap-only backfill is allowed to run again.
+pub fn recap_backfill_due(now_ms: i64, last_run_ms: i64, interval_ms: i64) -> bool {
+    last_run_ms <= 0 || now_ms.saturating_sub(last_run_ms) >= interval_ms
+}
+
+/// First recap-backfill candidate not attempted within `ttl_ms`.
+pub fn select_recap_backfill_candidate(
+    candidates: &[video_repo::VideoRow],
+    attempted: &HashMap<i64, i64>,
+    now_ms: i64,
+    ttl_ms: i64,
+) -> Option<video_repo::VideoRow> {
+    candidates
+        .iter()
+        .find(|video| {
+            !attempted
+                .get(&video.id)
+                .is_some_and(|attempted_at| is_recent_attempt(now_ms, *attempted_at, ttl_ms))
+        })
+        .cloned()
+}
+
 /// Bound `lastEnrichAttempt`: once it exceeds `max_entries`, drop entries older
 /// than the cooldown cutoff (Java: `value < now - retryCooldownMs`).
 pub fn prune_last_attempts(
@@ -243,6 +272,10 @@ pub struct MetadataEnrichmentWorker {
     failed_enrichments: Mutex<HashMap<i64, i64>>,
     /// videoId -> last actual attempt timestamp (epoch millis).
     last_enrich_attempt: Mutex<HashMap<i64, i64>>,
+    /// videoId -> last recap-only backfill attempt timestamp (epoch millis).
+    recap_backfill_attempts: Mutex<HashMap<i64, i64>>,
+    /// Epoch millis of the last recap-only backfill lookup.
+    last_recap_backfill_ms: Mutex<i64>,
 }
 
 impl Default for MetadataEnrichmentWorker {
@@ -273,6 +306,8 @@ impl MetadataEnrichmentWorker {
             running: AtomicBool::new(false),
             failed_enrichments: Mutex::new(HashMap::new()),
             last_enrich_attempt: Mutex::new(HashMap::new()),
+            recap_backfill_attempts: Mutex::new(HashMap::new()),
+            last_recap_backfill_ms: Mutex::new(0),
         }
     }
 
@@ -434,14 +469,27 @@ impl MetadataEnrichmentWorker {
         };
         total += phase3;
 
+        // Phase 5: Slow recap-only backfill. Internally throttled to one
+        // episode per RECAP_BACKFILL_INTERVAL_MS, so it runs alongside the
+        // high-priority phases without competing with them.
+        let phase5 = match self.process_missing_recap(state).await {
+            Ok(count) => count,
+            Err(e) => {
+                error!("Error querying for episodes missing recap: {}", e);
+                0
+            }
+        };
+        total += phase5;
+
         if total > 0 {
             debug!(
-                "MetadataEnrichmentWorker tick complete: {} enriched ({} IDs, {} intro/outro, {} retries, {} images, {} pending failures)",
+                "MetadataEnrichmentWorker tick complete: {} enriched ({} IDs, {} intro/outro, {} retries, {} images, {} recap, {} pending failures)",
                 total,
                 phase1,
                 phase2,
                 phase3,
                 phase4,
+                phase5,
                 self.pending_failure_count()
             );
         }
@@ -529,6 +577,98 @@ impl MetadataEnrichmentWorker {
             }
         }
         Ok(count)
+    }
+
+    /// Slow, low-priority recap-only backfill for episodes that already have
+    /// intro/outro markers. Runs one lookup per interval and revisits each
+    /// episode at most once per `RECAP_BACKFILL_TTL_MS`, so shows without
+    /// recaps do not cause repeated IntroDB traffic.
+    async fn process_missing_recap(&self, state: &AppState) -> Result<usize, String> {
+        let now = now_ms();
+        {
+            let mut last = self
+                .last_recap_backfill_ms
+                .lock()
+                .unwrap_or_else(|poisoned| {
+                    warn!(
+                        "MetadataEnrichmentWorker: recap backfill clock mutex poisoned; recovering"
+                    );
+                    poisoned.into_inner()
+                });
+            if !recap_backfill_due(now, *last, RECAP_BACKFILL_INTERVAL_MS) {
+                return Ok(0);
+            }
+            *last = now;
+        }
+        let candidates = video_repo::list_episodes_missing_recap(&state.video_db, 500)
+            .await
+            .map_err(|e| e.to_string())?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let video = {
+            let mut attempted = self
+                .recap_backfill_attempts
+                .lock()
+                .unwrap_or_else(|poisoned| {
+                    warn!("MetadataEnrichmentWorker: recap attempt map mutex poisoned; recovering");
+                    poisoned.into_inner()
+                });
+            if attempted.len() > ATTEMPT_MAP_BOUND {
+                let pruned = prune_last_attempts(
+                    &mut attempted,
+                    now,
+                    RECAP_BACKFILL_TTL_MS,
+                    ATTEMPT_MAP_BOUND,
+                );
+                if pruned > 0 {
+                    debug!(
+                        "MetadataEnrichmentWorker: pruned {} stale recap backfill entries",
+                        pruned
+                    );
+                }
+            }
+            let selected = select_recap_backfill_candidate(
+                &candidates,
+                &attempted,
+                now,
+                RECAP_BACKFILL_TTL_MS,
+            );
+            if let Some(video) = &selected {
+                attempted.insert(video.id, now);
+            }
+            selected
+        };
+        let Some(mut video) = video else {
+            debug!("MetadataEnrichmentWorker: recap backfill has no unattempted episodes");
+            return Ok(0);
+        };
+        if video_metadata::is_intro_data_no_data_cached(Some(video.id)) {
+            debug!(
+                "MetadataEnrichmentWorker: recap backfill for video {} skipped (recently checked)",
+                video.id
+            );
+            return Ok(0);
+        }
+        debug!(
+            "MetadataEnrichmentWorker: recap backfill looking up '{}' S{}E{} (id={})",
+            display_opt_str(video.series_title.as_deref()),
+            display_opt_i64(video.season_number),
+            display_opt_i64(video.episode_number),
+            video.id
+        );
+        match video_metadata::enrich_video_with_intro_data(state, &mut video).await {
+            Ok(()) => Ok(1),
+            Err(e) => {
+                warn!(
+                    "MetadataEnrichmentWorker: recap backfill failed for '{}' (id={}): {}",
+                    display_opt_str(video.title.as_deref()),
+                    video.id,
+                    e
+                );
+                Ok(0)
+            }
+        }
     }
 
     async fn process_failed_retries(&self, state: &AppState) -> usize {
@@ -700,6 +840,36 @@ mod tests {
         assert!(!map.contains_key(&1));
         assert!(map.contains_key(&2));
         assert!(map.contains_key(&3));
+    }
+
+    #[test]
+    fn recap_backfill_is_throttled_and_skips_recent_attempts() {
+        let interval = RECAP_BACKFILL_INTERVAL_MS;
+        assert!(recap_backfill_due(1_000, 0, interval));
+        assert!(!recap_backfill_due(1_000, 1_000, interval));
+        assert!(!recap_backfill_due(999 + interval - 1, 999, interval));
+        assert!(recap_backfill_due(999 + interval, 999, interval));
+
+        let candidate = |id: i64| video_repo::VideoRow {
+            id,
+            ..video_repo::VideoRow::default()
+        };
+        let candidates = vec![candidate(10), candidate(11), candidate(12)];
+        let now = 100_000_000i64;
+        let attempted = HashMap::from([
+            (10, now - 1_000),                 // recently attempted
+            (11, now - RECAP_BACKFILL_TTL_MS), // ttl elapsed
+        ]);
+        let picked =
+            select_recap_backfill_candidate(&candidates, &attempted, now, RECAP_BACKFILL_TTL_MS)
+                .expect("candidate");
+        assert_eq!(picked.id, 11);
+
+        let all_recent = HashMap::from([(10, now), (11, now), (12, now)]);
+        assert!(
+            select_recap_backfill_candidate(&candidates, &all_recent, now, RECAP_BACKFILL_TTL_MS)
+                .is_none()
+        );
     }
 
     #[test]

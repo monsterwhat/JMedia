@@ -154,12 +154,15 @@ The static UI, templates, and `run_parakeet.py` live in
   clients enrich titles, ratings, descriptions, genres, cast, artwork,
   thumbnails, and storyboards. IntroDB merges `/segments` and `/media` results
   so an intro/outro missing from one source is filled from the other, and the
-  enrichment worker skips recap-only gaps instead of blocking the intro/outro
-  queue, and transient source failures are retried instead of being cached as
-  no-data. Providers are toggleable and cached; artwork downloads use content
-  validation and atomic file updates. Player auto-skip limits the outro band
-  and skip action to the credits region, preserving any post-credits tail,
-  with a one-second grace delay before automatic intro/outro transitions.
+  enrichment worker fills recap-only gaps at a low rate (at most one episode
+  per interval, each episode revisited at most weekly) instead of blocking the
+  intro/outro queue, and transient source failures are retried instead of being
+  cached as no-data. Recap markers starting at 0:00 draw their progress band
+  and can be edited alongside intro/outro in the video edit form. Providers are toggleable
+  and cached; artwork downloads use content validation and atomic file updates.
+  Player auto-skip limits the outro band and skip action to the credits region,
+  preserving any post-credits tail, with a one-second grace delay before
+  automatic intro/outro transitions.
 - **Conversion progress:** FFmpeg container progress uses `time=` when
   available and falls back to encoded-frame progress (using probed source
   frame rate) for Matroska outputs where copied subtitle/attachment streams

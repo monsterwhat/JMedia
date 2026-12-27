@@ -893,6 +893,14 @@ pub async fn update_video(
         Ok(v) => v,
         Err(()) => return StatusCode::NOT_FOUND.into_response(),
     };
+    let recap_start = match parse_opt_f64(&form, "recapStart") {
+        Ok(v) => v,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let recap_end = match parse_opt_f64(&form, "recapEnd") {
+        Ok(v) => v,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
 
     // updateMetadata
     let result: Result<(), sqlx::Error> = async {
@@ -956,12 +964,14 @@ pub async fn update_video(
             );
         }
 
-        // Optional TMDb ID and intro/outro timestamps block.
+        // Optional TMDb ID and intro/outro/recap timestamps block.
         if (tmdb_id.is_some()
             || intro_start.is_some()
             || intro_end.is_some()
             || outro_start.is_some()
-            || outro_end.is_some())
+            || outro_end.is_some()
+            || recap_start.is_some()
+            || recap_end.is_some())
             && let Some(mut video) = video_repo::find_video(pool, id).await?
         {
             if let Some(tm) = &tmdb_id
@@ -980,6 +990,12 @@ pub async fn update_video(
             }
             if let Some(v) = outro_end {
                 video.outro_end = Some(v);
+            }
+            if let Some(v) = recap_start {
+                video.recap_start = Some(v);
+            }
+            if let Some(v) = recap_end {
+                video.recap_end = Some(v);
             }
             video.date_modified = Some(now_rfc3339());
             video_repo::update_video(pool, &video).await?;

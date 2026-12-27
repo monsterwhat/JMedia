@@ -57,10 +57,14 @@
                 dur = p.video.duration;
             }
             if (!dur || dur === Infinity) return;
-            const showMarker = (m, start, end) => {
+            const showMarker = (m, start, end, allowZeroStart) => {
                 const el = p.container.querySelector(m);
                 if (!el) return;
-                if (start > 0 && end > 0) {
+                // Recap/intro segments can legitimately start at 0:00 (no lead-in)
+                // as long as the band has a positive length; the outro still needs
+                // a real start because an unset outroEnd falls back to the media end.
+                const validStart = allowZeroStart ? start >= 0 : start > 0;
+                if (validStart && end > start) {
                     el.style.left = (start / dur * 100) + '%';
                     el.style.width = ((end - start) / dur * 100) + '%';
                     el.style.display = 'block';
@@ -70,12 +74,12 @@
                     el.style.display = 'none';
                 }
             };
-            showMarker('.progress-recap-marker', p.markers.recapStart, p.markers.recapEnd);
-            showMarker('.progress-intro-marker', p.markers.introStart, p.markers.introEnd);
+            showMarker('.progress-recap-marker', p.markers.recapStart, p.markers.recapEnd, true);
+            showMarker('.progress-intro-marker', p.markers.introStart, p.markers.introEnd, true);
             const outroBandEnd = p.markers.outroEnd > 0
                 ? Math.min(p.markers.outroEnd, dur)
                 : dur;
-            showMarker('.progress-outro-marker', p.markers.outroStart, outroBandEnd);
+            showMarker('.progress-outro-marker', p.markers.outroStart, outroBandEnd, false);
         }
 
         checkMarkers() {
