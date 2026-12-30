@@ -337,7 +337,7 @@ async fn check_for_updates(state: &AppState) -> Value {
                 false,
                 &format!("Error checking for updates: {e}"),
                 None,
-                None,
+                Some(VERSION),
             );
         }
     };
@@ -351,19 +351,29 @@ async fn check_for_updates(state: &AppState) -> Value {
                 false,
                 &format!("Error checking for updates: {e}"),
                 None,
-                None,
+                Some(VERSION),
             );
         }
     }
 
     let Some(releases) = fetch_releases().await else {
-        return update_info(false, "Unable to fetch release information", None, None);
+        return update_info(
+            false,
+            "Unable to fetch release information",
+            None,
+            Some(VERSION),
+        );
     };
     if releases.is_empty() {
-        return update_info(false, "Unable to fetch release information", None, None);
+        return update_info(
+            false,
+            "Unable to fetch release information",
+            None,
+            Some(VERSION),
+        );
     }
     let Some(latest_release) = find_latest_semantic_release(&releases) else {
-        return update_info(false, "No stable releases found", None, None);
+        return update_info(false, "No stable releases found", None, Some(VERSION));
     };
     let latest_version = latest_release
         .get("tagName")

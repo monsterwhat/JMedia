@@ -1025,7 +1025,7 @@ html, body {
 .cinema-modal-content {
   position: relative;
   z-index: 10;
-  padding: 1.5rem 1rem 2rem;
+  padding: 1.5rem 1rem 3rem;
   display: flex;
   flex-direction: column;
   gap: 2rem;
@@ -2712,7 +2712,9 @@ body.cinema-mode .persistent-music-player {
 
 .cinema-more-like-section {
   margin-top: 1.5rem;
-  padding: 0 0.5rem;
+  /* Leave room below the last row so the rating/year meta is not clipped by
+     the modal scroll edge at the bottom of the details view. */
+  padding: 0 0.5rem 1rem;
   position: relative;
 }
 
@@ -3193,3 +3195,129 @@ body.cinema-mode .persistent-music-player {
    SPA can re-inject the video view without wiping it. */
 #not-in-library-page{position:fixed;inset:0;z-index:9000;overflow-y:auto;background:#0b0b0f;padding:3.5rem 1.5rem 5rem;}
 
+
+
+/* ============================================================
+   Cinema settings dialog: dark glass polish for the embedded
+   settings view (Library / Import / Playlists / Users / Activity /
+   Xtream / AI Subtitles / Weekly Import / Sync / System).
+   #settings-modal carries data-theme="dark" so Bulma picks its dark
+   form/table palette; these rules cover the remaining light-only
+   text colours and give cards the translucent glass surface used by
+   the episode/subtitle side panels.
+   ============================================================ */
+#settings-modal .label {
+  color: #f2f3f5 !important;
+}
+
+#settings-modal .help,
+#settings-modal .help-text {
+  color: rgba(255, 255, 255, 0.58) !important;
+}
+
+#settings-modal #cinemaSettingsContent h1,
+#settings-modal #cinemaSettingsContent h2,
+#settings-modal #cinemaSettingsContent h3,
+#settings-modal #cinemaSettingsContent h4,
+#settings-modal #cinemaSettingsContent h5,
+#settings-modal #cinemaSettingsContent h6,
+#settings-modal #cinemaSettingsContent .title {
+  color: #f5f5f5 !important;
+}
+
+#settings-modal #cinemaSettingsContent .glass-box {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+#settings-modal #cinemaSettingsContent .box {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  color: #f5f5f5 !important;
+}
+
+#settings-modal #cinemaSettingsContent .input,
+#settings-modal #cinemaSettingsContent .textarea,
+#settings-modal #cinemaSettingsContent select,
+#settings-modal #cinemaSettingsContent .select select {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #fff !important;
+  border-radius: 10px;
+}
+
+#settings-modal #cinemaSettingsContent .input::placeholder,
+#settings-modal #cinemaSettingsContent .textarea::placeholder {
+  color: rgba(255, 255, 255, 0.35) !important;
+}
+
+#settings-modal #cinemaSettingsContent .select select option {
+  background: #1a1a1e !important;
+  color: #fff !important;
+}
+
+#settings-modal #cinemaSettingsContent .table {
+  background-color: transparent !important;
+  color: #f5f5f5 !important;
+}
+
+#settings-modal #cinemaSettingsContent .table th {
+  color: #f5f5f5 !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background-color: transparent !important;
+}
+
+#settings-modal #cinemaSettingsContent .table td {
+  color: rgba(255, 255, 255, 0.86) !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+#settings-modal #cinemaSettingsContent .table tr:hover td,
+#settings-modal #cinemaSettingsContent .table.is-hoverable tbody tr:not(.is-selected):hover td {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+}
+
+#settings-modal #cinemaSettingsContent hr {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+#settings-modal #cinemaSettingsContent .button.is-light,
+#settings-modal #cinemaSettingsContent .button.is-white {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #f5f5f5 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+#settings-modal #cinemaSettingsContent .button.is-light:hover,
+#settings-modal #cinemaSettingsContent .button.is-white:hover {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Selection pill groups (e.g. Xtream Movies/Series addons, pagination):
+   keep unselected buttons on the glass surface so the active segment reads
+   as the selected state instead of a bright block. */
+#settings-modal #cinemaSettingsContent .buttons.has-addons .button:not(.is-selected):not(.is-info):not(.is-success):not(.is-warning):not(.is-danger):not(.is-primary):not(.is-link) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: rgba(255, 255, 255, 0.8) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+#settings-modal #cinemaSettingsContent .has-text-grey,
+#settings-modal #cinemaSettingsContent .has-text-grey-light,
+#settings-modal #cinemaSettingsContent .has-text-grey-dark {
+  color: rgba(255, 255, 255, 0.6) !important;
+}
+
+#settings-modal #cinemaSettingsContent .has-text-dark,
+#settings-modal #cinemaSettingsContent .has-text-black {
+  color: #f5f5f5 !important;
+}
+
+#settings-modal #cinemaSettingsContent .notification.is-light {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #f5f5f5 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}

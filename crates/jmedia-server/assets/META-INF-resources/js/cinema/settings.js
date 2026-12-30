@@ -9,6 +9,10 @@ function openSettingsModal() {
   // move while the settings view is open.
   document.documentElement.classList.add('cinema-settings-open');
   document.body.classList.add('cinema-settings-open');
+  // Always open on the first tab (Playback) with its panel visible; the
+  // embedded settings fragment only gets an active tab after a click, which
+  // left the modal blank on first open.
+  switchSettingsTab('playback');
   loadSettings();
   // The full Settings page is loaded on demand, exactly like the music
   // player's settings dialog, so the video dialog exposes every section
@@ -256,11 +260,14 @@ async function loadSettings() {
   }
 
   try {
-    const verData = await fetchJSON('/api/update/latest');
+    // /api/update/version always reports the built version; /api/update/latest
+    // depends on the GitHub release lookup and can return currentVersion: null
+    // when offline or when no stable release is found.
+    const verData = (await fetchJSON('/api/update/version'))
+      || (await fetchJSON('/api/update/latest'));
+    const version = verData && (verData.currentVersion || verData.version);
     const verEl = document.getElementById('cinema-version');
-    if (verEl) {
-      verEl.textContent = verData?.version || 'unknown';
-    }
+    if (verEl) verEl.textContent = version ? ('v' + version) : 'unknown';
   } catch (e) {
     const verEl = document.getElementById('cinema-version');
     if (verEl) verEl.textContent = 'unknown';
@@ -319,4 +326,3 @@ function createProfile() {
   })
   .catch(e => console.error('Error creating profile:', e));
 }
-

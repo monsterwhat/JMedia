@@ -985,8 +985,91 @@ async fn load_clients(state: &AppState, profile_names: &HashMap<i64, String>) ->
     clients
 }
 
+#[cfg(windows)]
+mod win_system_metrics {
+    use super::CPU_SAMPLE;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetSystemTimes};
+
+    /// `[MemTotalKb, MemAvailableKb]` from `GlobalMemoryStatusEx`.
+    pub(super) fn meminfo_kb() -> Option<(i64, i64)> {
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok == 0 || status.ullTotalPhys == 0 {
+            return None;
+        }
+        Some((
+            (status.ullTotalPhys / 1024) as i64,
+            (status.ullAvailPhys / 1024) as i64,
+        ))
+    }
+
+    /// Resident set size of this process in MB (`WorkingSetSize`).
+    pub(super) fn process_rss_mb() -> Option<i64> {
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let process = unsafe { GetCurrentProcess() };
+        let ok = unsafe { GetProcessMemoryInfo(process, &mut counters, counters.cb) };
+        if ok == 0 {
+            return None;
+        }
+        Some((counters.WorkingSetSize / (1024 * 1024)) as i64)
+    }
+
+    fn filetime_to_u64(value: &FILETIME) -> u64 {
+        ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
+    }
+
+    /// System CPU load percentage from `GetSystemTimes` deltas (first call uses
+    /// the since-boot average). Kernel time includes idle time, matching the
+    /// Linux `busy = total - idle` calculation.
+    pub(super) fn cpu_load_pct() -> Option<f64> {
+        let mut idle = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut kernel = idle;
+        let mut user = idle;
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        if ok == 0 {
+            return None;
+        }
+        let idle_ticks = filetime_to_u64(&idle);
+        let total_ticks = filetime_to_u64(&kernel).saturating_add(filetime_to_u64(&user));
+        let sample_lock = CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+        let previous = {
+            let mut guard = sample_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = *guard;
+            *guard = Some((total_ticks, idle_ticks));
+            prev
+        };
+        let (total_delta, idle_delta) = match previous {
+            Some((prev_total, prev_idle))
+                if total_ticks >= prev_total && idle_ticks >= prev_idle =>
+            {
+                (total_ticks - prev_total, idle_ticks - prev_idle)
+            }
+            _ => (total_ticks, idle_ticks),
+        };
+        if total_delta == 0 {
+            return Some(0.0);
+        }
+        let busy = total_delta.saturating_sub(idle_delta.min(total_delta));
+        let pct = busy as f64 * 100.0 / total_delta as f64;
+        Some((pct * 10.0).round() / 10.0)
+    }
+}
+
 /// `[MemTotalKb, MemAvailableKb]` from `/proc/meminfo`, or `None` off Linux
-/// (matches `SystemInfoService.readMemInfoKb`).
+/// (matches `SystemInfoService.readMemInfoKb`). On Windows this reads
+/// `GlobalMemoryStatusEx` instead.
+#[cfg(not(windows))]
 async fn read_meminfo_kb() -> Option<(i64, i64)> {
     let content = tokio::fs::read_to_string("/proc/meminfo").await.ok()?;
     let mut total: Option<i64> = None;
@@ -1013,7 +1096,14 @@ async fn read_meminfo_kb() -> Option<(i64, i64)> {
     None
 }
 
-/// Resident set size of this process in MB from `/proc/self/status`.
+#[cfg(windows)]
+async fn read_meminfo_kb() -> Option<(i64, i64)> {
+    win_system_metrics::meminfo_kb()
+}
+
+/// Resident set size of this process in MB from `/proc/self/status` (Linux) or
+/// `GetProcessMemoryInfo` (Windows).
+#[cfg(not(windows))]
 async fn read_process_rss_mb() -> Option<i64> {
     let content = tokio::fs::read_to_string("/proc/self/status").await.ok()?;
     for line in content.lines() {
@@ -1025,8 +1115,14 @@ async fn read_process_rss_mb() -> Option<i64> {
     None
 }
 
+#[cfg(windows)]
+async fn read_process_rss_mb() -> Option<i64> {
+    win_system_metrics::process_rss_mb()
+}
+
 /// System CPU load percentage from `/proc/stat` deltas (first call uses the
 /// since-boot average). Rounded to one decimal like Java's `getCpuLoad()`.
+#[cfg(not(windows))]
 async fn read_cpu_load_pct() -> Option<f64> {
     let content = tokio::fs::read_to_string("/proc/stat").await.ok()?;
     let first = content.lines().next()?;
@@ -1065,6 +1161,11 @@ async fn read_cpu_load_pct() -> Option<f64> {
     let busy = total_delta.saturating_sub(idle_delta.min(total_delta));
     let pct = busy as f64 * 100.0 / total_delta as f64;
     Some((pct * 10.0).round() / 10.0)
+}
+
+#[cfg(windows)]
+async fn read_cpu_load_pct() -> Option<f64> {
+    win_system_metrics::cpu_load_pct()
 }
 
 async fn system_snapshot(state: &AppState) -> Value {

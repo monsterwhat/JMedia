@@ -9,6 +9,27 @@
   flex-direction: column;
   position: relative;
   z-index: 1;
+  /* The three tab bodies share the remaining panel height. Without a scroll
+     container here the Local/Upload/AI content was clipped by the sidebar's
+     overflow:hidden and could not be scrolled on shorter viewports. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+}
+.subtitle-search-body::-webkit-scrollbar {
+  width: 4px;
+}
+.subtitle-search-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+/* The local results list sits inside the scrolling body, so it keeps its
+   natural height instead of becoming a second nested scroll area. */
+.subtitle-search-body .episode-sidebar-list {
+  flex: 0 0 auto;
+  overflow-y: visible;
 }
 
 /* The reused .episode-sidebar-seasons row has flex:1 for the season pills
@@ -16,6 +37,14 @@
    height so the list below fills the rest. */
 #subtitle-search-tabs {
   flex: 0 0 auto;
+}
+
+/* Track list sizes to its rows instead of eating half the panel: with no or
+   few subtitle tracks the Local/Upload/AI area starts right below them, and
+   only long lists grow up to a cap and scroll. */
+#subtitle-search-sidebar #subtitleSidebarTracks {
+  flex: 0 1 auto;
+  max-height: 45%;
 }
 
 .subtitle-search-form {
@@ -94,6 +123,24 @@
 }
 
 /* AI Generation tab: amber generate button + centered cancel in progress row */
+#subtitle-search-ai-tab h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 16px 0;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.6);
+}
+#subtitle-search-ai-tab h4 i {
+  color: rgba(96, 165, 250, 0.85);
+  font-size: 0.85rem;
+}
+
 .subtitle-search-go.generate {
   background: rgba(255, 164, 27, 0.15);
   border-color: rgba(255, 164, 27, 0.4);

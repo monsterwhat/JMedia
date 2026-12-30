@@ -282,10 +282,6 @@ class SubtitleManager {
         this.currentVideoId = videoId;
         this.currentVideoTitle = videoTitle;
         
-        const pathEl = document.getElementById('subtitle-modal-path');
-        if (pathEl) {
-            pathEl.textContent = videoPath || '';
-        }
         const modal = document.getElementById('subtitleManagementModal');
         if (!modal) { console.warn('[SubtitleManager] subtitleManagementModal not found'); return; }
         modal.classList.add('is-active');
@@ -536,9 +532,11 @@ class SubtitleManager {
             preview.style.color = style.color;
             preview.style.backgroundColor = `rgba(0, 0, 0, ${style.bgOpacity})`;
             preview.style.lineHeight = style.lineHeight;
-            // The real overlay is anchored to the bottom edge; mirror that so the
-            // Bottom Distance slider has a visible effect in the preview.
-            preview.style.bottom = style.bottom + 'px';
+            // The sample is vertically centred in the preview box at the default
+            // 60px bottom distance; shifting by the slider delta keeps the Bottom
+            // Distance control visible without pushing the sample off-centre.
+            preview.style.top = '50%';
+            preview.style.transform = `translateY(calc(-50% + ${60 - style.bottom}px))`;
         }
 
         if (shouldApply) {
@@ -580,6 +578,7 @@ class SubtitleManager {
             window.reapplyAssSubtitleStyles();
         }
         if (window.showToast) window.showToast('Style saved!', 'success');
+        this.closeModal();
     }
 
     resetStyle() {

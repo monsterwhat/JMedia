@@ -1,10 +1,9 @@
 //! Host network throughput sampler (port of `Services/NetworkStatsService.java`).
 //!
-//! Samples `/proc/net/dev` every 5 seconds, summing only physical interfaces
-//! (`en*`, `eth*`, `wl*`, `ww*`) to avoid double counting bridges, veth,
-//! WireGuard and loopback. On platforms without `/proc/net/dev` (e.g. Windows)
-//! the read fails and the snapshot stays at its unprimed null shape, matching
-//! Java's behaviour on non-Linux hosts.
+//! Samples `/proc/net/dev` on Linux and `GetIfTable2` on Windows every 5
+//! seconds, summing only physical interfaces (`en*`, `eth*`, `wl*`, `ww*` on
+//! Linux; up hardware non-loopback interfaces on Windows) to avoid double
+//! counting bridges, veth, WireGuard and loopback.
 //!
 //! Wired into `/api/admin/activity` via `activity_snapshot` calling
 //! [`snapshot`], and sampled by `scheduled_tasks::spawn_all`.
@@ -77,6 +76,70 @@ pub fn parse_proc_net_dev(content: &str) -> Option<(u64, u64)> {
     Some((rx_total, tx_total))
 }
 
+#[cfg(not(windows))]
+async fn read_interface_totals() -> Option<(u64, u64)> {
+    let content = match tokio::fs::read_to_string("/proc/net/dev").await {
+        Ok(content) => content,
+        Err(e) => {
+            debug!("Could not read /proc/net/dev: {}", e);
+            return None;
+        }
+    };
+    match parse_proc_net_dev(&content) {
+        Some(totals) => Some(totals),
+        None => {
+            debug!("Could not parse /proc/net/dev");
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn read_interface_totals() -> Option<(u64, u64)> {
+    match tokio::task::spawn_blocking(windows_network_totals).await {
+        Ok(totals) => totals,
+        Err(e) => {
+            warn!("NetworkStatsService: interface totals task failed: {}", e);
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_network_totals() -> Option<(u64, u64)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
+    };
+
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // ERROR_SUCCESS == 0
+    let status = unsafe { GetIfTable2(&mut table) };
+    if status != 0 || table.is_null() {
+        debug!("GetIfTable2 failed with status {}", status);
+        return None;
+    }
+    let mut rx_total: u64 = 0;
+    let mut tx_total: u64 = 0;
+    unsafe {
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        for row in rows {
+            // IfOperStatusUp == 1, IF_TYPE_SOFTWARE_LOOPBACK == 24,
+            // InterfaceAndOperStatusFlags.HardwareInterface is bit 0.
+            if row.OperStatus != 1 || row.Type == 24 {
+                continue;
+            }
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x01) == 0 {
+                continue;
+            }
+            rx_total = rx_total.saturating_add(row.InOctets);
+            tx_total = tx_total.saturating_add(row.OutOctets);
+        }
+        FreeMibTable(table as *const _);
+        Some((rx_total, tx_total))
+    }
+}
+
 pub struct NetworkStatsService {
     state: Mutex<NetworkState>,
 }
@@ -126,15 +189,8 @@ impl NetworkStatsService {
     }
 
     async fn sample(&self) {
-        let content = match tokio::fs::read_to_string("/proc/net/dev").await {
-            Ok(c) => c,
-            Err(e) => {
-                debug!("Could not read /proc/net/dev: {}", e);
-                return;
-            }
-        };
-        let Some((rx, tx)) = parse_proc_net_dev(&content) else {
-            debug!("Could not parse /proc/net/dev");
+        let Some((rx, tx)) = read_interface_totals().await else {
+            debug!("Network interface totals unavailable on this host");
             return;
         };
         self.apply_totals(rx, tx, now_ms());

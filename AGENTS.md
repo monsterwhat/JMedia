@@ -192,3 +192,24 @@ SQLite databases, logs, downloaded media, or generated artwork.
   `node --check` on the new JS. Server deploys require building on Linux
   (copy source bundle to the server, build with `$HOME/.cargo/bin` on PATH);
   the Windows release binary is not deployable.
+- 2026-12-30: Activity system stats now read Windows counters via
+  `windows-sys` (`GlobalMemoryStatusEx`, `GetSystemTimes`,
+  `GetProcessMemoryInfo`, `GetIfTable2`) so CPU, Host/App RAM and Bandwidth
+  populate on Windows; `installation::detect_status` reports tool versions
+  (`--version` probes) in the `*Message` fields and the Installation Manager
+  displays them. `update_api::check_for_updates` always returns
+  `currentVersion = VERSION` in failure branches; the cinema About panel reads
+  `/api/update/version`.
+- 2026-12-30: Weekly import "Download completed but no song was imported" was
+  masking yt-dlp failures; `execute_download_with_retry` now returns the last
+  `ERROR:` line from yt-dlp output instead of `Ok(empty)`. Root cause on prod
+  (2026-W53/W52): apt yt-dlp 2026.03.17 gets YouTube HTTP 403 and the cookies
+  file is stale; Linux update now installs `yt-dlp` with `pip --user` (then
+  `--break-system-packages` fallback).
+- 2026-12-30: The cinema `#settings-modal` and music `#dockSettingsModal` /
+  `#dockImportModal` carry `data-theme="dark"` so embedded settings/import
+  fragments stay dark glass regardless of page theme; labels need explicit
+  light colour because Bulma resolves `--bulma-label-color` at `:root`.
+  Subtitle sidebar scrolls inside `.subtitle-search-body` (no empty
+  `#subtitle-search-track-tabs` flex row); Subtitle Style preview uses
+  `top:50%` + translateY and closes from Save Settings.

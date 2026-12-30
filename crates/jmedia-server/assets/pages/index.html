@@ -535,7 +535,6 @@
                         <p class="modal-card-title mb-0">Subtitle Style</p>
                         <button class="delete" aria-label="close" onclick="subtitleManager.closeModal()"></button>
                     </div>
-                    <div id="subtitle-modal-path" class="has-text-grey-light is-size-7 mt-2" style="font-family: monospace; word-break: break-all; opacity: 0.7;"></div>
                 </header>
                 <section class="modal-card-body glass-modal-body">
                     
@@ -575,7 +574,7 @@
                                     <label class="label">Text Color</label>
                                     <div class="control is-flex">
                                         <input class="input" type="color" id="subStyleColor" value="#ffffff" style="width: 50px; padding: 0; height: 40px; border: none; cursor: pointer;" oninput="subtitleManager.updateStyle()">
-                                        <input class="input ml-2" type="text" id="subStyleColorHex" value="#ffffff" readonly style="background: transparent; border: none; color: white;">
+                                        <input class="input ml-2" type="text" id="subStyleColorHex" value="#ffffff" readonly style="background: transparent; border: none; color: var(--standard-text, #363636);">
                                     </div>
                                 </div>
                             </div>
@@ -614,8 +613,8 @@
                         </div>
                         
                         <!-- Preview Box -->
-                        <div class="subtitle-preview mt-4 p-5 has-text-centered" style="background: rgba(0,0,0,0.4); border-radius: 8px; position: relative; min-height: 220px; overflow: hidden;">
-                            <span id="subPreviewText" style="position: absolute; left: 50%; transform: translateX(-50%); bottom: 60px; padding: 4px 12px; border-radius: 4px;">The quick brown fox jumps over the lazy dog.</span>
+                        <div class="subtitle-preview mt-4 p-5 has-text-centered" style="position: relative; min-height: 220px; overflow: hidden;">
+                            <span id="subPreviewText" style="position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); margin: 0 auto; width: fit-content; max-width: 85%; padding: 0; border-radius: 0; text-align: center;">The quick brown fox jumps over the lazy dog.</span>
                         </div>
 
                         <div class="buttons is-centered mt-5">
@@ -623,13 +622,11 @@
                                 <i class="pi pi-save mr-2"></i> Save Settings
                             </button>
                             <button class="button is-ghost" onclick="subtitleManager.resetStyle()">Reset to Default</button>
+                            <button class="button is-ghost" onclick="subtitleManager.closeModal()">Cancel</button>
                         </div>
                     </div>
 
                     </section>
-                <footer class="modal-card-foot glass-modal-footer">
-                    <button class="button" onclick="subtitleManager.closeModal()">Close</button>
-                </footer>
             </div>
         </div>
 

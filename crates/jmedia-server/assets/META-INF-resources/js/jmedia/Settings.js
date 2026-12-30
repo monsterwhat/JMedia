@@ -781,7 +781,8 @@
                             btn.className = `button is-small is-rounded ${isInst ? 'is-danger' : 'is-success'}`;
                         }
                         if (stat) {
-                            stat.textContent = isInst ? 'Installed' : 'Not installed';
+                            const statusMsg = status[`${c}Message`];
+                            stat.textContent = isInst ? (statusMsg || 'Installed') : 'Not installed';
                             stat.className = `help ${isInst ? 'has-text-success' : 'has-text-danger'}`;
                         }
                         const ub = document.getElementById(`update${c.charAt(0).toUpperCase() + c.slice(1)}Btn`);
@@ -1095,7 +1096,16 @@
                         if (badge) { badge.textContent = 'Update available: ' + latest; badge.style.display = ''; badge.className = 'tag is-warning ml-2'; }
                         if (msg) { msg.textContent = info.message || ('Update available: ' + latest); msg.style.display = ''; msg.className = 'help is-size-7 has-text-warning mb-3'; }
                     } else if (info.message) {
-                        if (badge) { badge.textContent = 'Up to date'; badge.style.display = ''; badge.className = 'tag is-success is-light ml-2'; }
+                        const upToDate = info.message === 'You are using the latest version';
+                        if (badge) {
+                            if (upToDate) {
+                                badge.textContent = 'Up to date';
+                                badge.style.display = '';
+                                badge.className = 'tag is-success is-light ml-2';
+                            } else {
+                                badge.style.display = 'none';
+                            }
+                        }
                         if (msg) { msg.textContent = info.message; msg.style.display = ''; msg.className = 'help is-size-7 has-text-grey mb-3'; }
                     }
                 }
@@ -1122,9 +1132,18 @@
                         if (msg) { msg.textContent = info.message || ('Update available: ' + latest); msg.style.display = ''; msg.className = 'help is-size-7 has-text-warning mb-3'; }
                         if (window.showToast) window.showToast('Update available: ' + latest, 'info');
                     } else {
-                        if (badge) { badge.textContent = 'Up to date'; badge.style.display = ''; badge.className = 'tag is-success is-light ml-2'; }
+                        const upToDate = info.message === 'You are using the latest version';
+                        if (badge) {
+                            if (upToDate) {
+                                badge.textContent = 'Up to date';
+                                badge.style.display = '';
+                                badge.className = 'tag is-success is-light ml-2';
+                            } else {
+                                badge.style.display = 'none';
+                            }
+                        }
                         if (msg) { msg.textContent = info.message || 'You are using the latest version'; msg.style.display = ''; msg.className = 'help is-size-7 has-text-grey mb-3'; }
-                        if (window.showToast) window.showToast(info.message || 'You are using the latest version', 'success');
+                        if (window.showToast) window.showToast(info.message || 'You are using the latest version', upToDate ? 'success' : 'info');
                     }
                 } else {
                     if (window.showToast) window.showToast((json && json.error) || 'Failed to check for updates', 'error');

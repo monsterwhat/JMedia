@@ -2807,3 +2807,105 @@ body.music-page .music-drag-ghost {
     background: var(--mobile-surface);
     color: var(--mobile-text);
 }
+
+
+/* ============================================================
+   Music dock settings / import dialogs: same dark glass treatment
+   as the cinema settings dialog. These dialogs always sit on the
+   dark dock surface, so the embedded views/settings.html and
+   views/import.html fragments are pinned to dark controls.
+   ============================================================ */
+#dockSettingsModal .label,
+#dockImportModal .label {
+    color: #f2f3f5 !important;
+}
+
+#dockSettingsModal .help,
+#dockSettingsModal .help-text,
+#dockImportModal .help,
+#dockImportModal .help-text {
+    color: rgba(255, 255, 255, 0.58) !important;
+}
+
+#dockSettingsModal .glass-box,
+#dockImportModal .glass-box {
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-radius: 16px !important;
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+}
+
+#dockSettingsModal .box,
+#dockImportModal .box {
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    color: #f5f5f5 !important;
+}
+
+#dockSettingsModal .input,
+#dockSettingsModal .textarea,
+#dockSettingsModal select,
+#dockSettingsModal .select select,
+#dockImportModal .input,
+#dockImportModal .textarea,
+#dockImportModal select,
+#dockImportModal .select select {
+    background-color: rgba(255, 255, 255, 0.06) !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    color: #fff !important;
+    border-radius: 10px;
+}
+
+#dockSettingsModal .input::placeholder,
+#dockImportModal .input::placeholder {
+    color: rgba(255, 255, 255, 0.35) !important;
+}
+
+#dockSettingsModal .select select option,
+#dockImportModal .select select option {
+    background: #1a1a1e !important;
+    color: #fff !important;
+}
+
+#dockSettingsModal .button.is-light,
+#dockSettingsModal .button.is-white,
+#dockImportModal .button.is-light,
+#dockImportModal .button.is-white {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #f5f5f5 !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+#dockSettingsModal .button.is-light:hover,
+#dockImportModal .button.is-light:hover {
+    background: rgba(255, 255, 255, 0.14) !important;
+}
+
+#dockSettingsModal hr,
+#dockImportModal hr {
+    background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+#dockSettingsModal .has-text-grey,
+#dockSettingsModal .has-text-grey-light,
+#dockSettingsModal .has-text-grey-dark,
+#dockImportModal .has-text-grey,
+#dockImportModal .has-text-grey-light,
+#dockImportModal .has-text-grey-dark {
+    color: rgba(255, 255, 255, 0.6) !important;
+}
+
+#dockSettingsModal .has-text-dark,
+#dockSettingsModal .has-text-black,
+#dockImportModal .has-text-dark,
+#dockImportModal .has-text-black {
+    color: #f5f5f5 !important;
+}
+
+#dockSettingsModal .notification.is-light,
+#dockImportModal .notification.is-light {
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: #f5f5f5 !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}

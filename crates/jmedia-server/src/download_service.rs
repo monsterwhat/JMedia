@@ -385,6 +385,24 @@ impl DownloadResult {
     }
 }
 
+/// Pull the most useful error line out of a downloader's captured output so
+/// callers (weekly import items, toasts) see the real failure (e.g. YouTube
+/// HTTP 403) instead of a generic "no song was imported" message.
+fn summarize_download_failure(output: &str) -> Option<String> {
+    let mut last_error: Option<String> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.find("ERROR:") {
+            let text: String = trimmed[pos..].chars().take(300).collect();
+            last_error = Some(text);
+        } else if trimmed.starts_with("error:") || trimmed.starts_with("Error:") {
+            let text: String = trimmed.chars().take(300).collect();
+            last_error = Some(text);
+        }
+    }
+    last_error
+}
+
 /// Result of parsing a single output line (`parseDownloadLine`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineEffect {
@@ -1570,7 +1588,18 @@ impl DownloadService {
             }
         }
 
-        Ok(result)
+        if self.is_cancelled.load(Ordering::Acquire) {
+            return Ok(result);
+        }
+        if result.has_processed_songs() {
+            return Ok(result);
+        }
+        let reason = summarize_download_failure(&result.output_cache).unwrap_or_else(|| {
+            "Download failed: no audio file was produced (see import output for details)"
+                .to_string()
+        });
+        warn!("Download finished without a song: {}", reason);
+        Err(reason)
     }
 
     #[allow(clippy::too_many_arguments)]

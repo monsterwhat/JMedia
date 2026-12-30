@@ -44,6 +44,41 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn normalize_tool_version(tool: &str, raw: &str) -> String {
+    let line = raw.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return tool.to_string();
+    }
+    let lower_tool = tool.to_ascii_lowercase();
+    let lower_line = line.to_ascii_lowercase();
+    if lower_line.starts_with(&lower_tool) {
+        // Keep a leading tool name once ("Python 3.12.4" -> "Python 3.12.4").
+        let rest = line[tool.len()..].trim();
+        if rest.is_empty() {
+            line.to_string()
+        } else {
+            format!("{tool} {rest}")
+        }
+    } else {
+        format!("{tool} {line}")
+    }
+}
+
+/// "ffmpeg version 6.1.1-3ubuntu5 Copyright ..." -> "6.1.1-3ubuntu5".
+fn compact_ffmpeg_version(first_line: &str) -> String {
+    let mut parts = first_line.split_whitespace();
+    let first = parts.next().unwrap_or("");
+    if first.eq_ignore_ascii_case("ffmpeg")
+        && parts
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("version"))
+        && let Some(version) = parts.next()
+    {
+        return version.to_string();
+    }
+    first_line.trim().to_string()
+}
+
 fn user_home() -> String {
     std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -736,6 +771,58 @@ impl InstallationService {
         }
     }
 
+    /// First non-empty line printed by `program args`, used for version
+    /// labels shown in the Installation Manager.
+    async fn version_line(&self, program: &str, args: &[&str]) -> Option<String> {
+        if self.is_dry_run() {
+            return None;
+        }
+        match capture_output(program, args, 15).await {
+            Ok((true, combined)) => combined
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_string),
+            Ok((false, _)) => None,
+            Err(e) => {
+                debug!("Version probe failed for {}: {}", program, e);
+                None
+            }
+        }
+    }
+
+    async fn package_manager_version_line(&self) -> Option<String> {
+        if self.is_dry_run() {
+            return None;
+        }
+        match current_platform() {
+            Platform::Windows => self.version_line("choco", &["--version"]).await,
+            Platform::Linux => {
+                for (program, args) in [
+                    ("apt", &["--version"][..]),
+                    ("apt-get", &["--version"][..]),
+                    ("dnf", &["--version"][..]),
+                    ("yum", &["--version"][..]),
+                    ("pacman", &["--version"][..]),
+                    ("zypper", &["--version"][..]),
+                ] {
+                    if let Some(line) = self.version_line(program, args).await {
+                        return Some(line);
+                    }
+                }
+                None
+            }
+            Platform::Mac => {
+                for (program, args) in [("brew", &["--version"][..]), ("port", &["version"][..])] {
+                    if let Some(line) = self.version_line(program, args).await {
+                        return Some(line);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     async fn detect_status(&self) -> ImportInstallationStatus {
         let os_name = platform_os_name();
         let choco = self.is_package_manager_installed().await;
@@ -753,43 +840,135 @@ impl InstallationService {
             None
         };
         let pm_name = self.package_manager_name().await;
+        let pm_version = if choco {
+            self.package_manager_version_line().await
+        } else {
+            None
+        };
         let choco_message = if choco {
-            format!("{pm_name} found")
+            match pm_version {
+                Some(version) => format!("{pm_name}: {version}"),
+                None => format!("{pm_name} found"),
+            }
         } else {
             self.package_manager_install_message()
         };
+        let python_version = if python {
+            match self.find_python_executable().await {
+                Ok(python_exe) => self.version_line(&python_exe, &["--version"]).await,
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         let python_message = if python {
-            "Python found".to_string()
+            python_version
+                .map(|version| normalize_tool_version("Python", &version))
+                .unwrap_or_else(|| "Python found".to_string())
         } else {
             self.python_install_message()
         };
+        let node_version = if node {
+            self.version_line("node", &["--version"]).await
+        } else {
+            None
+        };
         let node_message = if node {
-            "Node.js found".to_string()
+            node_version
+                .map(|version| format!("Node.js {}", version.trim_start_matches('v')))
+                .unwrap_or_else(|| "Node.js found".to_string())
         } else {
             self.node_install_message()
         };
+        let spotdl_version = if spotdl {
+            let mut version = self.version_line("spotdl", &["--version"]).await;
+            if version.is_none() {
+                let pipx_path = format!("{}/.local/bin/spotdl", user_home());
+                if tokio::fs::metadata(&pipx_path)
+                    .await
+                    .map(|m| m.is_file())
+                    .unwrap_or(false)
+                {
+                    version = self.version_line(&pipx_path, &["--version"]).await;
+                }
+            }
+            if version.is_none()
+                && let Ok(python_exe) = self.find_python_executable().await
+            {
+                version = self
+                    .version_line(&python_exe, &["-m", "spotdl", "--version"])
+                    .await;
+            }
+            version
+        } else {
+            None
+        };
         let spotdl_message = if spotdl {
-            "SpotDL found".to_string()
+            spotdl_version
+                .map(|version| normalize_tool_version("spotDL", &version))
+                .unwrap_or_else(|| "SpotDL found".to_string())
         } else {
             self.spotdl_install_message()
         };
+        let ytdlp_version = if ytdlp {
+            self.get_ytdlp_version().await
+        } else {
+            None
+        };
         let ytdlp_message = if ytdlp {
-            "yt-dlp found".to_string()
+            ytdlp_version
+                .map(|version| format!("yt-dlp {version}"))
+                .unwrap_or_else(|| "yt-dlp found".to_string())
         } else {
             self.ytdlp_install_message()
         };
+        let ffmpeg_version = if ffmpeg {
+            self.version_line("ffmpeg", &["-version"])
+                .await
+                .map(|line| compact_ffmpeg_version(&line))
+        } else {
+            None
+        };
         let ffmpeg_message = if ffmpeg {
-            "FFmpeg found".to_string()
+            ffmpeg_version
+                .map(|version| format!("FFmpeg {version}"))
+                .unwrap_or_else(|| "FFmpeg found".to_string())
         } else {
             self.ffmpeg_install_message()
         };
         let parakeet_message = if parakeet {
-            "Parakeet found".to_string()
+            "Parakeet TDT installed".to_string()
         } else {
             self.parakeet_install_message()
         };
+        let tesseract_version = if tesseract {
+            let mut version = self.version_line("tesseract", &["--version"]).await;
+            if version.is_none() {
+                for candidate in [
+                    "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
+                    "C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe",
+                    "C:\\ProgramData\\chocolatey\\bin\\tesseract.exe",
+                ] {
+                    if tokio::fs::metadata(candidate)
+                        .await
+                        .map(|m| m.is_file())
+                        .unwrap_or(false)
+                    {
+                        version = self.version_line(candidate, &["--version"]).await;
+                        if version.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            version
+        } else {
+            None
+        };
         let tesseract_message = if tesseract {
-            "Tesseract found".to_string()
+            tesseract_version
+                .map(|version| normalize_tool_version("Tesseract", &version))
+                .unwrap_or_else(|| "Tesseract found".to_string())
         } else {
             self.tesseract_install_message()
         };
@@ -2738,11 +2917,32 @@ impl InstallationService {
             }
             _ => {
                 let python = self.find_python_executable().await?;
-                self.execute_pip_command(
-                    &format!("{python} -m pip install --upgrade yt-dlp"),
-                    profile_id,
-                )
-                .await?;
+                // Prefer a per-user install so an apt/PEP-668 managed Python
+                // does not block the update. User site-packages wins over the
+                // distro yt-dlp for `python -m yt_dlp`.
+                let user_update = self
+                    .execute_pip_command(
+                        &format!("{python} -m pip install --user --upgrade yt-dlp[default]"),
+                        profile_id,
+                    )
+                    .await;
+                let update_result = match user_update {
+                    Ok(()) => Ok(()),
+                    Err(_) => {
+                        self.broadcast(
+                            "pip --user update failed, retrying with --break-system-packages...\n",
+                            profile_id,
+                        );
+                        self.execute_pip_command(
+                            &format!(
+                                "{python} -m pip install --user --break-system-packages --upgrade yt-dlp[default]"
+                            ),
+                            profile_id,
+                        )
+                        .await
+                    }
+                };
+                update_result?;
                 self.broadcast_progress("ytdlp", 100, false, profile_id);
                 self.broadcast("yt-dlp update completed via pip\n", profile_id);
             }

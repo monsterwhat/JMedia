@@ -44,3 +44,78 @@ video::-webkit-media-text-track-container {
     --subtitle-bg-color: #000000;
     --subtitle-font-size: 24px;
 }
+
+/* Subtitle Style dialog: dark translucent glass matching the episode/subtitle
+   sidebars (rgba(15,15,15,~0.9) + backdrop blur), independent of light/dark
+   page theme because it always sits over the dark player. */
+#subtitleManagementModal .modal-card {
+    background:
+        radial-gradient(circle at top right, rgba(255, 255, 255, 0.05) 0%, transparent 60%),
+        rgba(15, 15, 15, 0.92) !important;
+    -webkit-backdrop-filter: blur(30px) saturate(140%) !important;
+    backdrop-filter: blur(30px) saturate(140%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 28px !important;
+    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.55) !important;
+    color: rgba(255, 255, 255, 0.92) !important;
+    overflow: hidden !important;
+}
+
+#subtitleManagementModal .modal-card-head,
+#subtitleManagementModal .modal-card-body,
+#subtitleManagementModal .modal-card-foot {
+    background: transparent !important;
+    color: rgba(255, 255, 255, 0.92) !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+#subtitleManagementModal .modal-card-title {
+    color: #fff !important;
+}
+
+#subtitleManagementModal .label {
+    color: rgba(255, 255, 255, 0.72) !important;
+    font-size: 0.85rem;
+    font-weight: 500;
+}
+
+#subtitleManagementModal .select select,
+#subtitleManagementModal .input:not([type="color"]):not(#subStyleColorHex) {
+    background: rgba(255, 255, 255, 0.06) !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    color: #fff !important;
+    border-radius: 10px !important;
+}
+
+#subtitleManagementModal .select select option {
+    background: #1a1a1e;
+    color: #fff;
+}
+
+#subtitleManagementModal #subStyleColorHex {
+    background: transparent !important;
+    border: none !important;
+    color: rgba(255, 255, 255, 0.85) !important;
+}
+
+#subtitleManagementModal .button.is-ghost {
+    color: rgba(255, 255, 255, 0.72) !important;
+}
+
+#subtitleManagementModal .button.is-ghost:hover {
+    color: #fff !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+}
+
+#subtitleManagementModal .delete {
+    background: rgba(255, 255, 255, 0.14) !important;
+}
+
+#subtitleManagementModal .delete:hover {
+    background: rgba(255, 255, 255, 0.24) !important;
+}
+
+#subtitleManagementModal input[type="range"] {
+    accent-color: #48c774;
+    background: rgba(255, 255, 255, 0.16);
+}
