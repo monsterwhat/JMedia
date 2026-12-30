@@ -192,13 +192,15 @@ SQLite databases, logs, downloaded media, or generated artwork.
   `node --check` on the new JS. Server deploys require building on Linux
   (copy source bundle to the server, build with `$HOME/.cargo/bin` on PATH);
   the Windows release binary is not deployable.
-- 2026-12-30: Activity system stats now read Windows counters via
-  `windows-sys` (`GlobalMemoryStatusEx`, `GetSystemTimes`,
-  `GetProcessMemoryInfo`, `GetIfTable2`) so CPU, Host/App RAM and Bandwidth
-  populate on Windows; `installation::detect_status` reports tool versions
-  (`--version` probes) in the `*Message` fields and the Installation Manager
-  displays them. `update_api::check_for_updates` always returns
-  `currentVersion = VERSION` in failure branches; the cinema About panel reads
+- 2026-12-30: Activity stats are app-specific: `cpuLoadPct` is JMedia's own
+  process CPU (Linux `/proc/self/stat`, Windows `GetProcessTimes`, normalized
+  by logical processors), App RAM is process RSS, and Bandwidth comes from
+  `middleware::track_app_network` counting JMedia request/response body bytes
+  (not host interfaces). Windows RAM/CPU probes use `windows-sys`
+  (`GlobalMemoryStatusEx`, `GetProcessTimes`, `GetProcessMemoryInfo`); tool
+  versions are probed in `installation::detect_status` and shown in the
+  Installation Manager. `update_api::check_for_updates` always returns
+  `currentVersion = VERSION`; the cinema About panel reads
   `/api/update/version`.
 - 2026-12-30: Weekly import "Download completed but no song was imported" was
   masking yt-dlp failures; `execute_download_with_retry` now returns the last
@@ -213,3 +215,6 @@ SQLite databases, logs, downloaded media, or generated artwork.
   Subtitle sidebar scrolls inside `.subtitle-search-body` (no empty
   `#subtitle-search-track-tabs` flex row); Subtitle Style preview uses
   `top:50%` + translateY and closes from Save Settings.
+- 2026-12-30: Windows tray helper (PowerShell WinForms NotifyIcon) polls its
+  parent PID and removes the icon when the server dies hard, so force-killed
+  servers no longer leave ghost JMedia tray icons behind.

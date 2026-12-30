@@ -20,8 +20,38 @@ use crate::AppState;
 use crate::xtream_session;
 
 static SERVER_START: OnceLock<Instant> = OnceLock::new();
-/// Previous `/proc/stat` `(total, idle)` jiffies for CPU-load deltas.
-static CPU_SAMPLE: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
+/// Previous process CPU clock count + timestamp for app CPU-load deltas.
+static PROCESS_CPU_SAMPLE: OnceLock<Mutex<Option<(u64, std::time::Instant)>>> = OnceLock::new();
+
+/// JMedia's own CPU usage as a percentage of total machine capacity (same
+/// scale as `OperatingSystemMXBean.getProcessCpuLoad`): delta CPU seconds /
+/// (delta wall seconds * logical processors).
+fn process_cpu_load_percent(raw_ticks: u64, ticks_per_second: f64) -> Option<f64> {
+    if ticks_per_second <= 0.0 {
+        return None;
+    }
+    let processors = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1) as f64;
+    let now = std::time::Instant::now();
+    let sample_lock = PROCESS_CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+    let previous = {
+        let mut guard = sample_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *guard;
+        *guard = Some((raw_ticks, now));
+        prev
+    };
+    let Some((prev_ticks, prev_instant)) = previous else {
+        return Some(0.0);
+    };
+    let elapsed = now.duration_since(prev_instant).as_secs_f64();
+    if elapsed <= 0.0 || raw_ticks < prev_ticks {
+        return Some(0.0);
+    }
+    let cpu_seconds = (raw_ticks - prev_ticks) as f64 / ticks_per_second;
+    let pct = cpu_seconds / (elapsed * processors) * 100.0;
+    Some((pct * 10.0).round() / 10.0)
+}
 
 /// Pin server uptime to process startup (call once from `main`). Falls back to
 /// the first activity request if not called.
@@ -987,14 +1017,12 @@ async fn load_clients(state: &AppState, profile_names: &HashMap<i64, String>) ->
 
 #[cfg(windows)]
 mod win_system_metrics {
-    use super::CPU_SAMPLE;
-    use std::sync::Mutex;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetSystemTimes};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     /// `[MemTotalKb, MemAvailableKb]` from `GlobalMemoryStatusEx`.
     pub(super) fn meminfo_kb() -> Option<(i64, i64)> {
@@ -1026,43 +1054,24 @@ mod win_system_metrics {
         ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
     }
 
-    /// System CPU load percentage from `GetSystemTimes` deltas (first call uses
-    /// the since-boot average). Kernel time includes idle time, matching the
-    /// Linux `busy = total - idle` calculation.
+    /// JMedia's own CPU usage from `GetProcessTimes` kernel+user time deltas
+    /// (FILETIME ticks are 100ns).
     pub(super) fn cpu_load_pct() -> Option<f64> {
-        let mut idle = FILETIME {
+        let mut creation = FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
         };
-        let mut kernel = idle;
-        let mut user = idle;
-        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        let mut exit = creation;
+        let mut kernel = creation;
+        let mut user = creation;
+        let process = unsafe { GetCurrentProcess() };
+        let ok =
+            unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) };
         if ok == 0 {
             return None;
         }
-        let idle_ticks = filetime_to_u64(&idle);
-        let total_ticks = filetime_to_u64(&kernel).saturating_add(filetime_to_u64(&user));
-        let sample_lock = CPU_SAMPLE.get_or_init(|| Mutex::new(None));
-        let previous = {
-            let mut guard = sample_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = *guard;
-            *guard = Some((total_ticks, idle_ticks));
-            prev
-        };
-        let (total_delta, idle_delta) = match previous {
-            Some((prev_total, prev_idle))
-                if total_ticks >= prev_total && idle_ticks >= prev_idle =>
-            {
-                (total_ticks - prev_total, idle_ticks - prev_idle)
-            }
-            _ => (total_ticks, idle_ticks),
-        };
-        if total_delta == 0 {
-            return Some(0.0);
-        }
-        let busy = total_delta.saturating_sub(idle_delta.min(total_delta));
-        let pct = busy as f64 * 100.0 / total_delta as f64;
-        Some((pct * 10.0).round() / 10.0)
+        let ticks = filetime_to_u64(&kernel).saturating_add(filetime_to_u64(&user));
+        super::process_cpu_load_percent(ticks, 10_000_000.0)
     }
 }
 
@@ -1120,47 +1129,23 @@ async fn read_process_rss_mb() -> Option<i64> {
     win_system_metrics::process_rss_mb()
 }
 
-/// System CPU load percentage from `/proc/stat` deltas (first call uses the
-/// since-boot average). Rounded to one decimal like Java's `getCpuLoad()`.
+/// JMedia's own CPU load percentage from `/proc/self/stat` utime+stime deltas.
 #[cfg(not(windows))]
 async fn read_cpu_load_pct() -> Option<f64> {
-    let content = tokio::fs::read_to_string("/proc/stat").await.ok()?;
-    let first = content.lines().next()?;
-    let mut parts = first.split_whitespace();
-    if parts.next()? != "cpu" {
-        return None;
-    }
-    let mut vals: Vec<u64> = Vec::with_capacity(8);
-    for _ in 0..8 {
-        match parts.next() {
-            Some(v) => vals.push(v.parse::<u64>().ok()?),
-            None => break,
-        }
-    }
-    if vals.len() < 4 {
-        return None;
-    }
-    let total = vals.iter().copied().fold(0u64, u64::saturating_add);
-    let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
-    let sample_lock = CPU_SAMPLE.get_or_init(|| Mutex::new(None));
-    let previous = {
-        let mut guard = sample_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = *guard;
-        *guard = Some((total, idle));
-        prev
+    let stat = tokio::fs::read_to_string("/proc/self/stat").await.ok()?;
+    let close = stat.rfind(')')?;
+    let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+    // After comm: index 0 = state (field 3), utime = field 14 -> index 11,
+    // stime = field 15 -> index 12.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let hz = if ticks_per_second > 0 {
+        ticks_per_second as f64
+    } else {
+        100.0
     };
-    let (total_delta, idle_delta) = match previous {
-        Some((prev_total, prev_idle)) if total >= prev_total && idle >= prev_idle => {
-            (total - prev_total, idle - prev_idle)
-        }
-        _ => (total, idle),
-    };
-    if total_delta == 0 {
-        return Some(0.0);
-    }
-    let busy = total_delta.saturating_sub(idle_delta.min(total_delta));
-    let pct = busy as f64 * 100.0 / total_delta as f64;
-    Some((pct * 10.0).round() / 10.0)
+    process_cpu_load_percent(utime.saturating_add(stime), hz)
 }
 
 #[cfg(windows)]

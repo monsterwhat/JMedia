@@ -298,11 +298,9 @@
             ? (s.ramAvailableMb != null ? fmtGb(s.ramAvailableMb) + ' GB available \u00b7 ' : '') +
               (s.ramUsedPct != null ? s.ramUsedPct + '% used' : '')
             : '';
-        const heapPct = s.heapMaxMb ? Math.round((s.heapUsedMb / s.heapMaxMb) * 100) : null;
-        const appNote = [
-            s.processRssMb ? fmtGb(s.processRssMb) + ' GB RSS' : null,
-            heapPct != null ? heapPct + '% of heap' : null
-        ].filter(Boolean).join(' \u00b7 ');
+        // App RAM is only JMedia's own process memory (RSS), not host RAM.
+        const appMemMb = s.processRssMb != null ? s.processRssMb : s.heapUsedMb;
+        const appMemValue = appMemMb != null ? fmtBytes(appMemMb * 1024 * 1024) : '\u2014';
         const db = s.dbBytes || {};
         const dbTotal = Object.values(db).reduce((sum, n) => sum + (Number(n) || 0), 0);
         const dbCount = Object.keys(db).length;
@@ -310,11 +308,11 @@
         el.innerHTML = [
             stat('Version', s.version || '\u2014', 'JMedia'),
             stat('Uptime', fmtTime((s.uptimeMs || 0) / 1000), 'since boot'),
-            stat('CPU', s.cpuLoadPct != null ? s.cpuLoadPct + '%' : '\u2014',
-                (s.availableProcessors || '?') + ' cores'),
+            stat('App CPU', s.cpuLoadPct != null ? s.cpuLoadPct + '%' : '\u2014',
+                'app \u00b7 ' + (s.availableProcessors || '?') + ' cores'),
             stat('Host RAM', s.ramUsedMb != null && s.ramTotalMb
                 ? fmtGb(s.ramUsedMb) + ' / ' + fmtGb(s.ramTotalMb) + ' GB' : '\u2014', ramNote),
-            stat('App RAM', s.heapMaxMb ? fmtGb(s.heapUsedMb) + ' / ' + fmtGb(s.heapMaxMb) + ' GB' : '\u2014', appNote),
+            stat('App RAM', appMemValue, 'JMedia process RSS'),
             stat('Transcodes', stats.activeTranscodes != null ? stats.activeTranscodes : 0,
                 (stats.activeProcesses || 0) + ' processes \u00b7 ' + (stats.failureCount || 0) + ' failures'),
             stat('Bandwidth',
@@ -322,8 +320,8 @@
                     ? '\u2191 ' + fmtRate(net.uploadBps) + ' \u00b7 \u2193 ' + fmtRate(net.downloadBps)
                     : '\u2014',
                 net.uploadTotalBytes != null
-                    ? fmtBytes(net.uploadTotalBytes) + ' up \u00b7 ' + fmtBytes(net.downloadTotalBytes) + ' down'
-                    : ''),
+                    ? fmtBytes(net.uploadTotalBytes) + ' up \u00b7 ' + fmtBytes(net.downloadTotalBytes) + ' down (app)'
+                    : 'app traffic'),
             stat('Databases', fmtBytes(dbTotal), dbCount + ' H2 file' + (dbCount === 1 ? '' : 's'))
         ].join('');
 

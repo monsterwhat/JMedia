@@ -1887,6 +1887,9 @@ pub fn app(state: AppState) -> Router {
         // application.properties. Runs before the application filters, like the
         // Vert.x CORS handler.
         .layer(cors_layer())
+        // Added last = outermost: counts the app's own request/response body
+        // bytes for the Activity Bandwidth tile (see network_stats.rs).
+        .layer(axum::middleware::from_fn(middleware::track_app_network))
         .with_state(state)
 }
 

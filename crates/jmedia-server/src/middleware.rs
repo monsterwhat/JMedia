@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -582,6 +583,34 @@ fn percent_encode(input: &str) -> String {
 /// True when the IP belongs to one of the configured local-network CIDRs.
 pub fn is_local_network(state: &AppState, ip: &str) -> bool {
     is_in_any_cidr(ip, &state.config.local_network_cidrs)
+}
+
+/// Count bytes that actually pass through JMedia's HTTP layer so the Activity
+/// board's Bandwidth tile reports this app's traffic, not other processes on
+/// the host. Request bodies are counted as download (received by the app),
+/// response bodies as upload (sent by the app).
+pub async fn track_app_network(req: Request, next: Next) -> Response {
+    use futures_util::StreamExt;
+
+    let (parts, body) = req.into_parts();
+    let counted_request_body = Body::from_stream(body.into_data_stream().map(|chunk| {
+        if let Ok(bytes) = &chunk {
+            crate::network_stats::record_download_bytes(bytes.len() as u64);
+        }
+        chunk
+    }));
+    let req = Request::from_parts(parts, counted_request_body);
+
+    let response = next.run(req).await;
+
+    let (parts, body) = response.into_parts();
+    let counted_response_body = Body::from_stream(body.into_data_stream().map(|chunk| {
+        if let Ok(bytes) = &chunk {
+            crate::network_stats::record_upload_bytes(bytes.len() as u64);
+        }
+        chunk
+    }));
+    Response::from_parts(parts, counted_response_body)
 }
 
 #[cfg(test)]

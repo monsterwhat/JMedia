@@ -426,6 +426,21 @@ $notify.add_MouseDoubleClick({
     [Console]::Out.Flush()
 })
 $notify.Visible = $true
+# If the server is force-killed its tray helper would otherwise linger and
+# leave a ghost icon behind; poll the parent PID and remove the icon when gone.
+$parentTimer = New-Object System.Windows.Forms.Timer
+$parentTimer.Interval = 2000
+$parentTimer.add_Tick({
+    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) {
+        try {
+            $notify.Visible = $false
+            $notify.Dispose()
+        } catch { }
+        $parentTimer.Stop()
+        [System.Windows.Forms.Application]::Exit()
+    }
+})
+$parentTimer.Start()
 [System.Windows.Forms.Application]::Run()
 "#
 }
