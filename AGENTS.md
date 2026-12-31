@@ -215,6 +215,11 @@ SQLite databases, logs, downloaded media, or generated artwork.
   Subtitle sidebar scrolls inside `.subtitle-search-body` (no empty
   `#subtitle-search-track-tabs` flex row); Subtitle Style preview uses
   `top:50%` + translateY and closes from Save Settings.
+- 2026-12-30: PiP cannot show DOM canvases/overlays; for ASS/SSA tracks on
+  enterpictureinpicture `SubtitleController.syncForPictureInPicture` hides
+  `#assCanvas` and attaches a temporary native WebVTT `<track>` for the same
+  track (server converts ASS?VTT), removes the Firefox overlay mode, and
+  restores JASSUB/overlay on leave (rebuilding if selected during PiP).
 - 2026-12-30: Windows tray helper (PowerShell WinForms NotifyIcon) polls its
   parent PID and removes the icon when the server dies hard, so force-killed
   servers no longer leave ghost JMedia tray icons behind.

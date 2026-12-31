@@ -583,7 +583,19 @@
                             if (document.fullscreenElement && document.exitFullscreen) {
                                 await document.exitFullscreen();
                             }
-                            await p.video.requestPictureInPicture();
+                            // Prepare native fallback captions before PiP opens so
+                            // the PiP window immediately picks up the text track.
+                            if (p.subtitleController && p.subtitleController.syncForPictureInPicture) {
+                                p.subtitleController.syncForPictureInPicture();
+                            }
+                            try {
+                                await p.video.requestPictureInPicture();
+                            } catch (pipErr) {
+                                if (p.subtitleController && p.subtitleController.restoreAfterPictureInPicture) {
+                                    p.subtitleController.restoreAfterPictureInPicture();
+                                }
+                                throw pipErr;
+                            }
                         }
                     } catch (err) {
                         console.warn('[SimplePlayer] Picture-in-Picture failed:', err);
@@ -597,6 +609,20 @@
                 p.video.addEventListener('enterpictureinpicture', () => setPipIcon(true));
                 p.video.addEventListener('leavepictureinpicture', () => setPipIcon(false));
             }
+
+            // Native PiP only renders the video element's own text tracks; the
+            // ASS canvas and Firefox DOM overlay are invisible in the PiP
+            // window, so SubtitleController switches to a native fallback.
+            p.video.addEventListener('enterpictureinpicture', () => {
+                if (p.subtitleController && p.subtitleController.syncForPictureInPicture) {
+                    p.subtitleController.syncForPictureInPicture();
+                }
+            });
+            p.video.addEventListener('leavepictureinpicture', () => {
+                if (p.subtitleController && p.subtitleController.restoreAfterPictureInPicture) {
+                    p.subtitleController.restoreAfterPictureInPicture();
+                }
+            });
 
             // Stored on the player and removed in destroy(): these are document/window
             // level listeners, so without teardown every episode switch left another

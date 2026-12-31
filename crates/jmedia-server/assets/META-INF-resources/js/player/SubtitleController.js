@@ -131,6 +131,8 @@
                 this._saveSubtitleChoice(p, 'off', null);
             }
             p.lastSelectedTrackId = 'off';
+            p._activeSubtitleTrack = null;
+            this._removePipFallbackTrack();
             p.container.querySelectorAll('.subtitle-option').forEach(el => {
                 el.classList.toggle('active', el.id === 'sub-off' || el.dataset.id === 'off');
             });
@@ -606,7 +608,7 @@
                             // ASS/SSA are drawn by JASSUB on desktop; iOS keeps the
                             // server's WebVTT conversion (native fullscreen shows text
                             // tracks, never a canvas overlay).
-                            const useAssCanvas = isAss && !p.utils.isIOS() && this.assCanvasEnabled();
+                            const useAssCanvas = isAss && !p.utils.isIOS() && this.assCanvasEnabled() && !p._pipActive;
                             if (useAssCanvas) {
                                 this.initAssSubtitle(t.id);
                             } else {
@@ -727,6 +729,7 @@
                             dbg('[SimplePlayer] Could not record the subtitle language:', e);
                         }
                         p.lastSelectedTrackId = t.id;
+                        p._activeSubtitleTrack = t;
                     };
                     list.appendChild(opt);
                 });
@@ -797,6 +800,112 @@
 
                 sessionStorage.removeItem('jmedia_global_subtitle_track');
             } catch (e) { console.error('Subtitle load failed', e); }
+        }
+
+        _removePipFallbackTrack() {
+            const p = this.player;
+            if (!p || !p.video) return;
+            p.video.querySelectorAll('track[data-pip-fallback="1"]').forEach((el) => {
+                try {
+                    if (el.track) el.track.mode = 'disabled';
+                } catch (e) {
+                    console.warn('[SimplePlayer] Could not disable fallback subtitle track:', e);
+                }
+                el.remove();
+            });
+        }
+
+        _showPipFallbackTrack(trackEl, attempt) {
+            const p = this.player;
+            if (!p || !p.video || !trackEl || !trackEl.isConnected) return;
+            if (trackEl.track) {
+                trackEl.track.mode = 'showing';
+                return;
+            }
+            if ((attempt || 0) < 20) {
+                setTimeout(() => this._showPipFallbackTrack(trackEl, (attempt || 0) + 1), 150);
+            }
+        }
+
+        /**
+         * Picture-in-Picture only shows the video element's native text tracks.
+         * JASSUB's ASS canvas and the Firefox DOM overlay are invisible there, so
+         * for PiP we temporarily switch to a native WebVTT <track> (the server
+         * converts ASS/SSA tracks to WebVTT) and hide the Firefox overlay mode.
+         */
+        syncForPictureInPicture() {
+            const p = this.player;
+            if (!p || !p.video || p._pipActive) return;
+            p._pipActive = true;
+            if (/Firefox/i.test(navigator.userAgent) && document.body.classList.contains('firefox-subtitle-mode')) {
+                p._pipHadFirefoxMode = true;
+                document.body.classList.remove('firefox-subtitle-mode');
+                const overlay = p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null;
+                if (overlay) overlay.classList.remove('active');
+            }
+            const active = p._activeSubtitleTrack;
+            const isOff = !p.lastSelectedTrackId || p.lastSelectedTrackId === 'off' || !active;
+            if (isOff) return;
+            const isAss = active.format === 'ass' || active.format === 'ssa';
+            if (!isAss) return;
+            const canvas = p.container ? p.container.querySelector('#assCanvas') : null;
+            if (canvas) canvas.style.display = 'none';
+            this._removePipFallbackTrack();
+            const track = this._buildTrackElement(active);
+            track.setAttribute('data-pip-fallback', '1');
+            p.video.appendChild(track);
+            track.addEventListener('load', () => setTimeout(() => this._showPipFallbackTrack(track, 0), 60));
+            setTimeout(() => this._showPipFallbackTrack(track, 0), 500);
+        }
+
+        restoreAfterPictureInPicture() {
+            const p = this.player;
+            if (!p || !p.video || !p._pipActive) return;
+            p._pipActive = false;
+            this._removePipFallbackTrack();
+            if (p._pipHadFirefoxMode) {
+                p._pipHadFirefoxMode = false;
+                document.body.classList.add('firefox-subtitle-mode');
+                const overlay = p.container ? p.container.querySelector('#firefox-subtitle-overlay') : null;
+                if (overlay && p.video.textTracks) {
+                    const texts = [];
+                    for (let i = 0; i < p.video.textTracks.length; i++) {
+                        const tr = p.video.textTracks[i];
+                        if (tr.mode === 'showing' && tr.activeCues) {
+                            for (let j = 0; j < tr.activeCues.length; j++) {
+                                const text = tr.activeCues[j].text;
+                                if (text) texts.push(String(text).replace(/<[^>]*>/g, ''));
+                            }
+                        }
+                    }
+                    if (texts.length) {
+                        overlay.textContent = texts.join('\n');
+                        overlay.classList.add('active');
+                    } else {
+                        overlay.classList.remove('active');
+                    }
+                }
+            }
+            const active = p._activeSubtitleTrack;
+            const isAss = active && (active.format === 'ass' || active.format === 'ssa');
+            const canvas = p.container ? p.container.querySelector('#assCanvas') : null;
+            if (isAss && this.assCanvasEnabled() && !p.utils.isIOS()) {
+                if (p.jassubRenderer) {
+                    if (canvas) canvas.style.display = '';
+                    try {
+                        if (typeof p.jassubRenderer.resize === 'function') p.jassubRenderer.resize();
+                    } catch (e) {
+                        console.warn('[SimplePlayer] JASSUB resize after PiP failed:', e);
+                    }
+                } else {
+                    // The ASS track was selected while PiP was active (native
+                    // WebVTT fallback); rebuild the JASSUB canvas renderer.
+                    this._clearSubtitleTracks();
+                    this.initAssSubtitle(active.id);
+                }
+            } else if (canvas) {
+                canvas.style.display = '';
+            }
         }
 
         syncForNativeFullscreen() {
